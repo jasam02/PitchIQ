@@ -2379,8 +2379,16 @@ not catch up, little pressure while the attack developed, cover beaten, a run no
 down, outnumbered around the ball, a penalty given away), each with a fixed influence order, its source and how sure it
 is; the two or three strongest are shown. When nothing the conceding team did stands out and four or more of its
 players were goal-side at the decisive moment (or the ball was closed down at the strike), the card says that an
-organised defence was beaten instead of forcing a criticism. A coaching pointer per side, level-worded, with a drill
-from the library. A place within 2.5 m of the penalty area's line is 'around the edge of the penalty area' (position
+organised defence was beaten instead of forcing a criticism. Two of the conceding team's points look at how the ball
+was won: a LOOSE BALL NOT WON (before the scoring team's first possession of the attack, in live play and while the
+conceding team did not have the ball under observed control, one of its outfield players came within 1.5 m of the
+tracked ball while the ball was loose around then, nobody within 2.5 m of it, and the scoring team came away with it:
+he did not keep it or get it out of danger, whether he was beaten to it or reached it and lost it; the player possession
+v2 says lost it is not counted again) and CAUGHT TOO
+FAR FORWARD (the ball won 30 m or more from the conceding team's goal with at most one of its outfield players between
+the ball and the goal, judged only while the camera showed that corridor from the penalty area to the ball, with the
+player who chased back fastest and how close he got). Up to four points are shown for the conceding team, so the
+earlier ones stay. A coaching pointer per side, level-worded, with a drill from the library. A place within 2.5 m of the penalty area's line is 'around the edge of the penalty area' (position
 error), and the strike's place is the ball just before its first fast step (at the strike sample it has often
 travelled already). Never named: a pass, a cross, an assist, a scorer by shirt number, the contact of a foul.
 

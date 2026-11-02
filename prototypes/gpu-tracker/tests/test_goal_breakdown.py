@@ -14,6 +14,9 @@ states and possession v2 records (the helpers of test_moments_goals): the ten si
 - a goal over a segment boundary and a goal after half-time (the other attacking direction);
 - a penalty: the attack that won it, the stoppage after it, the kick as the finish, the player at the mark by label,
   never a claim about the contact;
+- a loose ball the conceding team came within a metre of without winning it or clearing it is its first point (and the
+  scoring team's win of it a positive); a ball a player was dribbling is no loose ball; a team with nobody between the
+  ball and its goal when the ball was won was caught too far forward, with the player who chased back named;
 - no text names a pass, an assist or a shirt number.
 
 Run:  python -m unittest test_goal_breakdown        (from this directory)
@@ -26,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import moments_synth as ms  # noqa: E402
+from soccer.moments import goal_story as gs  # noqa: E402
 from soccer.moments import goals as gl  # noqa: E402
 from soccer.moments import language as lg  # noqa: E402
 from test_moments_goals import analyse, change, counter_attack, match_state, penalty_scene, rec2  # noqa: E402
@@ -74,8 +78,8 @@ class ShortCounterTests(unittest.TestCase):
         b = breakdown(g, data)
         types = [x['type'] for x in b['positives']]
         self.assertEqual(types[0], 'quick_transition')
-        self.assertLessEqual(len(b['positives']), 3)
-        self.assertLessEqual(len(b['improvements']), 3)
+        self.assertLessEqual(len(b['positives']), gs.TOP)
+        self.assertLessEqual(len(b['improvements']), gs.TOP_IMPROVEMENTS)
         self.assertTrue(all(x['category'] for x in b['positives']+b['improvements']))
         for t in texts(b):
             for word in FORBIDDEN:
@@ -233,6 +237,75 @@ class BoundaryTests(unittest.TestCase):
         self.assertIsNotNone(g.t_strike)
         self.assertEqual(b_['positives'][0]['type'], 'quick_transition')
         self.assertIn('middle third', b_['phases'][0]['text'])
+
+
+def loose_ball_scene(dribbled=False, all_forward=False):
+    """A attacks right. B's right central midfielder loses the ball at 38 s (B's possession observed until then); the ball
+    runs loose 12 m and B's left central midfielder passes within a metre of it at 39 s without winning it; A's left
+    central midfielder collects it at 40 s (A's 50 m) and scores at 47 s. dribbled: B's left central midfielder has the
+    ball at his feet the whole time instead (no loose ball). all_forward: every B outfield player ahead of the ball when A
+    wins it, and B's left centre-back sprints back."""
+    s = ms.Scene(60, 'A')
+    a, b = s.add_team('A'), s.add_team('B')
+    s.place(a['LCM'], 37, 50, 0)
+    s.place(b['RCM'], 37, 105-38, 0)                     # B's coordinates: A's 38 m
+    s.place(b['LCM'], 37, 105-44, .8)
+    s.possession('B', 10, 38, carrier=b['RCM'])
+    s.ball_with(b['RCM'], 10, 38)
+    if dribbled:
+        s.ball_with(b['LCM'], 38, 40, offset=(-.5, 0.0))
+    else:
+        k0, k1 = s.k(38), s.k(40)
+        for j, k in enumerate(range(k0, k1)):                 # the ball rolls from A's 38 m to A's 50 m
+            s.ball[k] = [38+12*j/max(1, k1-k0-1), 34.0]
+        s.ball_state[k0:k1] = 1
+    if all_forward:
+        for role in ('LB', 'LCB', 'RCB', 'RB', 'LM', 'LCM', 'RM', 'LS', 'RS'):
+            s.place(b[role], 37, 105-30+ms.F442[role][0]/10, ms.F442[role][1])   # all nearer A's goal than the ball
+        s.move(b['LCB'], 40, 46, 20, 6)                      # sprints back towards B's goal
+    s.possession('A', 40, 47, carrier=a['LCM'])
+    s.move(a['LCM'], 40, 46, 100, 0)
+    s.ball_with(a['LCM'], 40, 46.4)
+    s.ball[s.k(46.4):s.k(48)] = [105.5, 34.0]
+    ids = {k: s.people[v]['id'] for k, v in (('a7', a['LCM']), ('b8', b['RCM']), ('b7', b['LCM']), ('b4', b['LCB']))}
+    record = rec2([(10, 38, 'B', ids['b8']), (38, 40, None, None), (40, 47, 'A', ids['a7'])],
+                  [change('B', 'A', 38.0, 40.0, lost_by=ids['b8'], won_by=ids['a7'])])
+    return s, record, ids
+
+
+class LooseBallTests(unittest.TestCase):
+    def test_a_loose_ball_not_won_is_the_conceding_teams_first_point(self):
+        s, record, ids = loose_ball_scene()
+        (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
+        b = breakdown(g, data)
+        loose = [x for x in b['improvements'] if x['type'] == 'loose_ball_lost']
+        self.assertTrue(loose, b['improvements'])
+        self.assertEqual(b['improvements'][0]['type'], 'loose_ball_lost')
+        self.assertIn(ids['b7'], loose[0]['players'])
+        self.assertIn('got within about a metre of the loose ball but did not keep it or get it out of danger', loose[0]['text'])
+        self.assertIn('won_loose_ball', [x['type'] for x in b['positives']])
+        self.assertIn('within about a metre of the loose ball', b['phases'][0]['text'])
+
+    def test_a_dribbled_ball_is_not_a_loose_ball(self):
+        s, record, ids = loose_ball_scene(dribbled=True)
+        (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
+        b = breakdown(g, data)
+        self.assertNotIn('loose_ball_lost', [x['type'] for x in b['improvements']])
+
+    def test_a_team_with_nobody_behind_the_ball_was_caught_too_far_forward(self):
+        s, record, ids = loose_ball_scene(all_forward=True)
+        (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
+        b = breakdown(g, data)
+        caught = [x for x in b['improvements'] if x['type'] == 'caught_high']
+        self.assertTrue(caught, b['improvements'])
+        self.assertIn('Caught too far forward', caught[0]['text'])
+        self.assertIn('no Team B (red) outfield player was between the ball and the goal', caught[0]['text'])
+        self.assertIn(ids['b4'], caught[0]['players'])                     # the one who chased back
+        self.assertEqual(caught[0]['category'], 'team_balance')
+        # the standard scene keeps B's defence goal-side: not caught
+        s, record, ids = loose_ball_scene()
+        (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
+        self.assertNotIn('caught_high', [x['type'] for x in breakdown(g, data)['improvements']])
 
 
 class PenaltyTests(unittest.TestCase):

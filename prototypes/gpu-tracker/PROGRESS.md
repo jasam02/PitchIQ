@@ -2313,3 +2313,21 @@ cache keys; 'Work out possession' on the page still saves it.
   the confidence and coverage say so.
 - Goal 2's regain is 1.7 s late and goal 1's 2.8 s (possession v2); goal 3's sustained pressure is not credited.
 - The key-moments PDF does not exist yet, so the new sections are not in a PDF.
+
+### Follow-up: the loose ball and a team caught too far forward (2026-11-02)
+The user sent a clip of goal 1 (Iceland, 08:28): "the red player was beaten to the ball and didn't get it out of harm's
+way... maybe the red player was up too far forward", and asked for points like that in the conceding team's analysis,
+keeping what was there. The data agreed: a Canada player (B-01?) came within 1.1 m of the loose ball at 08:22 and
+Iceland came away with it; when Iceland had it, no Canada outfield player was between the ball and Canada's goal, and
+the one who chased back (B-06?, up to 9 m/s) got no closer than 4 m. The Iceland forward who won the race is not
+tracked over it, so no distances of his are given. Added to `goal_story.py`: 'loose_ball_lost' and 'won_loose_ball'
+(live play only, the ball loose around the moment, never the player who lost it again) and 'caught_high'; up to four
+conceding points. What the first versions got wrong on CAN-ISL: Canada players on the ball during Canada's own attack
+counted as loose-ball chances (the match state had marked that time as a stoppage: live play only now; a dribble is no
+loose ball now), and the time Iceland 'came away with it' was possession v2's late naming (the change's own time now,
+when within 2 s of the start). Tests: three new cases in `tests/test_goal_breakdown.py` (15 there).
+Checked on the video (scratch `gma/verify/results3.json`): goal 1's loose ball and 'caught too far forward' correct, and
+a coach would call the empty space behind the ball the clearest cause of the goal (all ten Canada outfield players
+behind the ball at 503.8 s); goal 4's second ball correct (whether it matters 10 s before the penalty: unsure); goal 2's
+partly right: the second red player won the loose ball, then lost the duel, so the words now cover both ('got within
+about a metre of the loose ball but did not keep it or get it out of danger'). Development data, not held out.

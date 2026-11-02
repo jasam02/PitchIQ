@@ -43,6 +43,8 @@ import math
 import numpy as np
 
 from . import goals as gl
+from . import context as cx
+from . import geometry as geo
 from . import overlay as ov
 
 VERSION = 1
@@ -70,6 +72,16 @@ ORGANISED_GOAL_SIDE, ORGANISED_PRESS_M = 4, 3.0
 WIDTH_M, WIDTH_SEEN, WIDTH_MIN_S = 40.0, 8, 10.0
 SUSTAINED_S, SUSTAINED_SHARE = 20.0, .6
 MIN_INFLUENCE, TOP = .45, 3
+TOP_IMPROVEMENTS = 4      # the conceding team's points shown (its loose balls and position come on top of the rest)
+LOOSE_BEFORE_S = 6.0      # a loose ball is looked for this long before an attack that began with a turnover ...
+LOOSE_AFTER_S = 8.0       # ... and up to the scoring team's first possession, at most this long into the attack
+CONTACT_M = 1.5           # a player this close to the tracked ball had a chance to play it ...
+FREE_M, LOOSE_AROUND_S = 2.5, 1.0   # ... when within this long of it nobody placed was this close to the ball (it was loose)
+CAUGHT_FROM_M = 30.0      # the ball won this far or farther from the conceding team's goal ...
+CAUGHT_MAX = 1            # ... with this many of its outfield players or fewer between the ball and its goal: caught high
+CORRIDOR_HALF_M = 25.0    # the corridor between the ball and the goal: this many metres to either side of the ball
+CORRIDOR_SEEN = .75       # ... judged only when the camera showed this share of it (from the penalty area to the ball)
+CHASE_S, CHASE_SPEED = 5.0, 5.0   # a conceding player running back towards his goal this fast within this long: the chase
 SURE_WEIGHT = {'measured': 1.0, 'estimated': .85, 'fairly sure': .9, 'clear': .9, 'plausible': .75, 'uncertain': .5}
 PHASE_TITLES = {'buildup': 'Build-up', 'development': 'Development', 'decisive': 'Decisive moment', 'finish': 'Finish'}
 
@@ -80,13 +92,15 @@ CATEGORY = {'quick_transition': 'transitions', 'direct_progression': 'ball_contr
             'penalty_won': 'attacking_support', 'rest_defence': 'team_balance', 'slow_recovery': 'transitions',
             'no_pressure': 'pressing_cover', 'cover_beaten': 'defensive_organisation', 'untracked_run': 'defensive_organisation',
             'strike_not_closed': 'pressing_cover', 'outnumbered': 'defensive_organisation',
-            'penalty_conceded': 'defensive_organisation', 'organised_beaten': 'defensive_organisation'}
+            'penalty_conceded': 'defensive_organisation', 'organised_beaten': 'defensive_organisation',
+            'loose_ball_lost': 'transitions', 'caught_high': 'team_balance', 'won_loose_ball': 'transitions'}
 EPISODE_CATEGORY = {'wide_cover': 'team_balance', 'pressure': 'pressing_cover', 'recovery': 'transitions', 'runs': 'attacking_support',
                     'support': 'attacking_support', 'back_line': 'defensive_organisation', 'between_lines': 'defensive_organisation'}
 INFLUENCE = {'quick_transition': .9, 'penalty_won': .8, 'run_beyond': .75, 'direct_progression': .7, 'carry': .65,
              'numbers': .6, 'sustained': .6, 'episode': .6, 'space_strike': .5, 'support_options': .5, 'width': .4,
              'rest_defence': .8, 'cover_beaten': .7, 'untracked_run': .7, 'penalty_conceded': .7, 'slow_recovery': .65,
-             'no_pressure': .6, 'organised_beaten': .55, 'strike_not_closed': .5, 'outnumbered': .5}
+             'no_pressure': .6, 'organised_beaten': .55, 'strike_not_closed': .5, 'outnumbered': .5,
+             'loose_ball_lost': .85, 'caught_high': .8, 'won_loose_ball': .8}
 # A coaching pointer per kind and band (development / intermediate / advanced), and the key-moment kind whose skills
 # choose its drill from the drill library (report._drill).
 POINTERS = {
@@ -117,6 +131,15 @@ POINTERS = {
     'organised_beaten': ('stepped_up_together', {'development': 'Keep helping each other: sometimes the other team just scores a good goal.',
                                                  'intermediate': 'The shape was right: keep it, and keep closing the shooter down.',
                                                  'advanced': 'Structure held: review the last action (body shape, block) rather than the organisation.'}),
+    'loose_ball_lost': ('press_no_cover', {'development': 'Be first to the loose ball; if you cannot keep it, kick it away from our goal.',
+                                            'intermediate': 'Attack loose balls: get there first, and if you cannot control it, clear it out of danger.',
+                                            'advanced': 'Second balls: the nearest player commits to win it, the next one covers; if it cannot be controlled, play it out of danger.'}),
+    'caught_high': ('slow_reorganisation', {'development': 'When we attack, someone stays back between the ball and our goal.',
+                                            'intermediate': 'Keep a player goal-side of the ball when we attack; do not all push past the ball.',
+                                            'advanced': 'Rest defence: keep players goal-side of the ball who can still win the race if it is lost.'}),
+    'won_loose_ball': ('run_in_behind', {'development': 'Chase loose balls: be first!',
+                                         'intermediate': 'React first to loose balls and go forward with them.',
+                                         'advanced': 'Win the second ball and attack the space at once.'}),
     'quick_transition': ('run_in_behind', {'development': 'When you win the ball, go forward quickly.',
                                            'intermediate': 'Win it and look forward first: attack before they get back.',
                                            'advanced': 'Transition: the first action forward into the space before the defence recovers.'}),
@@ -520,6 +543,9 @@ class Story:
         if quick and secs <= FAST_S:
             self._add('scored', 'quick_transition', t0, 'buildup', 'possession estimate', 'estimated',
                       {'seconds': round(secs, 1), 'g0': g0, 'gEnd': gstrike})
+        # the loose ball before the attack, and the conceding team caught too far forward when it was won
+        self._loose_ball()
+        self._caught_high()
         # how far the ball went, and how fast
         known = np.flatnonzero(c['src'] > 0)
         if len(known) >= 2:
@@ -641,6 +667,141 @@ class Story:
                 return g._ball_place(s)
         return None
 
+    def _first_mine(self, start):
+        """Start of the scoring team's first possession v2 run that ends after `start`, or None."""
+        p = gl._possession(self.g.rec2)
+        if p is None:
+            return None
+        cols, _ = p
+        code = 0 if self.team == 'A' else 1
+        idx = np.flatnonzero((cols['state'] == code) & (cols['t1'] > start))
+        return float(max(start, cols['t0'][idx[0]])) if len(idx) else None
+
+    def _observed_control(self, t, team):
+        """Did possession v2 observe `team` in control of the ball at time t (a run of it, designation observed)?"""
+        p = gl._possession(self.g.rec2)
+        if p is None:
+            return False
+        cols, _ = p
+        i = int(np.searchsorted(cols['t0'], t, side='right'))-1
+        if i < 0 or t >= cols['t1'][i]:
+            return False
+        return int(cols['state'][i]) == (0 if team == 'A' else 1) and int(cols['designation'][i]) == 1
+
+    def _loose_ball(self):
+        """The conceding players who came within CONTACT_M of the loose ball before the scoring team had it (see the
+        patch doc): candidates 'loose_ball_lost' and 'won_loose_ball'."""
+        a, d = self.attack, self.d
+        if gl._possession(self.g.rec2) is None:
+            return
+        turnover = a['kind'] in ('turnover', 'loss')
+        start = a['t0']-LOOSE_BEFORE_S if turnover else a['t0']
+        gain = a.get('gain') or {}
+        if turnover:
+            # the scoring team had it when the change says it won it, unless possession v2 named it late (the start stands)
+            won_at = float(gain['wonAt']) if _num(gain.get('wonAt')) else a['t0']
+            t_won = won_at if 0 <= won_at-a['t0'] <= 2.0 else a['t0']
+            end = t_won+.5
+        else:
+            mine = self._first_mine(start)
+            if mine is None or mine > a['tE']:
+                return
+            t_won = mine
+            end = min(a['t0']+LOOSE_AFTER_S, mine+.5)
+        ctx, dead = self.ctx, self.e.ctx[self.opp].phase
+        s_lo, s_hi = max(0, d.sample_at(start)), min(d.samples-1, d.sample_at(end))
+        free = {}
+        for s in range(max(0, s_lo-int(5*LOOSE_AROUND_S)), min(d.samples-1, s_hi+int(5*LOOSE_AROUND_S))+1):
+            if d.ballState[s] == 1 and d.calibrated[s] and dead[s] != cx.DEAD:
+                r = d.rows(s)
+                if r.stop > r.start:
+                    b = d.ball[s]
+                    free[s] = bool(np.min(np.hypot(d.x[r]-b[0], d.y[r]-b[1])) >= FREE_M)
+        loser = d.index_of.get(gain.get('lostBy')) if gain.get('lostBy') else None   # 'last had it': the loss, said already
+        contacts = {}
+        for s in range(s_lo, s_hi+1):
+            t = float(d.t[s])
+            if s not in free or self._observed_control(t, self.opp):
+                continue
+            around = range(s-int(5*LOOSE_AROUND_S), s+int(5*LOOSE_AROUND_S)+1)
+            if not any(free.get(k) for k in around):
+                continue                              # nobody let the ball run free around here: not a loose ball
+            b = d.ball[s]
+            rows, pids = ctx.players(s, outfield=True, team=self.opp)
+            if not len(rows):
+                continue
+            dist = np.hypot(d.x[rows]-b[0], d.y[rows]-b[1])
+            for k in np.flatnonzero(dist <= CONTACT_M):
+                pid = int(pids[k])
+                if pid == loser:
+                    continue
+                if pid not in contacts or dist[k] < contacts[pid][0]:
+                    contacts[pid] = (float(dist[k]), t)
+        if not contacts:
+            return
+        order = sorted(contacts.items(), key=lambda kv: kv[1][1])
+        last_t = order[-1][1][1]
+        won = d.index_of.get(gain.get('wonBy')) if gain.get('wonBy') else None
+        params = {'contacts': [{'pid': pid, 'distM': round(dm, 1), 't': round(tt, 2)} for pid, (dm, tt) in order],
+                  'wonAt': round(t_won, 2), 'winner': won}
+        self.facts['looseBall'] = {'contacts': len(order), 'wonAt': round(t_won, 2)}
+        self._add('conceded', 'loose_ball_lost', last_t, self._phase_of(last_t) or 'buildup', 'tracking', 'measured', params,
+                  [pid for pid, _ in order])
+        self._add('scored', 'won_loose_ball', t_won, 'buildup', 'possession estimate', 'estimated', params, [won] if won is not None else [])
+
+    def _caught_high(self):
+        """When the scoring team won the ball far from the conceding team's goal, how many of that team's outfield players
+        were between the ball and the goal, judged only while the camera showed that corridor; the chase back."""
+        a, d = self.attack, self.d
+        if a['kind'] in ('turnover', 'loss'):
+            t_won = a['t0']                           # possession v2 names the team late: the attack's start is the moment
+        else:
+            mine = self._first_mine(a['t0'])
+            t_won = mine if mine is not None and mine <= a['tE'] else a['t0']
+        ctx_o = self.e.ctx[self.opp]
+        got = None
+        for s in range(d.sample_at(t_won), min(d.samples-1, d.sample_at(t_won+2.0))+1):
+            ball = self._ball(s)
+            if ball is None or not d.calibrated[s] or ctx_o.dir[s] == 0:
+                continue
+            bd, bl = float(ctx_o.depth(ball[0], s)), float(ctx_o.lateral(ball[1], s))
+            if bd < CAUGHT_FROM_M:
+                return
+            poly = geo.rect_in_team(ctx_o, s, gl.PEN_DEPTH, bd, bl-CORRIDOR_HALF_M, bl+CORRIDOR_HALF_M)
+            px, py = geo.polygon_points(poly, step=3.0)
+            if not len(px) or geo.visible_share(d.view[s], px, py, d.length, d.width) < CORRIDOR_SEEN:
+                continue
+            rows, pids = ctx_o.players(s)
+            dep = ctx_o.depth(d.x[rows], s) if len(rows) else np.zeros(0)
+            got = (s, int(np.sum(dep < bd)), bd)
+            break
+        if got is None or got[1] > CAUGHT_MAX:
+            return
+        s0, count, bd = got
+        # the chase: the conceding outfield players who ran back towards their goal at CHASE_SPEED or faster within CHASE_S,
+        # 25 m or less from the ball when first seen; the one who got closest to the ball is named
+        chase = {}
+        for s in range(s0, min(d.samples-1, d.sample_at(float(d.t[s0])+CHASE_S))+1):
+            ball = self._ball(s)
+            if ball is None:
+                continue
+            rows, pids = ctx_o.players(s)
+            for i, pid in zip(rows, pids):
+                back = -float(ctx_o.dir[s])*float(np.nan_to_num(d.vx[i]))      # towards his own goal
+                dist = math.hypot(float(d.x[i])-ball[0], float(d.y[i])-ball[1])
+                rec = chase.setdefault(int(pid), {'pid': int(pid), 'speed': 0.0, 'closest': dist, 'from': dist})
+                rec['speed'] = max(rec['speed'], back)
+                rec['closest'] = min(rec['closest'], dist)
+        runners = [r for r in chase.values() if r['speed'] >= CHASE_SPEED and r['from'] <= 25.0]
+        best = min(runners, key=lambda r: r['closest']) if runners else None
+        params = {'count': count, 'ballFromGoalM': round(bd, 1), 't': round(float(d.t[s0]), 2), 'wonAt': round(t_won, 2)}
+        if best:
+            params.update(chaser=best['pid'], speed=round(best['speed'], 1), closest=round(best['closest'], 1),
+                          fromM=round(best['from'], 1))
+        self.facts['caughtHigh'] = {'goalSide': count, 'ballFromGoalM': round(bd, 1)}
+        self._add('conceded', 'caught_high', float(d.t[s0]), self._phase_of(float(d.t[s0])) or 'buildup', 'tracking', 'measured',
+                  params, [best['pid']] if best else [])
+
     def _goal_side(self, t):
         """{goalSide, outfield, ballFromGoalM, t}: the conceding outfield players between the ball and their goal at t."""
         d = self.d
@@ -703,7 +864,7 @@ class Story:
                     continue
                 seen.add(key)
                 picked.append(x)
-                if len(picked) >= TOP:
+                if len(picked) >= (TOP_IMPROVEMENTS if side == 'conceded' else TOP):
                     break
             out[side] = picked
         self.picked = out
@@ -788,6 +949,27 @@ class Story:
                 parts.append(f"the ball closed down to {p['strikeM']:.0f} m at the strike")
             return (f"An organised defence beaten: {' and '.join(parts)}. The tracking shows no clear defensive breakdown: credit "
                     f"the attack.")
+        if k == 'loose_ball_lost':
+            who = [f"{self._who(names, c['pid'])} ({c['distM']:.0f} m from it at {clock(c['t'])})" for c in p['contacts'][:3]]
+            many = len(p['contacts']) > 1
+            return (f"Loose ball not won: {' and '.join(who)} got within about a metre of the loose ball but did not keep it "
+                    f"or get it out of danger; {tw} came away with it at {clock(p['wonAt'])}.")
+        if k == 'won_loose_ball':
+            n = len(p['contacts'])
+            who = f"{self._who(names, p['winner'])} " if p.get('winner') is not None else ''
+            return (f"Won the loose ball: {who}{'came' if who else tw + ' came'} away with it at {clock(p['wonAt'])}, "
+                    f"after {_n(n, ow + ' player')} had been within about a metre of it.")
+        if k == 'caught_high':
+            nobody = 'no' if p['count'] == 0 else 'only one'
+            when = (f"{tw} won the ball at {clock(p['wonAt'])} and at {clock(p['t'])}, with the ball {p['ballFromGoalM']:.0f} m "
+                    f"from goal," if abs(p['t']-p.get('wonAt', p['t'])) >= .5 else
+                    f"when {tw} won the ball {p['ballFromGoalM']:.0f} m from goal,")
+            line = (f"Caught too far forward: {when} {nobody} {ow} outfield player was between the ball and the goal (the camera "
+                    f"showed that space), so losing it left an open run")
+            if p.get('chaser') is not None:
+                line += (f"; {self._who(names, p['chaser'])} chased back at up to {p['speed']:.0f} m/s from {p['fromM']:.0f} m "
+                         f"but got no closer than {p['closest']:.0f} m")
+            return line + '.'
         if k == 'episode':
             words = gl.EPISODE_WORDS.get(p['kind'], p['kind'])
             who = self._who(names, p['pid']) if p.get('pid') is not None else (tw if x['side'] == 'scored' else ow)
@@ -801,6 +983,12 @@ class Story:
         k = ph['key']
         if k == 'buildup':
             gain = a.get('gain')
+            loose = next((x for x in self.cands if x['type'] == 'loose_ball_lost'), None)
+            tail = ''
+            if loose:
+                n = len(loose['params']['contacts'])
+                tail = (f" Before that, {_n(n, ow + ' player')} had got within about a metre of the loose ball without keeping it "
+                        f"(see below).")
             if a['kind'] == 'turnover' and gain:
                 lost = self._who(names, person_id=gain.get('lostBy'), label=gain.get('lostByLabel')) if gain.get('lostBy') or gain.get('lostByLabel') else None
                 if lost and self._away_from_ball(gain.get('lostBy'), ph['tKey']):
@@ -813,7 +1001,7 @@ class Story:
                     s += f"; {lost} of {ow} last had it)" if lost else ')'
                 elif lost:
                     s += f" ({lost} of {ow} last had it)"
-                return s + ' (possession estimate).'
+                return s + ' (possession estimate).' + tail
             if a['kind'] == 'loss':
                 return f"The attack began when {ow} lost control of the ball at {clock(a['t0'])} (how it was won is not decoded)."
             if a['kind'] == 'restart' and a.get('restart'):
@@ -924,6 +1112,9 @@ class Story:
                 won = self._nearest_mine(s, 5.0, around=None if ball else gain.get('lostBy'))
             if won is not None:
                 spec['focus'].append((won, 'strength'))
+            loose = next((x for x in self.cands if x['type'] == 'loose_ball_lost'), None)
+            if loose:                                # the last conceding player who had a chance to play the loose ball
+                spec['focus'].append((loose['params']['contacts'][-1]['pid'], 'review'))
             if lost is None:
                 lost = nearest
             if lost is not None:
