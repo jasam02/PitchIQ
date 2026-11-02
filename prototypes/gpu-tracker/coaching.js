@@ -75,9 +75,11 @@
 
    Key moments (full-match playback, kind 'coaching-moments' v1: soccer/moments/report.py). In a full match (run
    'match-<id>') the tab opens on the key-moments report of one team: MATCH COACHING SUMMARY (team, level, Generate and
-   the build's progress), WHAT THE TEAM DID WELL, WHAT NEEDS IMPROVEMENT, KEY MATCH MOMENTS (a timeline of both halves
-   and the list), REPEATED TACTICAL PATTERNS, TRAINING PRIORITIES, SUPPORTING TEAM METRICS, DATA COVERAGE AND
-   LIMITATIONS, then MORE MOMENTS on request; the v2 report stays one link away ("Previous report (team-shape checks)").
+   the build's progress), GOALS (each goal's phases, played on the moment player, what each team did and the facts
+   measured), WHAT THE TEAM DID WELL, WHAT NEEDS IMPROVEMENT, KEY MATCH MOMENTS (a timeline of both halves and the list),
+   REPEATED TACTICAL PATTERNS, FULL MATCH ANALYSIS (eight categories rated over the whole match, each with its evidence),
+   TRAINING PRIORITIES, SUPPORTING TEAM METRICS, DATA COVERAGE AND LIMITATIONS, then MORE MOMENTS on request; the v2
+   report stays one link away ("Previous report (team-shape checks)").
    A moment card is short (badge, time, players with their roles, the finding, the top-down diagram) with its details on
    demand. WATCH MOMENT hands the moment to the page's moment player (index.html watchMoment): the lead-up from the
    window's start with the players followed, a pause on the key frame with the whole annotation and the explanation in
@@ -735,8 +737,13 @@ function alongAxis(points) {
 
 // Drawing order: areas under lines, lines under markers, text last. The v2 annotation types (DESIGN 5.5) slot in so
 // that a suggested area never hides the players and the relation lines run under the markers they join.
-const ORDER = ['band', 'zone', 'channel', 'suggestedZone', 'unit', 'measure', 'bracket', 'relation', 'arrow', 'moveArrow', 'suggested', 'player', 'support',
-               'focus', 'label', 'caption'];
+const ORDER = ['band', 'zone', 'channel', 'suggestedZone', 'unit', 'measure', 'bracket', 'relation', 'arrow', 'moveArrow', 'suggested', 'ballPath', 'player', 'support',
+               'focus', 'ball', 'label', 'caption'];
+// The ball and its observed path (soccer/moments/overlay.py, in a goal phase's evidence: the path solid, under the players;
+// the ball above them) are drawn where the backend draws them: on a diagram, and over the video only through a pitch-accurate
+// registration ('world'). They are not in TIER_ELEMENTS, which is schema.TIER_ELEMENTS (coaching v2 has no ball).
+const BALL_TIERS = {ball: ['world', 'diagram'], ballPath: ['world', 'diagram']};
+const BALL_LIGHT = '#f4f7f4';
 const centroid = q => q.length ? [q.reduce((a, p) => a + p[0], 0) / q.length, q.reduce((a, p) => a + p[1], 0) / q.length] : null;
 function hatch(q, spacing) {
   // Diagonal hatch lines (45 deg) inside a polygon as segments: each line x - y = c is cut at the polygon's edges and the
@@ -783,7 +790,7 @@ function paint(pen, spec, o) {
   // The tier this drawing is gated by: the overlay's own (or the caller's), 'diagram' for top-down drawings. A video
   // overlay of unknown tier keeps the v1 elements (made tier-aware by the v1 engine) and only the image-tier v2 ones.
   const gate = video ? (['world', 'pinned', 'image'].includes(spec.tier) ? spec.tier : ['world', 'pinned', 'image'].includes(o.tier) ? o.tier : null) : 'diagram';
-  const allowed = type => { const t = TIER_ELEMENTS[type]; return !t || (gate ? t.includes(gate) : !V2_TYPES.has(type) || t.includes('image')); };
+  const allowed = type => { const t = TIER_ELEMENTS[type] || BALL_TIERS[type]; return !t || (gate ? t.includes(gate) : !V2_TYPES.has(type) || t.includes('image')); };
   const v2spec = els.some(e => e.type === 'focus' || e.type === 'support'), used = {};
   const haloDash = pal.reviewFallback ? [o.line * 1.6, o.line * 1.2] : null;
   const marker = (id, x, y, faint) => {
@@ -1040,6 +1047,16 @@ function paint(pen, spec, o) {
       } else if (e.emphasis) {
         pen.circle(x, y, o.radius * 1.9, {stroke: TOKENS.text, width: o.line * .8});
       }
+    } else if (type === 'ballPath' && Array.isArray(e.points)) {
+      // the ball's observed path: a thin solid light line over a faint dark halo
+      const q = e.points.map(pt).filter(Boolean);
+      if (q.length < 2) continue;
+      pen.poly(q, {stroke: TOKENS.halo, strokeOpacity: .55, width: o.line * 1.6});
+      pen.poly(q, {stroke: BALL_LIGHT, strokeOpacity: .9, width: o.line * .65});
+    } else if (type === 'ball' && isNum(e.x) && isNum(e.y)) {
+      // the ball: a small light disc with a dark halo, above the players
+      const [x, y] = P(e.x, e.y);
+      pen.circle(x, y, o.radius * .45, {fill: BALL_LIGHT, stroke: TOKENS.halo, width: o.line * 1.1});
     } else if (type === 'label' && pt(e.at) && e.text) {
       const [x, y] = pt(e.at);
       pen.text(x, y, plainLabels(e.text, labels), {size: o.font * .8, halo: TOKENS.halo, fill: TOKENS.text});
@@ -1099,8 +1116,9 @@ function svgDiagram(spec, colours, labels, opts) {
 }
 
 function svgOverlay(spec, colours, labels, opts) {
-  // A VideoOverlaySpec over the screenshot: the SVG has the source video's pixel size, stretched over the image.
-  const W = spec.width, H = spec.height, ls = labels || new Map(), u = W / 640, op = opts || {};
+  // A VideoOverlaySpec over the screenshot: the SVG has the source video's pixel size, stretched over the image. opts:
+  // {palette, scale (lines, labels and markers this much heavier: a small thumbnail)}.
+  const W = spec.width, H = spec.height, ls = labels || new Map(), op = opts || {}, u = W / 640 * (isNum(op.scale) && op.scale > 0 ? op.scale : 1);
   const svg = svgRoot(`0 0 ${W} ${H}`, 'cr-overlay', 'Overlay'), pen = svgPen(svg);
   svg.setAttribute('preserveAspectRatio', 'none');
   paint(pen, spec, {mode: 'video', toPx: (x, y) => [x, y], line: 1.6 * u, font: 13 * u, radius: 11 * u, colours, labels: ls, players: true,
@@ -1608,6 +1626,36 @@ function kmIcon(id) {
   return svg;
 }
 
+// Goal breakdowns (soccer/moments/goal_story.py, breakdown version 1): a goal card shows the goal's phases on a timeline
+// (each opens the moment player at its key frame), the buttons that play the attack, a penalty's kick, the start, the key
+// moment and the finish, and on request the phases with their key frames, what the scoring team did well, what the
+// conceding team could improve, the players involved, the coaching pointer and the measured facts. The phase segments are
+// as wide as their durations; a penalty's stoppage (between the play that won it and the kick) is a short hatched break,
+// never drawn to scale. The full match analysis (soccer/moments/performance.py, kind 'full-match-analysis') rates eight
+// categories 0-100 only from enough reliable situations ('not_enough_data': no number at all), each a read-only bar with
+// its evidence on demand. A report without them (made before) renders as it did.
+const KM_PHASE_SHORT = {buildup: 'Build-up', development: 'Development', decisive: 'Decisive', finish: 'Goal'};
+const KM_CONF_UI = {high: 'High confidence', medium: 'Medium confidence', low: 'Low confidence'};
+const KM_CONF_WHY = {attack_not_located: 'the attack before the goal could not be found in the tracking',
+                     players_partly_placed: 'the players were placed on only part of the attack',
+                     ball_partly_placed: 'the ball (or who had it) was placed on only part of the attack',
+                     start_estimated: 'where the attack started is estimated', phases_by_time: 'the phases are split by time'};
+const KM_SHOT_WIDTH = '640';        // the frame route's width for a thumbnail (store.FRAME_WIDTHS: 640 or 1280)
+const KM_SHOT_SCALE = 2.4;          // a thumbnail's annotation is drawn this much heavier, so it stays legible at its small size
+const KM_CAT_LEVEL = {normal: 'normal', low: 'low', none: 'not enough data'};
+const KM_BANDS = [{from: 90, label: 'Excellent'}, {from: 75, label: 'Strong'}, {from: 60, label: 'Solid'}, {from: 40, label: 'Inconsistent'}, {from: 0, label: 'Needs work'}];
+const kmSpan = w => w && typeof w === 'object' && isNum(w.t0) && isNum(w.t1) && w.t1 >= w.t0 ? {t0: w.t0, t1: w.t1} : null;
+// A length of time in words: kmAbout rounds to the minute from a minute ("35 s", "2 min"); kmDur keeps the seconds
+// ("0.8 s", "35 s", "1 min 56 s").
+const kmAbout = s => { const n = Math.max(0, Number(s) || 0); return n < 59.5 ? `${Math.round(n)} s` : `${Math.round(n / 60)} min`; };
+const kmDur = s => {
+  const v = Math.max(0, Number(s) || 0);
+  if (v < 9.95) return `${v.toFixed(1)} s`;
+  const n = Math.round(v);
+  return n < 60 ? `${n} s` : n % 60 ? `${Math.floor(n / 60)} min ${n % 60} s` : `${n / 60} min`;
+};
+const kmValue = (v, unit) => { if (!isNum(v)) return '\u2013'; const n = Number.isInteger(v) ? String(v) : v.toFixed(1); return unit === '%' ? `${n}%` : unit ? `${n} ${unit}` : n; };
+
 // ---------- the view ----------
 class CoachingView {
   constructor(options) {
@@ -1644,6 +1692,7 @@ class CoachingView {
     this.mView = 'moments'; this.mGone = false; this.mAnswers = new Map(); this.mKits = {A: null, B: null}; this.mQueue = null; this.mBuilding = false;
     this.mMore = false; this.mOpen = new Set(); this.mCards = new Map(); this.mWatching = null; this.mSelected = null; this.momentView = 'tracking';
     this.mSig = null; this.mLabels = null; this.mBuildEl = null; this.mProfileEl = null; this.mRedraw = null;
+    this.mGoalOpen = new Map(); this.mCatOpen = new Map();   // goal id / category id -> opens its card or row (the links to them)
     this.c.team.addEventListener('change', () => this.teamChanged());
     this.c.range.addEventListener('change', () => { this.syncRange(true); this.request(); });
     for (const input of [this.c.t0, this.c.t1]) input.addEventListener('change', () => this.request());
@@ -3692,11 +3741,12 @@ class CoachingView {
                  this.kmTeamLabel('A'), this.kmTeamLabel('B'), this.result ? 1 : 0].join('|');
     if (sig === this.mSig && this.mLabels === this.labels && this.mBuildEl && this.main.children.length) { this.kmUpdateBuild(); return; }
     this.mSig = sig; this.mLabels = this.labels; this.mBuildEl = null; this.mProfileEl = null;
-    this.main.replaceChildren(); this.mCards = new Map(); this.renderedGen = this.gen;
+    this.main.replaceChildren(); this.mCards = new Map(); this.mGoalOpen = new Map(); this.mCatOpen = new Map(); this.renderedGen = this.gen;
     if (!this.result) { this.main.append(this.empty('Coaching reports appear here after a run.')); return; }
     this.main.append(this.kmSummary(a, r));
-    if (r) this.main.append(...[this.kmGoals(r), this.kmStrengths(r), this.kmImprovements(r), this.kmKey(r), this.kmPatterns(r), this.kmTraining(r), this.kmMetrics(r),
-                                this.kmCoverage(r), this.kmMore(r)].filter(Boolean));   // an older report has no goals section
+    // an older report has no goals section and no full match analysis (made after the goals, whose cards its links open)
+    if (r) this.main.append(...[this.kmGoals(r), this.kmStrengths(r), this.kmImprovements(r), this.kmKey(r), this.kmPatterns(r), this.kmAnalysis(r), this.kmTraining(r),
+                                this.kmMetrics(r), this.kmCoverage(r), this.kmMore(r)].filter(Boolean));
     this.kmMark();
   }
   kmRedraw() {
@@ -3846,21 +3896,15 @@ class CoachingView {
   kmGoalCaption(g) { return ['Goal', g.team === 'A' || g.team === 'B' ? this.kmTeamLabel(g.team) : null, mmss(g.t)].filter(Boolean).join(' \u00b7 '); }
   kmGoalCard(r, g, group, scores) {
     // One goal: Scored / Conceded, its time, the score after it, the team that scored and how, "time uncertain"; the
-    // findings (each with its source and how sure it is, and the time to watch), the notes, WATCH.
-    const mine = group === 'scored', id = this.kmGoalId(g), s = scores.get(g), kind = kmGoalKind(g), us = r.team === 'B' ? 'B' : 'A', them = us === 'A' ? 'B' : 'A';
+    // findings (each with its source and how sure it is, and the time to watch), the notes, WATCH. A goal with a breakdown
+    // (goal_story.py) gets its phases instead (kmGoalCardV2), its findings under "All measured facts".
+    const b = this.kmBreakdown(g);
+    if (b) return this.kmGoalCardV2(r, g, group, scores, b);
+    const mine = group === 'scored', id = this.kmGoalId(g), kind = kmGoalKind(g);
     const card = el('article', `cr-finding km-card km-goal k-${mine ? 'strength' : 'improvement'}`), body = el('div', 'km-main'), head = el('div', 'cr-f-head'), title = el('h4', 'km-title');
     card.dataset.goal = id; card.dataset.group = group;
-    const badge = el('span', 'cr-badge', mine ? 'Scored' : 'Conceded');
-    badge.title = `${g.status === 'confirmed' ? 'Confirmed by you' : g.status === 'candidate' ? 'A candidate, to review in the match events' : 'Recognised by the match state'}` +
-      `${typeof g.confidence === 'string' && g.confidence && g.confidence !== 'confirmed' ? ` (${g.confidence} confidence)` : ''}`;
-    head.append(badge, el('span', 'km-when', mmss(g.t)));                      // as the timeline's marker says it
-    if (s) {
-      const score = el('span', 'km-score', s.text);
-      score.dataset.km = 'score'; score.title = `After this goal: ${this.kmTeamLabel(us)} ${s.us}, ${this.kmTeamLabel(them)} ${s.them}`;
-      head.append(score);
-    }
-    if (g.timeUncertain) { const tag = el('span', 'km-tag', 'Time uncertain'); tag.dataset.km = 'time-uncertain'; tag.title = 'The match state is not sure exactly when this goal was scored.'; head.append(tag); }
-    if (g.status === 'candidate') { const tag = el('span', 'km-tag', 'To review'); tag.dataset.km = 'candidate'; tag.title = 'The match state is not sure this was a goal: confirm or remove it in the match events.'; head.append(tag); }
+    this.kmGoalHead(r, g, group, scores, head);
+    this.kmGoalTags(g, head);
     title.id = `km-g-${group}-${id}`;
     title.textContent = `${g.team === 'A' || g.team === 'B' ? this.kmTeamLabel(g.team) : 'A team'} scored${kind ? ` from ${kind}` : ''}`;
     title.dataset.km = 'goal-title';
@@ -3885,11 +3929,11 @@ class CoachingView {
     this.kmRegister(id, card);
     return card;
   }
-  kmGoalFinding(r, g, f, group) {
+  kmGoalFinding(r, g, f, group, tag, kind) {
     // A finding: the time to watch (it pauses the video there), its text (ids as the result's display labels), a chip
-    // with its source and how sure it is.
+    // with its source and how sure it is; tag: a node after them (a breakdown item's category), kind: its data-km.
     const row = el('li', 'km-gf-row'), main = el('span', 'km-gf-body'), source = typeof f.source === 'string' && f.source ? f.source : null, sure = typeof f.sure === 'string' && f.sure ? f.sure : null;
-    row.dataset.km = 'finding';
+    row.dataset.km = kind || 'finding';
     if (isNum(f.t)) {
       const b = button(kmClock(f.t), 'cr-time km-gf-t', () => this.kmGoalSeek(r, g, f, group), `Pause the video at ${kmClock(f.t)}, this finding's moment`);
       b.dataset.seek = String(f.t);
@@ -3901,18 +3945,25 @@ class CoachingView {
       chip.dataset.km = 'source'; chip.title = `Source: ${source || 'not said'}. How sure: ${sure || 'not said'}.`;
       main.append(chip);
     }
+    if (tag) main.append(tag);
     row.append(main);
     return row;
   }
   kmGoalPayload(r, g, group, f) {
     // The moment player's payload for a goal, which has no episode (no frame, diagram, overlay or follow list): its
     // build-up from watch.t0 to watch.t1 (2 s after it), paused on the goal; f: a finding, paused at its time instead
-    // (start 'key', the window stretched to hold it). Previous / Next move along the goals of the group.
+    // (start 'key', the window stretched to hold it). Previous / Next move along the goals of the group. A goal with a
+    // breakdown: its build-up as WATCH BUILD-UP plays it; a finding in the stretch of play it belongs to (a penalty's kick
+    // or the attack before it), the chip listing what went well and what could improve.
+    const b = this.kmBreakdown(g);
+    if (!f && b) return this.kmGoalBuildup(r, g, group);
     const lab = t => plainLabels(t, this.labels), mine = group === 'scored', list = this.kmGoalLists(r)[group], k = list.indexOf(g), s = this.kmGoalScores(r).get(g);
-    const at = f && isNum(f.t) ? f.t : null, key = at !== null ? at : g.t, w = g.watch && typeof g.watch === 'object' ? g.watch : {};
+    const at = f && isNum(f.t) ? f.t : null, key = at !== null ? at : g.t, w = at !== null && b ? this.kmGoalSpanAt(g, at) : g.watch && typeof g.watch === 'object' ? g.watch : {};
     const t0 = Math.max(0, Math.min(isNum(w.t0) ? w.t0 : g.t - 10, key)), t1 = Math.max(isNum(w.t1) ? w.t1 : g.t + 2, key), kind = kmGoalKind(g);
     const findings = this.kmGoalFindings(g), notes = this.kmGoalNotes(g), sure = x => [x.source, x.sure].filter(y => typeof y === 'string' && y).join(', ');
-    const details = findings.map(x => [isNum(x.t) ? `${kmClock(x.t)}.` : '\u2022', `${lab(x.text)}${sure(x) ? ` (${sure(x)})` : ''}`]).concat(notes.map(n => ['Note.', lab(n)]));
+    const row = x => `${lab(x.text)}${sure(x) ? ` (${sure(x)})` : ''}`;
+    const details = b ? this.kmItems(b, 'positives').map(x => ['Went well.', row(x)]).concat(this.kmItems(b, 'improvements').map(x => ['Could improve.', row(x)]))
+      : findings.map(x => [isNum(x.t) ? `${kmClock(x.t)}.` : '\u2022', row(x)]).concat(notes.map(n => ['Note.', lab(n)]));
     const when = at !== null ? [kmClock(at), sure(f)] : [s ? `Score ${s.text}` : '', kind ? capFirst(kind) : '', g.timeUncertain ? 'time uncertain' : ''];
     return {moment: this.kmGoalId(g), start: at !== null ? 'key' : 'leadup', seek: key, time: key, fps: this.fps(), view: this.momentView === 'board' ? 'board' : 'tracking',
             focus: [], diagram: null, overlay: null, tier: null, window: {t0, t1, key}, follow: null,
@@ -3937,6 +3988,386 @@ class CoachingView {
     this.mSelected = id; this.kmMark();
     if (this.watchTo) return this.watchTo(payload);
     return this.jumpTo(Object.assign({}, payload, {replay: false, caption: payload.chip.title, explanation: payload.chip.finding}));
+  }
+
+  // ---------- a goal's breakdown (goal_story.py): its phases, what each team did, the players, the pointer ----------
+  // The card of a goal whose report carries a breakdown: the header (Scored / Conceded, time, score after it, how it came
+  // about, how long the attack lasted, how sure PitchIQ is), the phase timeline and the buttons that open the moment player
+  // (the attack paused on the goal, a penalty's kick, the start, the key moment and the finish paused at their key frames
+  // with the evidence drawn there; Continue plays on), the notes; on request (Breakdown) the phases with their key frames
+  // (screenshots asked for only then), what the scoring team did well, what the conceding team could improve, the players
+  // involved, the pointer for the report team's side and the measured facts. A goal without a breakdown keeps its card.
+  kmBreakdown(g) {
+    const b = g && g.breakdown;
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
+    return this.kmPhases(b).length || this.kmItems(b, 'positives').length || this.kmItems(b, 'improvements').length ? b : null;
+  }
+  kmPhases(b) {
+    // the phases with a span, in time order (the same order on every call)
+    return (b && Array.isArray(b.phases) ? b.phases : []).filter(p => p && typeof p === 'object' && isNum(p.t0) && isNum(p.t1) && p.t1 >= p.t0).sort((p, q) => p.t0 - q.t0);
+  }
+  kmItems(b, side) { return (b && Array.isArray(b[side]) ? b[side] : []).filter(x => x && typeof x === 'object' && typeof x.text === 'string' && x.text); }
+  kmPhaseName(p) { return typeof p.title === 'string' && p.title ? p.title : KM_PHASE_SHORT[p.key] || 'Phase'; }
+  kmGoalTeams(g) {
+    // [scoring, conceding] team letters (null when not known)
+    const s = g.team === 'A' || g.team === 'B' ? g.team : null;
+    return [s, g.conceding === 'A' || g.conceding === 'B' ? g.conceding : s ? (s === 'A' ? 'B' : 'A') : null];
+  }
+  kmGoalAttack(g) {
+    // The attack on the moment player: its window (breakdown.watch) and the time it pauses on, the goal; a penalty's kick
+    // follows the stoppage, outside that window, so its attack pauses where it stopped (the penalty won).
+    const b = this.kmBreakdown(g), w = (b && kmSpan(b.watch)) || kmSpan(g.watch) || {t0: Math.max(0, g.t - 10), t1: g.t + 2};
+    const seq = b && b.sequence && typeof b.sequence === 'object' ? b.sequence : {}, goal = g.t >= w.t0 && g.t <= w.t1;
+    return {t0: w.t0, t1: w.t1, key: goal ? g.t : isNum(seq.t1) ? Math.min(w.t1, Math.max(w.t0, seq.t1)) : w.t1, goal};
+  }
+  kmGoalSpanAt(g, t) {
+    // the stretch of play a time belongs to: a penalty's kick (after the stoppage), else the attack
+    const b = this.kmBreakdown(g), kick = b && kmSpan(b.kickWatch), gap = b && kmSpan(b.gap);
+    if (kick && isNum(t) && (t >= kick.t0 || (gap && t >= gap.t1))) return kick;
+    const a = this.kmGoalAttack(g);
+    return {t0: a.t0, t1: a.t1};
+  }
+  kmAttackText(g, b) {
+    // "5 s attack"; a penalty: "attack 35 s, penalty 2 min later"
+    const seq = b && b.sequence && typeof b.sequence === 'object' ? b.sequence : null;
+    if (!seq || !isNum(seq.seconds)) return '';
+    if ((kmSpan(b.kickWatch) || kmSpan(b.gap)) && isNum(seq.t1) && g.t > seq.t1) return `attack ${kmAbout(seq.seconds)}, penalty ${kmAbout(g.t - seq.t1)} later`;
+    return `${kmAbout(seq.seconds)} attack`;
+  }
+  kmDefendedText(team) {
+    const name = team === 'A' || team === 'B' ? this.kmTeamLabel(team) : 'The conceding team';
+    return `${name}\u2019s defence was organised: this goal came from good attacking play, not from a defensive mistake.`;
+  }
+  kmGoalPlay(r, g, group, o) {
+    // The moment player's payload for a part of a goal: o {start ('key' | 'leadup'), key (the time it pauses on), window
+    // [t0, t1], ev (an evidence record: its frame, video overlay, diagram and the people followed) or null, finding, when,
+    // counter, prev, next, details}. The shape momentPayload gives a key moment.
+    const ev = o.ev && typeof o.ev === 'object' ? o.ev : null, mine = group === 'scored';
+    const fps = ev && isNum(ev.fps) && ev.fps > 0 ? ev.fps : this.fps();
+    const seek = ev && isNum(ev.seek) ? ev.seek : ev && Number.isInteger(ev.frame) ? (ev.frame + .5) / fps : o.key;
+    const view = ev && ev.tier === 'image' ? 'board' : this.momentView === 'board' ? 'board' : 'tracking';
+    const out = {moment: this.kmGoalId(g), start: o.start, seek, time: o.key, fps, view,
+                 focus: ev && Array.isArray(ev.players) ? ev.players.filter(p => typeof p === 'string') : [],
+                 diagram: ev && ev.diagram && Array.isArray(ev.diagram.elements) ? ev.diagram : null, overlay: ev && validOverlay(ev.videoOverlay) ? ev.videoOverlay : null,
+                 tier: ev && typeof ev.tier === 'string' ? ev.tier : null,
+                 window: {t0: Math.max(0, Math.min(o.window[0], o.key)), t1: Math.max(o.window[1], o.key), key: o.key},
+                 follow: ev ? (ev.follow && typeof ev.follow === 'object' ? ev.follow : followOf(ev)) : null,
+                 chip: {title: this.kmGoalCaption(g), finding: o.finding || '', badge: mine ? 'Scored' : 'Conceded', kind: mine ? 'positive' : 'improvement', when: o.when || '',
+                        team: g.team === 'A' || g.team === 'B' ? this.kmTeamLabel(g.team) : '', counter: o.counter || '', prev: !!o.prev, next: !!o.next, note: '',
+                        details: Array.isArray(o.details) ? o.details : []}};
+    if (ev && Number.isInteger(ev.frame)) out.frame = ev.frame;
+    return out;
+  }
+  kmGoalBuildup(r, g, group) {
+    // WATCH BUILD-UP (and Previous / Next along the goals): the attack from the start of its window, paused on the goal (a
+    // penalty: where the attack stopped); the chip tells the goal phase by phase.
+    const b = this.kmBreakdown(g), a = this.kmGoalAttack(g), list = this.kmGoalLists(r)[group], k = list.indexOf(g), s = this.kmGoalScores(r).get(g);
+    const lab = t => plainLabels(t, this.labels), mine = group === 'scored', [, conceder] = this.kmGoalTeams(g), phases = this.kmPhases(b), kind = kmGoalKind(g);
+    const top = this.kmItems(b, mine ? 'positives' : 'improvements')[0];
+    const finding = top ? top.text : !mine && b.defendedWell === true ? this.kmDefendedText(conceder) : phases.length ? phases[0].text || '' : this.kmGoalNotes(g)[0] || '';
+    return this.kmGoalPlay(r, g, group, {start: 'leadup', key: a.key, window: [a.t0, a.t1], ev: null, finding: lab(finding),
+      when: [s ? `Score ${s.text}` : '', kind ? capFirst(kind) : '', this.kmAttackText(g, b), a.goal ? '' : 'paused where the penalty was won', g.timeUncertain ? 'time uncertain' : '']
+        .filter(Boolean).join(' \u00b7 '),
+      counter: list.length > 1 ? `${k + 1} of ${list.length}` : '', prev: k > 0, next: k >= 0 && k < list.length - 1,
+      details: phases.filter(p => typeof p.text === 'string' && p.text).map(p => [`${this.kmPhaseName(p)} ${kmClock(p.t0)}.`, lab(p.text)])});
+  }
+  kmGoalKick(r, g, group) {
+    // WATCH PENALTY: the kick (breakdown.kickWatch) from the players setting out for it, paused on the goal
+    const b = this.kmBreakdown(g), w = b && kmSpan(b.kickWatch);
+    if (!w) return null;
+    const s = this.kmGoalScores(r).get(g), fin = this.kmPhases(b).find(p => p.key === 'finish');
+    return this.kmGoalPlay(r, g, group, {start: 'leadup', key: Math.min(w.t1, Math.max(w.t0, g.t)), window: [w.t0, w.t1], ev: null,
+      finding: plainLabels(fin && typeof fin.text === 'string' ? fin.text : '', this.labels), when: ['Penalty kick', s ? `Score ${s.text}` : ''].filter(Boolean).join(' \u00b7 ')});
+  }
+  kmPhasePayload(r, g, group, k) {
+    // A phase on the moment player: paused on its key frame, the evidence's frame with its annotation (the time it pauses on
+    // is that frame's own: a phase's key time can fall a frame or two from the frame sampled for it, and the player must
+    // read the paused frame as the key frame); Replay from just before the phase; Continue plays on to the goal (a
+    // penalty's kick: to the end of the kick). Previous / Next move along the phases.
+    const b = this.kmBreakdown(g), phases = this.kmPhases(b), p = phases[k];
+    if (!p) return null;
+    const ev = p.evidence && typeof p.evidence === 'object' ? p.evidence : null, lab = t => plainLabels(t, this.labels);
+    const key = ev && isNum(ev.time) ? ev.time : isNum(p.tKey) ? p.tKey : p.t0, ew = ev && kmSpan(ev.window), span = this.kmGoalSpanAt(g, key);
+    const sure = x => [x.source, x.sure].filter(y => typeof y === 'string' && y).join(', ');
+    const items = this.kmItems(b, 'positives').map(x => ['Went well.', x]).concat(this.kmItems(b, 'improvements').map(x => ['Could improve.', x])).filter(([, x]) => x.phase === p.key);
+    return this.kmGoalPlay(r, g, group, {start: 'key', key, window: [Math.min(p.t0, ew ? ew.t0 : p.t0), Math.max(span.t1, ew ? ew.t1 : p.t1)], ev,
+      finding: lab(typeof p.text === 'string' ? p.text : ''), when: `${this.kmPhaseName(p)} \u00b7 ${kmClock(p.t0)}\u2013${kmClock(p.t1)}`,
+      counter: phases.length > 1 ? `${k + 1} of ${phases.length}` : '', prev: k > 0, next: k < phases.length - 1,
+      details: items.map(([lead, x]) => [lead, `${lab(x.text)}${sure(x) ? ` (${sure(x)})` : ''}`])});
+  }
+  kmWatchPhase(r, g, group, k) {
+    const phases = this.kmPhases(this.kmBreakdown(g)), id = this.kmGoalId(g), payload = this.kmPhasePayload(r, g, group, k);
+    if (!payload) return false;
+    this.mWatching = {id, list: [id], report: r, from: 'goal-phase', at: k, count: phases.length, nav: j => this.kmPhasePayload(r, g, group, j)};
+    this.mSelected = id; this.kmMark();
+    if (this.watchTo) return this.watchTo(payload);
+    return this.jumpTo(Object.assign({}, payload, {replay: false, caption: payload.chip.title, explanation: payload.chip.finding}));
+  }
+  kmGoalKickWatch(r, g, group) {
+    const payload = this.kmGoalKick(r, g, group), id = this.kmGoalId(g);
+    if (!payload) return false;
+    this.mWatching = {id, list: [id], report: r, from: 'goal-kick'};
+    this.mSelected = id; this.kmMark();
+    if (this.watchTo) return this.watchTo(payload);
+    return this.jumpTo(Object.assign({}, payload, {replay: true, caption: payload.chip.title, explanation: payload.chip.finding}));
+  }
+  kmGoalHead(r, g, group, scores, head) {
+    // Scored / Conceded, the time (as the timeline's marker says it) and the score after the goal, the report team first
+    const mine = group === 'scored', s = scores.get(g), us = r.team === 'B' ? 'B' : 'A', them = us === 'A' ? 'B' : 'A', badge = el('span', 'cr-badge', mine ? 'Scored' : 'Conceded');
+    badge.title = `${g.status === 'confirmed' ? 'Confirmed by you' : g.status === 'candidate' ? 'A candidate, to review in the match events' : 'Recognised by the match state'}` +
+      `${typeof g.confidence === 'string' && g.confidence && g.confidence !== 'confirmed' ? ` (${g.confidence} confidence)` : ''}`;
+    head.append(badge, el('span', 'km-when', mmss(g.t)));
+    if (s) {
+      const score = el('span', 'km-score', s.text);
+      score.dataset.km = 'score'; score.title = `After this goal: ${this.kmTeamLabel(us)} ${s.us}, ${this.kmTeamLabel(them)} ${s.them}`;
+      head.append(score);
+    }
+  }
+  kmGoalTags(g, head) {
+    if (g.timeUncertain) { const tag = el('span', 'km-tag', 'Time uncertain'); tag.dataset.km = 'time-uncertain'; tag.title = 'The match state is not sure exactly when this goal was scored.'; head.append(tag); }
+    if (g.status === 'candidate') { const tag = el('span', 'km-tag', 'To review'); tag.dataset.km = 'candidate'; tag.title = 'The match state is not sure this was a goal: confirm or remove it in the match events.'; head.append(tag); }
+  }
+  kmConfChip(b) {
+    const c = b.confidence && typeof b.confidence === 'object' ? b.confidence : null, level = c && KM_CONF_UI[c.level] ? c.level : null;
+    if (!level) return null;
+    const why = (Array.isArray(c.reasons) ? c.reasons : []).filter(x => typeof x === 'string' && x).map(x => KM_CONF_WHY[x] || words(x).toLowerCase());
+    const chip = el('span', `km-conf c-${level}`, KM_CONF_UI[level]);
+    chip.dataset.km = 'confidence';
+    chip.title = `How sure PitchIQ is about this breakdown: ${level}${why.length ? `. Why: ${why.join('; ')}` : ''}.`;
+    return chip;
+  }
+  kmGoalCardV2(r, g, group, scores, b) {
+    const mine = group === 'scored', id = this.kmGoalId(g), phases = this.kmPhases(b), kind = kmGoalKind(g);
+    const card = el('article', `cr-finding km-card km-goal km-goal-b k-${mine ? 'strength' : 'improvement'}`), body = el('div', 'km-main'), head = el('div', 'cr-f-head'), title = el('h4', 'km-title');
+    card.dataset.goal = id; card.dataset.group = group; card.dataset.breakdown = String(Number.isInteger(b.version) ? b.version : 1);
+    this.kmGoalHead(r, g, group, scores, head);
+    const meta = [capFirst(kind), this.kmAttackText(g, b)].filter(Boolean).join(' \u00b7 ');
+    if (meta) { const m = el('span', 'km-goal-meta', meta); m.dataset.km = 'goal-meta'; head.append(m); }
+    const conf = this.kmConfChip(b);
+    if (conf) head.append(conf);
+    this.kmGoalTags(g, head);
+    title.id = `km-g-${group}-${id}`;
+    title.textContent = `${g.team === 'A' || g.team === 'B' ? this.kmTeamLabel(g.team) : 'A team'} scored${kind ? ` from ${kind}` : ''}`;
+    title.dataset.km = 'goal-title';
+    card.setAttribute('aria-labelledby', title.id);
+    body.append(head, title);
+    if (phases.length) body.append(this.kmPhaseTimeline(r, g, group, b, phases));
+    const notes = this.kmGoalNotes(g), more = (Array.isArray(b.notes) ? b.notes : []).filter(n => typeof n === 'string' && n && !notes.includes(n));
+    for (const n of notes.concat(more)) { const p = this.para(null, n, 'km-goal-note'); p.dataset.km = 'note'; body.append(p); }
+    const acts = this.kmGoalActs(r, g, group, b, phases), det = el('div', 'km-details km-gd'), key = `goal|${id}`;
+    const toggle = button('', 'quiet km-more', null, 'The phases at their key frames, what each team did, the players, the coaching pointer and the measured facts');
+    det.id = `km-gd-${group}-${id}`; det.dataset.km = 'goal-details';
+    toggle.dataset.km = 'breakdown'; toggle.setAttribute('aria-controls', det.id);
+    const set = on => {
+      if (on && !det.children.length) this.kmFillGoal(det, r, g, group, b, phases);   // its screenshots are asked for now
+      det.hidden = !on; toggle.textContent = on ? 'Hide breakdown' : 'Breakdown'; toggle.setAttribute('aria-expanded', String(on));
+      if (on) this.mOpen.add(key); else this.mOpen.delete(key);
+    };
+    toggle.onclick = () => set(det.hidden);
+    set(this.mOpen.has(key));
+    this.mGoalOpen.set(id, () => { if (det.hidden) set(true); return card; });
+    acts.append(toggle);
+    body.append(acts);
+    card.append(body, det);
+    this.kmRegister(id, card);
+    return card;
+  }
+  kmPhaseTimeline(r, g, group, b, phases) {
+    // The phases as segments as wide as their durations, each opening the moment player at its key frame; a penalty's
+    // stoppage is a short hatched break between the play that won it and the kick, not to scale.
+    const wrap = el('div', 'km-ph'), bar = el('div', 'km-ph-bar'), gap = kmSpan(b.gap);
+    wrap.dataset.km = 'timeline';
+    bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', 'The phases of the goal: each opens the video at its key frame');
+    const gapEl = () => {
+      const len = isNum(b.gap.seconds) && b.gap.seconds >= 0 ? b.gap.seconds : gap.t1 - gap.t0, i = el('span', 'km-ph-gap');
+      i.dataset.km = 'gap';
+      i.append(el('b', null, 'stoppage'), document.createTextNode(` ${kmAbout(len)}`));
+      i.title = `Stoppage between the play that won the penalty and the kick: ${kmDur(len)} (not play, not to scale)`;
+      return i;
+    };
+    let placed = !gap;
+    phases.forEach((p, k) => {
+      if (!placed && p.t0 >= gap.t1 - .5) { bar.append(gapEl()); placed = true; }
+      const short = KM_PHASE_SHORT[p.key] || this.kmPhaseName(p), d = p.t1 - p.t0, range = `${kmClock(p.t0)}\u2013${kmClock(p.t1)}`;
+      const seg = button('', `km-ph-seg p-${KM_PHASE_SHORT[p.key] ? p.key : 'other'}`, () => this.kmWatchPhase(r, g, group, k));
+      seg.style.flex = `${Math.max(.05, d).toFixed(2)} 1 0`;      // as wide as the phase lasted (a stylesheet minimum keeps it clickable)
+      seg.dataset.phase = typeof p.key === 'string' ? p.key : ''; seg.dataset.seconds = d.toFixed(2);
+      seg.append(el('span', 'km-ph-name', short));
+      seg.title = `${this.kmPhaseName(p)} ${range} (${kmDur(d)}): open the video at its key frame`;
+      seg.setAttribute('aria-label', seg.title);
+      bar.append(seg);
+    });
+    if (!placed) bar.append(gapEl());
+    wrap.append(bar);
+    if (b.timing === 'time') {
+      const n = el('span', 'km-ph-note', 'phases split by time');
+      n.dataset.km = 'timing'; n.title = 'The ball (or who had it) was placed on too little of the attack: the phases are split by time, not by what happened.';
+      wrap.append(n);
+    }
+    return wrap;
+  }
+  kmGoalActs(r, g, group, b, phases) {
+    const acts = el('div', 'km-acts'), id = this.kmGoalId(g), a = this.kmGoalAttack(g);
+    const watch = button('', 'primary km-watch', () => this.kmGoalWatch(r, g, group),
+      a.goal ? `Watch the attack from ${mmss(a.t0)}, paused on the goal` : 'Watch the attack that won the penalty, paused where it stopped');
+    watch.append(kmIcon('i-play'), document.createTextNode('Watch build-up'));
+    watch.dataset.goal = id; watch.dataset.km = 'watch-buildup';
+    acts.append(watch);
+    if (kmSpan(b.kickWatch)) {
+      const pen = button('', 'km-watch', () => this.kmGoalKickWatch(r, g, group), 'Watch the penalty kick, paused on the goal');
+      pen.append(kmIcon('i-play'), document.createTextNode('Watch penalty'));
+      pen.dataset.km = 'watch-penalty';
+      acts.append(pen);
+    }
+    for (const [jump, label, want] of [['start', 'Start', null], ['key', 'Key moment', 'decisive'], ['finish', 'Finish', 'finish']]) {
+      const k = want ? phases.findIndex(p => p.key === want) : phases.length ? 0 : -1;
+      if (k < 0) continue;
+      const p = phases[k], btn = button(label, 'quiet', () => this.kmWatchPhase(r, g, group, k), `${this.kmPhaseName(p)} ${kmClock(p.t0)}\u2013${kmClock(p.t1)}: the video paused at its key frame`);
+      btn.dataset.jump = jump;
+      acts.append(btn);
+    }
+    return acts;
+  }
+  kmFillGoal(det, r, g, group, b, phases) {
+    det.replaceChildren();
+    if (phases.length) {
+      const box = el('div', 'km-gph-list');
+      box.dataset.km = 'phase-list';
+      box.append(el('h5', 'cr-sub-h', 'Phase by phase'));
+      phases.forEach((p, k) => box.append(this.kmPhaseRow(r, g, group, p, k)));
+      det.append(box);
+    }
+    det.append(this.kmGoalSide(r, g, group, b, 'positives'), this.kmGoalSide(r, g, group, b, 'improvements'));
+    for (const part of [this.kmGoalPlayers(r, b), this.kmGoalPointer(r, group, b), this.kmGoalFacts(r, g, group)]) if (part) det.append(part);
+  }
+  kmPhaseRow(r, g, group, p, k) {
+    const name = this.kmPhaseName(p), range = `${kmClock(p.t0)}\u2013${kmClock(p.t1)}`, open = () => this.kmWatchPhase(r, g, group, k);
+    const row = el('div', `km-gph p-${KM_PHASE_SHORT[p.key] ? p.key : 'other'}`), body = el('div', 'km-gph-body'), head = el('div', 'km-gph-head');
+    row.dataset.phase = typeof p.key === 'string' ? p.key : '';
+    const t = button(range, 'cr-time km-gph-t', open, `${name} ${range}: open the video at its key frame`);
+    t.dataset.km = 'phase-open';
+    head.append(el('b', 'km-gph-name', name), t);
+    body.append(head);
+    if (typeof p.text === 'string' && p.text) body.append(this.para(null, p.text, 'km-gph-text'));
+    const shot = this.kmShot(p.evidence, open, `${name}, ${range}`);
+    if (shot) { row.append(shot); row.classList.add('has-shot'); }
+    row.append(body);
+    return row;
+  }
+  kmMatchId() {
+    // the match of a full match's run 'match-<id>' (FullMatch.coachingRun), as the frame route names it (match=)
+    const m = /^match-(.+)$/.exec(String(this.runName() || ''));
+    if (m) return m[1];
+    const level = this.result && this.result.matchLevel;
+    return level && typeof level.matchId === 'string' && level.matchId ? level.matchId : null;
+  }
+  kmShot(ev, open, label) {
+    // A thumbnail of an evidence frame (GET /api/coaching/moments/frame: the source frame as a JPEG, nothing drawn into it)
+    // with the evidence's video overlay drawn over it, scaled to the image (tier world or pinned); at tier 'image', or
+    // without a frame, the 2D diagram instead. Made only when its card or category is opened, never waited for; a frame
+    // that does not load is replaced by the diagram, or left out.
+    if (!ev || typeof ev !== 'object') return null;
+    const colours = this.colours(), pal = annotationPalette(colours.A, colours.B), video = (this.info && this.info.video) || {}, match = this.kmMatchId();
+    const strip = spec => Object.assign({}, spec, {elements: spec.elements.filter(x => x && x.type !== 'caption')});   // the row says what it is
+    const diagram = () => ev.diagram && Array.isArray(ev.diagram.elements) ? svgDiagram(strip(ev.diagram), colours, this.labels, {palette: pal}) : null;
+    const box = button('', 'km-shot', open, `${label}: open on the video`);
+    box.dataset.km = 'shot';
+    if (Number.isInteger(ev.frame) && ev.frame >= 0 && (ev.tier === 'world' || ev.tier === 'pinned') && match) {
+      const img = el('img');
+      if (video.width && video.height) box.style.aspectRatio = `${video.width} / ${video.height}`;
+      img.alt = `${label}: the frame`; img.loading = 'lazy'; img.decoding = 'async';
+      img.onerror = () => {
+        const d = diagram();
+        box.style.aspectRatio = ''; box.classList.add('km-shot-d'); box.dataset.shot = 'diagram';
+        if (d) box.replaceChildren(d); else { box.replaceChildren(); box.hidden = true; }
+      };
+      img.src = '/api/coaching/moments/frame?' + new URLSearchParams({match, frame: String(ev.frame), w: KM_SHOT_WIDTH}).toString();
+      box.append(img);
+      if (validOverlay(ev.videoOverlay)) box.append(svgOverlay(strip(ev.videoOverlay), colours, this.labels, {palette: pal, scale: KM_SHOT_SCALE}));
+      box.dataset.shot = 'frame';
+      return box;
+    }
+    const d = diagram();
+    if (!d) return null;
+    box.classList.add('km-shot-d'); box.dataset.shot = 'diagram';
+    box.append(d);
+    return box;
+  }
+  kmGoalSide(r, g, group, b, side) {
+    // what the scoring team did well (positives) or what the conceding team could improve (improvements; a defence that
+    // was in place is said to have been beaten by a good attack), each with its time, source and category
+    const [scorer, conceder] = this.kmGoalTeams(g), well = side === 'positives', team = well ? scorer : conceder, items = this.kmItems(b, side), defended = !well && b.defendedWell === true;
+    const name = team ? this.kmTeamLabel(team) : well ? 'the scoring team' : 'the conceding team', box = el('div', `km-gi k-${well ? 'strength' : 'improvement'}`);
+    box.dataset.km = side;
+    box.append(el('h5', 'cr-sub-h', well ? `What ${name} did well` : `What ${name} could improve`));
+    if (defended) { const p = el('p', 'km-gi-well', this.kmDefendedText(conceder)); p.dataset.km = 'defended-well'; box.append(p); }
+    if (items.length) {
+      const list = el('ul', 'km-gf');
+      list.setAttribute('aria-label', well ? `What ${name} did well` : `What ${name} could improve`);
+      for (const x of items) list.append(this.kmGoalFinding(r, g, x, group, this.kmCategoryTag(r, x.category), 'item'));
+      box.append(list);
+    } else if (!defended) box.append(el('p', 'cr-none', 'Nothing PitchIQ measured stood out.'));
+    return box;
+  }
+  kmPerson(r, id, cls) {
+    // a person by the page's label map (a full match's person ids, 'A-P281', are not the track-id shape labelNodes rewrites
+    // in a text), else by the label the report gives them (r.labels), the id in the tooltip
+    const named = r && r.labels && typeof r.labels === 'object' ? r.labels : {}, s = el('span', cls), shown = this.labels.get(id) || (typeof named[id] === 'string' && named[id]) || null;
+    if (shown && shown !== id) { const n = el('span', 'cr-id', shown); n.title = `${shown} (internal id ${id})`; s.append(n); }
+    else s.append(...labelNodes(id, this.labels));
+    return s;
+  }
+  kmGoalPlayers(r, b) {
+    // one line per player: the label, then each role with what was measured
+    const list = (Array.isArray(b.players) ? b.players : []).filter(p => p && typeof p.id === 'string' && p.id), by = new Map();
+    if (!list.length) return null;
+    for (const p of list) { if (!by.has(p.id)) by.set(p.id, []); by.get(p.id).push(p); }
+    const box = el('div', 'km-gp'), ul = el('ul', 'km-gp-list'), colours = this.colours();
+    box.dataset.km = 'players-involved';
+    for (const [id, roles] of by) {
+      const li = el('li', 'km-gp-row'), dot = el('i', 'km-gp-dot'), team = roles[0].team === 'A' || roles[0].team === 'B' ? roles[0].team : /^[AB]-/.test(id) ? id[0] : null;
+      li.dataset.person = id;
+      dot.style.background = team ? colours[team] : TOKENS.neutral;
+      if (team) dot.title = this.kmTeamLabel(team);
+      li.append(dot, this.kmPerson(r, id, 'km-gp-who'));
+      roles.forEach((p, k) => {
+        li.append(document.createTextNode(k ? '; ' : ' \u00b7 '), el('b', 'km-gp-role', typeof p.role === 'string' && p.role ? p.role : 'involved'));
+        if (typeof p.what === 'string' && p.what) li.append(...labelNodes(`: ${p.what}`, this.labels));
+      });
+      ul.append(li);
+    }
+    box.append(el('h5', 'cr-sub-h', 'Players involved'), ul);
+    return box;
+  }
+  kmGoalPointer(r, group, b) {
+    // the coaching pointer for the report team's side of the goal, with its drill or why there is none
+    const side = group === 'scored' ? 'scoring' : 'conceding', p = b.pointers && typeof b.pointers === 'object' ? b.pointers[side] : null;
+    if (!p || typeof p !== 'object' || typeof p.text !== 'string' || !p.text) return null;
+    const box = el('div', 'km-gptr');
+    box.dataset.km = 'pointer';
+    box.append(el('h5', 'cr-sub-h', 'Coaching pointer'), this.para(null, p.text, 'km-gptr-text'));
+    if (p.drill && typeof p.drill === 'object') box.append(this.kmDrill(p.drill, (Array.isArray(r.training) ? r.training : []).some(t => t && t.drill && t.drill.id === p.drill.id)));
+    else if (typeof p.drillNote === 'string' && p.drillNote) box.append(el('p', 'cr-none', p.drillNote));
+    return box;
+  }
+  kmGoalFacts(r, g, group) {
+    // the goal's measured findings (the earlier card's list), collapsed
+    const findings = this.kmGoalFindings(g);
+    if (!findings.length) return null;
+    const det = el('details', 'km-facts'), list = el('ul', 'km-gf');
+    det.dataset.km = 'facts'; list.dataset.km = 'findings'; list.setAttribute('aria-label', 'All measured facts');
+    for (const f of findings) list.append(this.kmGoalFinding(r, g, f, group));
+    det.append(el('summary', null, `All measured facts \u00b7 ${findings.length}`), list);
+    return det;
+  }
+  kmOpenGoal(id) {
+    // a link to a goal (from the full match analysis): its card opened and brought into view
+    const open = this.mGoalOpen.get(id);
+    if (!open) return false;
+    const card = open();
+    this.mSelected = id; this.kmMark();
+    if (card && typeof card.scrollIntoView === 'function') card.scrollIntoView({block: 'start', behavior: 'smooth'});
+    return true;
   }
 
   // ---------- 2-3. what the team did well, what needs improvement: the moment cards ----------
@@ -4002,13 +4433,9 @@ class CoachingView {
     const line = el('p', 'km-who');
     line.dataset.km = 'players';
     line.append(el('span', 'km-team', this.kmTeamLabel(m.team === 'A' || m.team === 'B' ? m.team : r.team)));
-    // each person by id in the page's label map (a full match's person ids, 'A-P281', are not the track-id shape that
-    // labelNodes rewrites in a text), else by the label the report gives them (r.labels: the match's slots when built)
-    const named = r && r.labels && typeof r.labels === 'object' ? r.labels : {};
+    // each person by the page's label map, else by the report's (kmPerson), with the role the moment gives them
     const person = (id, cls) => {
-      const s = el('span', cls), shown = this.labels.get(id) || (typeof named[id] === 'string' && named[id]) || null;
-      if (shown && shown !== id) { const n = el('span', 'cr-id', shown); n.title = `${shown} (internal id ${id})`; s.append(n); }
-      else s.append(...labelNodes(id, this.labels));
+      const s = this.kmPerson(r, id, cls);
       if (typeof roles[id] === 'string' && roles[id]) s.append(document.createTextNode(` ${roles[id]}`));
       return s;
     };
@@ -4223,6 +4650,281 @@ class CoachingView {
     return box;
   }
 
+  // ---------- full match analysis (soccer/moments/performance.py): eight rated categories with their evidence ----------
+  // r.matchAnalysis: undefined in a report made before it (no section), {error} when it could not be built (one quiet line,
+  // the rest of the report as usual), else the overview, the top strengths and priorities (each opening its category), one
+  // row per category (a read-only bar: never an input) with its evidence on demand, the possession share as a fact.
+  kmAnalysisOf(r) {
+    const ma = r && r.matchAnalysis;
+    return ma && typeof ma === 'object' && !Array.isArray(ma) && !(typeof ma.error === 'string' && ma.error) ? ma : null;
+  }
+  kmCategories(ma) { return (ma && Array.isArray(ma.categories) ? ma.categories : []).filter(c => c && typeof c === 'object' && typeof c.id === 'string' && c.id); }
+  kmCategory(r, id) { return this.kmCategories(this.kmAnalysisOf(r)).find(c => c.id === id) || null; }
+  kmCatTitle(c) { return typeof c.title === 'string' && c.title ? c.title : words(c.id); }
+  kmCatScored(c) { return c.status !== 'not_enough_data' && isNum(c.score); }
+  kmCatLabel(c, ma) {
+    // the band's label (the report's own, else from its bands: Needs work / Inconsistent / Solid / Strong / Excellent)
+    if (typeof c.label === 'string' && c.label && c.label !== 'Not enough data') return c.label;
+    const bands = (ma && Array.isArray(ma.bands) ? ma.bands : KM_BANDS).filter(x => x && isNum(x.from) && typeof x.label === 'string').slice().sort((a, b) => b.from - a.from);
+    const band = bands.find(x => c.score >= x.from);
+    return band ? band.label : '';
+  }
+  kmCategoryTag(r, id) {
+    // the full match analysis category a goal's finding is evidence for: a link to it when the report has the analysis
+    if (typeof id !== 'string' || !id) return null;
+    const c = this.kmCategory(r, id), title = c ? this.kmCatTitle(c) : words(id);
+    if (!c) { const s = el('span', 'km-cat-tag off', title); s.dataset.category = id; return s; }
+    const b = button(title, 'km-cat-tag', () => this.kmOpenCategory(id), `See ${title} in the full match analysis`);
+    b.dataset.category = id; b.dataset.km = 'category';
+    return b;
+  }
+  kmOpenCategory(id) {
+    // a category opened and brought into view (from an overview item, a goal's finding)
+    const open = this.mCatOpen.get(id);
+    if (!open) return false;
+    const node = open();
+    this.mSelected = `ma-${id}`; this.kmMark();
+    if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({block: 'start', behavior: 'smooth'});
+    return true;
+  }
+  kmAnalysis(r) {
+    if (r.matchAnalysis === undefined) return null;
+    const s = this.section('mAnalysis', 'Full match analysis'), ma = this.kmAnalysisOf(r), raw = r.matchAnalysis;
+    if (!ma) {
+      const why = raw && typeof raw === 'object' && typeof raw.error === 'string' && raw.error ? raw.error : 'it is not part of this report';
+      const p = el('p', 'cr-none', `The full match analysis could not be made: ${why}.`.replace(/\.\.$/, '.'));
+      p.dataset.km = 'analysis-error';
+      s.append(p);
+      return s;
+    }
+    if (typeof ma.note === 'string' && ma.note) s.append(this.para(null, ma.note, 'cr-intro'));
+    const ov = ma.overview && typeof ma.overview === 'object' ? ma.overview : {};
+    if (typeof ov.text === 'string' && ov.text) { const p = this.para(null, ov.text, 'km-ma-ov'); p.dataset.km = 'overview'; s.append(p); }
+    const tops = [this.kmAnalysisTop(r, ov.strengths, 'strengths', 'Top strengths'), this.kmAnalysisTop(r, ov.priorities, 'priorities', 'Improvement priorities')].filter(Boolean);
+    if (tops.length) { const row = el('div', 'km-ma-top'); row.append(...tops); s.append(row); }
+    const cats = this.kmCategories(ma);
+    if (cats.length) {
+      const list = el('div', 'km-cats');
+      list.dataset.km = 'categories';
+      for (const c of cats) list.append(this.kmCategoryRow(r, ma, c));
+      s.append(list);
+    } else s.append(el('p', 'cr-none', 'No category could be rated in this match.'));
+    const po = ma.possession && typeof ma.possession === 'object' ? ma.possession : null;
+    if (po && isNum(po.share)) {
+      const p = el('p', 'km-ma-fact');
+      p.dataset.km = 'possession';
+      p.textContent = `Possession: ${this.kmTeamLabel(r.team === 'B' ? 'B' : 'A')} had the ball ${pct(po.share)} of the time PitchIQ could name a team on it` +
+        `${isNum(po.namedOfLive) ? ` (${pct(po.namedOfLive)} of the live play)` : ''}. A fact, not a score.`;
+      s.append(p);
+    }
+    const bands = (Array.isArray(ma.bands) ? ma.bands : []).filter(x => x && isNum(x.from) && typeof x.label === 'string').slice().sort((a, b) => a.from - b.from);
+    if (bands.length) {
+      const p = el('p', 'km-ma-bands', `Bands: ${bands.map((x, k) => `${x.label} ${x.from}\u2013${k + 1 < bands.length ? bands[k + 1].from - 1 : 100}`).join(' \u00b7 ')}.`);
+      p.dataset.km = 'bands';
+      s.append(p);
+    }
+    return s;
+  }
+  kmAnalysisTop(r, items, key, title) {
+    // the overview's top strengths or improvement priorities, only those given; each opens its category below
+    const list = (Array.isArray(items) ? items : []).filter(x => x && typeof x.category === 'string' && x.category);
+    if (!list.length) return null;
+    const box = el('div', `km-ma-list k-${key === 'strengths' ? 'strength' : 'improvement'}`), ul = el('ul');
+    box.dataset.km = key;
+    for (const x of list) {
+      const li = el('li', 'km-ma-item'), name = typeof x.title === 'string' && x.title ? x.title : words(x.category);
+      const b = button('', 'km-ma-link', () => this.kmOpenCategory(x.category), `Open ${name} below`);
+      b.dataset.category = x.category; b.dataset.km = 'open-category';
+      b.append(el('span', 'km-ma-name', name));
+      if (isNum(x.score)) b.append(el('b', 'km-ma-score', String(Math.round(x.score))));
+      if (typeof x.label === 'string' && x.label) b.append(el('span', 'km-ma-label', x.label + (x.confidence === 'low' ? ', low confidence' : '')));
+      li.append(b);
+      if (typeof x.text === 'string' && x.text) li.append(this.para(null, x.text, 'km-ma-text'));
+      if (typeof x.pointer === 'string' && x.pointer) li.append(this.para('Pointer.', x.pointer, 'km-ma-text'));
+      ul.append(li);
+    }
+    box.append(el('h4', 'cr-sub-h', title), ul);
+    return box;
+  }
+  kmCategoryRow(r, ma, c) {
+    // One category: its title, a read-only bar (red to green, a marker at the score; a muted track without one when there
+    // is not enough data), the score, the label and "Low confidence"; its one-line summary; click, Enter or Space opens its
+    // evidence. The bar is a meter (role, values and a text with the score and the label), never a control.
+    const id = c.id, key = `cat|${id}`, title = this.kmCatTitle(c), scored = this.kmCatScored(c), low = c.status === 'low_confidence';
+    const wrap = el('div', 'km-cat'), row = el('div', 'km-cat-row'), head = el('span', 'km-cat-t', title), bar = el('span', 'km-meter' + (scored ? '' : ' none'));
+    const body = el('div', 'km-cat-body'), score = el('span', 'km-cat-score'), label = el('span', 'km-cat-label'), chev = el('span', 'km-cat-chev');
+    wrap.dataset.category = id; wrap.dataset.status = typeof c.status === 'string' ? c.status : ''; wrap.id = `km-cat-${id}`;
+    body.id = `km-cat-b-${id}`; body.dataset.km = 'category-body';
+    head.dataset.km = 'toggle'; head.setAttribute('role', 'button'); head.setAttribute('tabindex', '0'); head.setAttribute('aria-controls', body.id);
+    chev.setAttribute('aria-hidden', 'true');
+    if (scored) {
+      const v = Math.max(0, Math.min(100, Math.round(c.score))), name = this.kmCatLabel(c, ma), mark = el('i', 'km-meter-mark'), text = `${v} out of 100, ${name}${low ? ', low confidence' : ''}`;
+      bar.setAttribute('role', 'meter'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100'); bar.setAttribute('aria-valuenow', String(v));
+      bar.setAttribute('aria-valuetext', text); bar.setAttribute('aria-label', `${title}: ${text}`);
+      mark.style.left = `${v}%`;
+      bar.append(mark);
+      score.textContent = String(v);
+      label.append(el('span', null, name));
+      if (low) { const tag = el('span', 'km-cat-low', 'Low confidence'); tag.title = 'Fewer decided situations than PitchIQ needs for a firm rating, or a wide range: read it as a first indication.'; label.append(tag); }
+    } else {
+      bar.setAttribute('aria-hidden', 'true');
+      label.append(el('span', 'km-cat-none', 'Not enough data'));
+      label.title = 'Too few reliable situations to rate: no number is given.';
+    }
+    row.append(head, bar, score, label, chev);
+    wrap.append(row);
+    if (typeof c.summary === 'string' && c.summary) { const p = this.para(null, c.summary, 'km-cat-sum'); p.dataset.km = 'summary'; wrap.append(p); }
+    const set = on => {
+      if (on && !body.children.length) this.kmFillCategory(body, r, c);   // its screenshots are asked for now
+      body.hidden = !on; head.setAttribute('aria-expanded', String(on)); wrap.classList.toggle('open', on);
+      if (on) this.mOpen.add(key); else this.mOpen.delete(key);
+    };
+    row.addEventListener('click', () => set(body.hidden));
+    head.addEventListener('keydown', e => {
+      if (!e || (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar')) return;
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      set(body.hidden);
+    });
+    set(this.mOpen.has(key));
+    this.mCatOpen.set(id, () => { if (body.hidden) set(true); return wrap; });
+    wrap.append(body);
+    this.kmRegister(`ma-${id}`, wrap);
+    return wrap;
+  }
+  kmFillCategory(body, r, c) {
+    // A category's evidence, in this order and each only when it has something: what it measures, why the rating, what went
+    // well, what needs improvement, the supporting statistics, the video examples, the related key moments and goals, the
+    // pointers, the drill, then how reliable the data was and the rubric in small print.
+    body.replaceChildren();
+    const strs = v => (Array.isArray(v) ? v : []).filter(x => typeof x === 'string' && x);
+    const part = (key, title, node) => { if (!node) return; const d = el('div', 'km-cat-part'); d.dataset.part = key; d.append(el('h5', 'cr-sub-h', title), node); body.append(d); };
+    if (typeof c.measures === 'string' && c.measures) part('measures', 'What this measures', this.para(null, c.measures));
+    if (typeof c.why === 'string' && c.why) part('why', 'Why PitchIQ gave this rating', this.para(null, c.why));
+    if (strs(c.positives).length) part('positives', 'What the team did well', this.list(strs(c.positives)));
+    if (strs(c.concerns).length) part('concerns', 'What needs improvement', this.list(strs(c.concerns)));
+    part('statistics', 'Supporting statistics', this.kmCategoryStats(c));
+    const ex = this.kmExamples(c);
+    if (ex.length) part('examples', 'Key video examples', this.kmExampleList(r, c, ex));
+    const ids = uniqueBy((Array.isArray(c.moments) ? c.moments : []).filter(m => m && typeof m.id === 'string' && r.moments[m.id] && typeof r.moments[m.id] === 'object'), m => m.id).map(m => m.id);
+    if (ids.length) part('moments', 'Related key moments', this.kmCategoryMoments(r, ids));
+    part('goals', 'Related goals', this.kmCategoryGoals(r, c));
+    if (strs(c.pointers).length) part('pointers', 'Coaching pointers', this.list(strs(c.pointers)));
+    if (c.drill && typeof c.drill === 'object') part('drill', 'Recommended drill', this.kmDrill(c.drill, (Array.isArray(r.training) ? r.training : []).some(t => t && t.drill && t.drill.id === c.drill.id)));
+    else if (typeof c.drillNote === 'string' && c.drillNote) part('drill', 'Recommended drill', el('p', 'cr-none', c.drillNote));
+    const foot = this.kmCategoryFoot(c);
+    if (foot) body.append(foot);
+  }
+  kmCategoryStats(c) {
+    // the category's indicators, then its counts: eligible and decided situations, positive / concern / neutral, the time
+    // judged, the coverage of the team's live play and the 80% range of the rating
+    const box = el('div', 'cr-metrics km-cat-stats'), f = c.confidence && typeof c.confidence === 'object' ? c.confidence : {};
+    const chip = (label, value, title) => { const s = el('span', 'cr-metric'); s.append(document.createTextNode(`${label} `), el('b', null, value)); if (title) s.title = title; box.append(s); };
+    for (const m of Array.isArray(c.metrics) ? c.metrics : []) {
+      if (m && typeof m.label === 'string' && m.label && isNum(m.value)) chip(m.label, kmValue(m.value, typeof m.unit === 'string' ? m.unit : ''), Number.isInteger(m.samples) ? `From ${m.samples} samples` : null);
+    }
+    if (Number.isInteger(f.eligible)) chip('Eligible situations', String(f.eligible));
+    if (Number.isInteger(f.decided)) chip('Decided', String(f.decided));
+    if ([f.positive, f.concern, f.neutral].every(Number.isInteger)) chip('Positive / concern / neutral', `${f.positive} / ${f.concern} / ${f.neutral}`);
+    if (isNum(f.seconds)) chip('Time judged', kmDur(f.seconds));
+    if (isNum(f.coverage)) chip('Coverage of live play', pct(f.coverage));
+    if (Array.isArray(f.interval) && f.interval.length === 2 && f.interval.every(isNum)) chip('80% range', `${Math.round(f.interval[0])}\u2013${Math.round(f.interval[1])}`);
+    return box.children.length ? box : null;
+  }
+  kmCategoryFoot(c) {
+    const f = c.confidence && typeof c.confidence === 'object' ? c.confidence : {}, rb = c.rubric && typeof c.rubric === 'object' ? c.rubric : {}, parts = [];
+    if (KM_CAT_LEVEL[f.level]) parts.push(`Data confidence: ${KM_CAT_LEVEL[f.level]}${isNum(f.coverage) ? ` (coverage ${pct(f.coverage)} of the team\u2019s live play)` : ''}.`);
+    const named = [rb.version !== undefined && rb.version !== null && rb.version !== '' ? `Rubric version ${rb.version}` : 'Rubric', typeof rb.band === 'string' && rb.band ? `${rb.band} band` : ''].filter(Boolean).join(', ');
+    if (typeof rb.rule === 'string' && rb.rule) parts.push(`${named}: ${rb.rule}`);
+    else if (named !== 'Rubric') parts.push(`${named}.`);
+    if (!parts.length) return null;
+    const p = el('p', 'km-cat-foot');
+    p.dataset.km = 'rubric';
+    p.append(...labelNodes(parts.join(' '), this.labels));
+    return p;
+  }
+  kmExamples(c) { return (Array.isArray(c.examples) ? c.examples : []).filter(x => x && isNum(x.t) && x.evidence && typeof x.evidence === 'object'); }
+  kmExampleList(r, c, ex) {
+    const ul = el('ul', 'km-cat-ex'), title = this.kmCatTitle(c);
+    ex.forEach((x, k) => {
+      const good = x.kind === 'positive', when = typeof x.clock === 'string' && x.clock ? x.clock : mmss(x.t), open = () => this.kmWatchExample(r, c, k);
+      const li = el('li', `km-ex k-${good ? 'strength' : 'improvement'}`), body = el('div', 'km-ex-body'), head = el('div', 'km-ex-head');
+      li.dataset.example = String(k);
+      const b = button('', 'cr-time km-clip', open, `Watch ${when}: the lead-up, then the key frame with its annotation`);
+      b.append(kmIcon('i-play'), document.createTextNode(when));
+      b.dataset.km = 'example'; b.dataset.example = String(k);
+      head.append(b, el('span', `km-ex-kind ${good ? 's-ok' : 's-est'}`, good ? 'Went well' : 'Concern'));
+      body.append(head);
+      if (typeof x.text === 'string' && x.text) body.append(this.para(null, x.text, 'km-ex-text'));
+      const shot = this.kmShot(x.evidence, open, `${title}, ${when}`);
+      if (shot) { li.append(shot); li.classList.add('has-shot'); }
+      li.append(body);
+      ul.append(li);
+    });
+    return ul;
+  }
+  kmExamplePayload(r, c, k) {
+    // A video example on the moment player, as a key moment's WATCH: the lead-up, a pause on the key frame (the evidence's
+    // own time, as for a goal's phase) with its annotation, the follow-up on Continue; Previous / Next along the examples.
+    const ex = this.kmExamples(c), x = ex[k];
+    if (!x) return null;
+    const ev = x.evidence, lab = t => plainLabels(t, this.labels), fps = isNum(ev.fps) && ev.fps > 0 ? ev.fps : this.fps(), good = x.kind === 'positive';
+    const key = isNum(ev.time) ? ev.time : x.t, seek = isNum(ev.seek) ? ev.seek : Number.isInteger(ev.frame) ? (ev.frame + .5) / fps : key, w = kmSpan(ev.window) || {t0: key - 3, t1: key + 2};
+    const scored = this.kmCatScored(c), rating = scored ? `Rated ${Math.round(c.score)}${this.kmCatLabel(c, this.kmAnalysisOf(r)) ? `, ${this.kmCatLabel(c, this.kmAnalysisOf(r))}` : ''}${c.status === 'low_confidence' ? ' (low confidence)' : ''}.` : 'Not enough data to rate.';
+    const rule = c.rubric && typeof c.rubric === 'object' && typeof c.rubric.rule === 'string' ? c.rubric.rule : '';
+    const out = {moment: `ma-${c.id}`, start: 'leadup', seek, time: key, fps, view: ev.tier === 'image' ? 'board' : this.momentView === 'board' ? 'board' : 'tracking',
+                 focus: (Array.isArray(ev.players) ? ev.players : []).filter(p => typeof p === 'string'),
+                 diagram: ev.diagram && Array.isArray(ev.diagram.elements) ? ev.diagram : null, overlay: validOverlay(ev.videoOverlay) ? ev.videoOverlay : null,
+                 tier: typeof ev.tier === 'string' ? ev.tier : null, window: {t0: Math.max(0, Math.min(w.t0, key)), t1: Math.max(w.t1, key), key},
+                 follow: ev.follow && typeof ev.follow === 'object' ? ev.follow : followOf(ev),
+                 chip: {title: lab(this.kmCatTitle(c)), finding: lab(typeof x.text === 'string' ? x.text : ''), badge: good ? 'Positive' : 'Concern', kind: good ? 'positive' : 'improvement',
+                        when: typeof x.clock === 'string' && x.clock ? x.clock : mmss(x.t), team: this.kmTeamLabel(r.team === 'B' ? 'B' : 'A'),
+                        counter: ex.length > 1 ? `${k + 1} of ${ex.length}` : '', prev: k > 0, next: k < ex.length - 1, note: '',
+                        details: [['Rating.', rating]].concat(rule ? [['Rule.', lab(rule)]] : [])}};
+    if (Number.isInteger(ev.frame)) out.frame = ev.frame;
+    return out;
+  }
+  kmWatchExample(r, c, k) {
+    const ex = this.kmExamples(c), payload = this.kmExamplePayload(r, c, k), id = `ma-${c.id}`;
+    if (!payload) return false;
+    this.mWatching = {id, list: [id], report: r, from: 'analysis', at: k, count: ex.length, nav: j => this.kmExamplePayload(r, c, j)};
+    this.mSelected = id; this.kmMark();
+    if (this.watchTo) return this.watchTo(payload);
+    return this.jumpTo(Object.assign({}, payload, {replay: true, caption: payload.chip.title, explanation: payload.chip.finding}));
+  }
+  kmCategoryMoments(r, ids) {
+    // the category's key moments that this report has, each watched as a moment card's WATCH
+    const ul = el('ul', 'km-cat-mo');
+    for (const id of ids) {
+      const m = r.moments[id], [badge, kind] = kmBadge(m), li = el('li', `km-cat-mrow k-${kind}`), name = el('span', 'km-cat-mt');
+      li.dataset.moment = id;
+      const b = button('', 'cr-time km-clip', () => this.watch(id, ids, 'analysis'), `Watch ${this.kmWhen(m)}: ${plainLabels(m.title || '', this.labels)}`);
+      b.append(kmIcon('i-play'), document.createTextNode(typeof m.clock === 'string' && m.clock ? m.clock : mmss(m.time)));
+      b.dataset.watch = id;
+      this.kmRegister(id, b);
+      name.append(...labelNodes(m.title || 'Moment', this.labels));
+      li.append(b, el('span', `km-ex-kind ${kind === 'strength' ? 's-ok' : 's-est'}`, badge), name);
+      ul.append(li);
+    }
+    return ul;
+  }
+  kmCategoryGoals(r, c) {
+    // the goals whose breakdown is evidence for the category (examples only: they never change a rating), each a link to its card
+    const seen = new Map();
+    for (const x of Array.isArray(c.goals) ? c.goals : []) if (x && typeof x.goal === 'string' && x.goal && !seen.has(x.goal)) seen.set(x.goal, x);
+    if (!seen.size) return null;
+    const lists = this.kmGoalLists(r), box = el('div', 'km-cat-goals');
+    for (const [gid, x] of seen) {
+      const own = lists.scored.find(g => this.kmGoalId(g) === gid), g = own || lists.conceded.find(y => this.kmGoalId(y) === gid);
+      const group = g ? (own ? 'scored' : 'conceded') : x.group === 'scored' ? 'scored' : 'conceded', t = g ? g.t : x.t, text = `See ${group} goal at ${mmss(t)}`;
+      if (g && this.mGoalOpen.has(gid)) {
+        const b = button(text, 'quiet km-goal-link', () => this.kmOpenGoal(gid), `Open the ${group} goal at ${mmss(t)} in the goals above`);
+        b.dataset.goalLink = gid;
+        box.append(b);
+      } else box.append(el('span', 'km-goal-link off', text));
+    }
+    return box;
+  }
+
   // ---------- 7-8. supporting team metrics, data coverage ----------
   kmMetrics(r) {
     const mt = r.metrics && typeof r.metrics === 'object' ? r.metrics : {}, s = this.section('mMetrics', 'Supporting team metrics', 'Team-shape numbers from the tracking, as context for the moments: described, not judged.');
@@ -4337,8 +5039,16 @@ class CoachingView {
                    details: this.kmDetailRows(m, true).map(([lead, text]) => [lead, lab(text)])}};
   }
   momentNav(d) {
-    // The chip's Previous / Next: the neighbour in the list the moment (or the goal: its group's goals) was opened from.
+    // The chip's Previous / Next: the neighbour in the list the moment (or the goal: its group's goals) was opened from; a
+    // goal's phase or a category's video example: the neighbouring phase or example (w.nav).
     const w = this.mWatching;
+    if (w && typeof w.nav === 'function') {
+      const k = w.at + (d < 0 ? -1 : 1);
+      if (!(k >= 0 && k < w.count) || !this.watchTo) return false;
+      this.mWatching = Object.assign({}, w, {at: k});
+      this.mSelected = w.id; this.kmMark();
+      return this.watchTo(w.nav(k));
+    }
     if (!w || !Array.isArray(w.list)) return false;
     const k = w.list.indexOf(w.id) + (d < 0 ? -1 : 1), r = w.report;
     if (w.goals) {

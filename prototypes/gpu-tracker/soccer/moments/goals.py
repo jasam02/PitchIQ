@@ -18,15 +18,17 @@ Per goal (analyse()):
     mark before a restart. The play that won it: the scoring team's last loss of the ball to the other team (possession
     v2) in the FOUL_LOOK_S before, where the whistle ended its possession.
     THE START of any other attack, the latest of: the restart that began it (a stop of the match state ending within
-    LOOKBACK_S, its type from the restart event there; a set piece is the scoring team's own corner, free kick or
+    LOOKBACK_S (60 s), its type from the restart event there; a set piece is the scoring team's own corner, free kick or
     throw-in within SET_PIECE_S; a goal within DIRECT_S of a restart that ended a stop of DIRECT_STOP_S or more came
     straight from it, a penalty or a direct free kick when neither the layout nor the ball tells which), the scoring
     team's last gain of possession (possession v2's change to it, from when the other team lost the ball unless it was
     loose longer than TURNOVER_GAP_S, or the conceding team's possession followed within TURNOVER_GAP_S by the scoring
     team's) and the end of the conceding team's last possession after that gain (how the
-    ball was won is then not decoded). None within LOOKBACK_S: a 'sustained' attack from LOOKBACK_S before the goal or,
-    with too little placed to tell, a goal whose making was not seen (kind 'unknown': the scoring team's last
-    possession before it is named).
+    ball was won is then not decoded). None within LOOKBACK_S: the start of the scoring team's possession as possession
+    v2 names it, joined over gaps of JOIN_GAP_S or less in which nobody is named (a 'possession' start, back to
+    EXTEND_S when that possession runs on unbroken; how the ball was won is not decoded), else a 'sustained' attack from
+    LOOKBACK_S before the goal or, with too little placed to tell, a goal whose making was not seen (kind 'unknown':
+    the scoring team's last possession before it is named).
     QUALITY: the share of the build-up's samples with both teams placed (MIN_OUTFIELD outfield players or more each) and
     the share with the ball placed; under MIN_QUALITY nothing is measured and the goal says why.
     FACTS: the time from the start to the goal; where the ball was won (thirds and channels in the team's direction);
@@ -40,12 +42,18 @@ Per goal (analyse()):
     state, key moment) and how sure it is; a fact the data cannot support is left out, never guessed. There is no ball
     height and no pass event: nothing here names a scorer or an assist, and the strike is the ball's last fast move
     towards goal, which a deflection or a shot the tracking lost can hide.
+    THE BREAKDOWN (goal_story.py): the four phases of the attack (build-up, development, decisive moment, finish), the
+    players whose movements mattered, the scoring team's two or three most influential positives and the conceding
+    team's points to improve (or that it defended reasonably well), annotated key frames and a coaching pointer.
 """
 import math
 
 import numpy as np
 
-LOOKBACK_S = 30.0         # the build-up looked at goes back at most this far
+LOOKBACK_S = 60.0         # the start of the attack (a restart, a gain of the ball, ...) is looked for this far back
+EXTEND_S = 120.0          # ... and, while the scoring team's possession runs on unbroken before that, up to this far
+JOIN_GAP_S = 3.0          # ... over gaps this short in which possession v2 names nobody (a pass in flight, a duel)
+PEN_LOOK_S = 30.0         # a penalty's layout is looked for this long before the goal
 SHOT_BEFORE_S = 1.0       # without a strike, the box is counted this long before the goal time
 RECOVER_S = 5.0           # goal-side defenders are counted again this long after the attack started
 MIN_QUALITY = .5          # a build-up with both teams placed on fewer of its samples is not analysed
@@ -54,6 +62,7 @@ MIN_OUTFIELD = 3          # outfield players of a team that must be placed for a
 PEN_DEPTH, PEN_HALF = 16.5, 20.16
 GOAL_HALF = 3.66
 BOX_MARGIN = 2.0          # metres around the penalty area that still count as in the box (position noise)
+EDGE_M = 2.5              # a place this close to the penalty area's line is 'around the edge' (position error), not in or out
 PENALTY_MARK_M = 11.0     # the penalty mark's distance from the goal line ...
 PENALTY_NEAR_M = 2.5      # ... a ball this close to it, still, before the restart: a penalty
 SET_PIECE_S = 15.0        # a restart this long or less before the goal is the goal's set piece
@@ -83,6 +92,7 @@ LAST_SEEN_S = 120.0       # a goal whose making was not seen: the scoring team's
 RESTART_WORDS = {'KICK_OFF': 'kick-off', 'CORNER_KICK': 'corner', 'GOAL_KICK': 'goal kick', 'THROW_IN': 'throw-in',
                  'FREE_KICK': 'free kick', 'PENALTY_KICK': 'penalty', 'UNKNOWN_RESTART': 'restart'}
 STOPS = ('OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'NON_MATCH_FOOTAGE')
+NAMED_GAPS = (2, 3, 4)    # possession v2 codes a scoring team's spell may cross (contested, free, unknown): not a stoppage
 # what a key-moments episode says, in a few words (the report's own moment text says more)
 EPISODE_WORDS = {
     'run_in_behind': 'ran in behind the defence', 'created_separation': 'moved away from a marker into space',
@@ -186,6 +196,8 @@ class Goal:
     def __init__(self, data, engine, eps_all, rec2, event, timeline, events):
         self.data, self.engine = data, engine
         self.event = event
+        self.rec2, self.timeline, self.events, self.eps_all = rec2, timeline, events, eps_all
+        self.extended = False                       # the start reaches back past LOOKBACK_S (a long possession)
         self.t = float(event['t'])                # the match state's time (the timeline's marker)
         self.team = event.get('team') if event.get('team') in ('A', 'B') else None
         self.conceding = None if self.team is None else ('B' if self.team == 'A' else 'A')
@@ -237,7 +249,7 @@ class Goal:
     # ---------------- where the decisive attack began
     def _locate(self, rec2, timeline, events):
         team = self.team
-        layout = self._penalty_layout(self.t-LOOKBACK_S, self.t+3.0)
+        layout = self._penalty_layout(self.t-PEN_LOOK_S, self.t+3.0)
         if layout is not None:
             setup, kick = layout
             self.kind, self.start, self.start_kind = 'penalty', setup, 'restart'
@@ -246,7 +258,37 @@ class Goal:
             self.foul = self._foul(rec2, setup)
             return
         end = self.t_end
-        stop_end, rev = _restart_before(timeline, events, self.t_in, LOOKBACK_S)
+        self.start, self.start_kind, payload, stop_end, rev, self.extended = self.start_before(end, self.t_in)
+        self.gain = payload if self.start_kind == 'turnover' else None
+        self.kind = 'open_play'
+        if self.start_kind == 'restart':
+            rtype = (rev or {}).get('type') or 'UNKNOWN_RESTART'
+            rteam = (rev or {}).get('team')
+            if self._penalty_spot(stop_end) and self.t_in-stop_end <= 6.0:
+                rtype = 'PENALTY_KICK'
+            self.restart = {'t': round(stop_end, 2), 'type': rtype, 'team': rteam}
+            if rtype == 'PENALTY_KICK':
+                self.kind = 'penalty'
+                self.restart['how'] = 'ball'
+                self.foul = self._foul(rec2, stop_end)
+            elif rtype in ('CORNER_KICK', 'FREE_KICK', 'THROW_IN') and self.t_in-stop_end <= SET_PIECE_S and rteam in (team, None):
+                self.kind = 'set_piece'        # the opponents' restart followed by a goal is a counter, not a set piece
+            elif rtype == 'KICK_OFF':
+                self.kind = 'kick_off'
+        if self.kind in ('open_play', 'set_piece') and self.restart and self.restart['type'] in ('UNKNOWN_RESTART', 'FREE_KICK'):
+            stop = self._stop_length(timeline, self.restart['t'])
+            if self.t_in-self.restart['t'] <= DIRECT_S and stop >= DIRECT_STOP_S:
+                self.kind = 'direct_set_piece'
+                self.restart['stopSeconds'] = round(stop, 1)
+                self.foul = self._foul(rec2, self.restart['t'])
+
+    def start_before(self, end, t_goal=None):
+        """(start, start kind, gain record or None, end of the stop before or None, its restart event or None, extended)
+        of the scoring team's attack that ended at `end` (see the module doc's THE START); t_goal: the goal (or the end)
+        the restart is looked for before. The goal breakdown asks it for the attack that won a penalty."""
+        team, rec2 = self.team, self.rec2
+        t_goal = end if t_goal is None else t_goal
+        stop_end, rev = _restart_before(self.timeline, self.events, t_goal, LOOKBACK_S)
         gain = None
         for c in (rec2 or {}).get('changes') or []:
             if (c.get('to') == team and c.get('supported', True) and _num(c.get('wonAt'))
@@ -273,31 +315,44 @@ class Goal:
                 # began when it lost control (how and to whom is not decoded)
                 cands.append((run['t1'], 'loss', None))
         if cands:
-            self.start, self.start_kind, payload = max(cands, key=lambda c: c[0])
-        else:
-            self.start, self.start_kind, payload = max(end-LOOKBACK_S, float(self.data.t[0])), 'sustained', None
-        self.gain = payload if self.start_kind == 'turnover' else None
-        self.kind = 'open_play'
-        if self.start_kind == 'restart':
-            rtype = (rev or {}).get('type') or 'UNKNOWN_RESTART'
-            rteam = (rev or {}).get('team')
-            if self._penalty_spot(stop_end) and self.t_in-stop_end <= 6.0:
-                rtype = 'PENALTY_KICK'
-            self.restart = {'t': round(stop_end, 2), 'type': rtype, 'team': rteam}
-            if rtype == 'PENALTY_KICK':
-                self.kind = 'penalty'
-                self.restart['how'] = 'ball'
-                self.foul = self._foul(rec2, stop_end)
-            elif rtype in ('CORNER_KICK', 'FREE_KICK', 'THROW_IN') and self.t_in-stop_end <= SET_PIECE_S and rteam in (team, None):
-                self.kind = 'set_piece'        # the opponents' restart followed by a goal is a counter, not a set piece
-            elif rtype == 'KICK_OFF':
-                self.kind = 'kick_off'
-        if self.kind in ('open_play', 'set_piece') and self.restart and self.restart['type'] in ('UNKNOWN_RESTART', 'FREE_KICK'):
-            stop = self._stop_length(timeline, self.restart['t'])
-            if self.t_in-self.restart['t'] <= DIRECT_S and stop >= DIRECT_STOP_S:
-                self.kind = 'direct_set_piece'
-                self.restart['stopSeconds'] = round(stop, 1)
-                self.foul = self._foul(rec2, self.restart['t'])
+            start, kind, payload = max(cands, key=lambda c: c[0])
+            return start, kind, payload, stop_end, rev, False
+        spell = self.own_spell(end)
+        if spell is not None and spell[0] < end-1.0:
+            # the scoring team had the ball from there (possession v2): how it was won is not decoded
+            start = max(spell[0], end-EXTEND_S)
+            return start, 'possession', None, stop_end, rev, bool(start < end-LOOKBACK_S)
+        return max(end-LOOKBACK_S, float(self.data.t[0])), 'sustained', None, stop_end, rev, False
+
+    def own_spell(self, end):
+        """(t0, t1) of the scoring team's possession that runs up to `end` (possession v2), its runs joined over gaps of
+        JOIN_GAP_S or less in which nobody is named; any run of the other team or a stoppage ends it. None without one."""
+        p = _possession(self.rec2)
+        if p is None:
+            return None
+        cols, _ = p
+        code = 0 if self.team == 'A' else 1
+        st, t0, t1 = cols['state'], cols['t0'], cols['t1']
+        idx = np.flatnonzero((t0 <= end) & (t1 > end-JOIN_GAP_S))
+        mine = [int(i) for i in idx if int(st[i]) == code]
+        if not mine:
+            return None
+        i = max(mine)
+        lo, hi = float(t0[i]), min(float(t1[i]), end)
+        j = i-1
+        gap = 0.0
+        while j >= 0:
+            c = int(st[j])
+            if c == code:
+                lo, gap = float(t0[j]), 0.0
+            elif c in NAMED_GAPS:
+                gap += float(t1[j]-t0[j])
+                if gap > JOIN_GAP_S:
+                    break
+            else:
+                break
+            j -= 1
+        return lo, hi
 
     @staticmethod
     def _stop_length(timeline, t_restart):
@@ -612,9 +667,18 @@ class Goal:
 
     @staticmethod
     def _where(place):
-        """' in the penalty area, about 5 m from goal' / ' about 25 m from goal' / ''."""
+        """' in the penalty area, about 5 m from goal' / ' around the edge of the penalty area, about 16 m from goal' (within
+        EDGE_M of its line, where the position error decides) / ' about 25 m from goal' / ''."""
         if not place:
             return ''
+        m, lat = place.get('fromGoalM'), place.get('lateralM')
+        lat = abs(lat) if _num(lat) else (0.0 if place.get('inBox') else None)
+        if _num(m) and lat is not None:
+            if m <= PEN_DEPTH-EDGE_M and lat <= PEN_HALF-EDGE_M:
+                return f" in the penalty area, about {m:.0f} m from goal"
+            if m <= PEN_DEPTH+EDGE_M and lat <= PEN_HALF+EDGE_M:
+                return f" around the edge of the penalty area, about {m:.0f} m from goal"
+            return f" about {m:.0f} m from goal"
         if place.get('inBox'):
             return f" in the penalty area, about {place['fromGoalM']:.0f} m from goal"
         return f" about {place['fromGoalM']:.0f} m from goal"
@@ -679,6 +743,12 @@ class Goal:
             scored.append((f'{tw} scored {secs:.0f} s after {ow} lost control of the ball (how it was won is not decoded).', start_t,
                            'possession estimate', 'estimated'))
             conceded.append((f'Lost control of the ball {secs:.0f} s before the goal (PitchIQ last saw {ow} in possession then).', start_t,
+                             'possession estimate', 'estimated'))
+        elif self.start_kind == 'possession':
+            longer = ' (it had the ball for longer: the review starts there)' if self.extended else ''
+            scored.append((f'Had the ball for the {secs:.0f} s before the goal (possession estimate; how it was won is not '
+                           f'decoded){longer}.', start_t, 'possession estimate', 'estimated'))
+            conceded.append((f'{tw} had the ball for the {secs:.0f} s before the goal (possession estimate).', start_t,
                              'possession estimate', 'estimated'))
         elif self.start_kind == 'restart' and self.restart:
             w = RESTART_WORDS.get(self.restart['type'], 'restart')
@@ -756,15 +826,22 @@ class Goal:
     def _words(items):
         return [{'text': t, 't': round(float(at), 2) if _num(at) else None, 'source': src, 'sure': sure} for t, at, src, sure in items]
 
-    def record(self, names, clock):
+    def record(self, names, clock, band='intermediate'):
         scored, conceded = self.text(names, clock)
         lead = max(float(self.data.t[0]), (self.start if self.start is not None else self.t)-3.0)
-        return {'id': f"goal-{self.t:.1f}", 't': round(self.t, 2), 'tEstimated': round(self.t_in, 2), 'team': self.team,
-                'conceding': self.conceding, 'confidence': self.event.get('confidence'),
-                'timeUncertain': bool(self.event.get('timeUncertain')), 'status': self.event.get('status') or 'detected',
-                'kind': self.kind, 'start': None if self.start is None else round(self.start, 2), 'startKind': self.start_kind,
-                'restart': self.restart, 'watch': {'t0': round(lead, 2), 't1': round(max(self.t, self.t_in)+2.0, 2)},
-                'quality': self.quality, 'facts': _plain(self.facts), 'scored': scored, 'conceded': conceded, 'notes': self.notes}
+        out = {'id': f"goal-{self.t:.1f}", 't': round(self.t, 2), 'tEstimated': round(self.t_in, 2), 'team': self.team,
+               'conceding': self.conceding, 'confidence': self.event.get('confidence'),
+               'timeUncertain': bool(self.event.get('timeUncertain')), 'status': self.event.get('status') or 'detected',
+               'kind': self.kind, 'start': None if self.start is None else round(self.start, 2), 'startKind': self.start_kind,
+               'extended': self.extended,
+               'restart': self.restart, 'watch': {'t0': round(lead, 2), 't1': round(max(self.t, self.t_in)+2.0, 2)},
+               'quality': self.quality, 'facts': _plain(self.facts), 'scored': scored, 'conceded': conceded, 'notes': self.notes}
+        if self.team is not None:
+            from . import goal_story
+            out['breakdown'] = _plain(goal_story.breakdown(self, names, clock, band))
+            if out['breakdown'].get('watch'):
+                out['watch'] = out['breakdown']['watch']
+        return out
 
 
 def _plain(x):
@@ -796,11 +873,12 @@ def analyse(data, engine, eps_all, state, rec2):
     return [Goal(data, engine, eps_all, rec2, e, timeline, events) for e in goal_events(state)]
 
 
-def for_team(goals, team, names, clock):
-    """The report's goals section for one team: the goals it scored (what it did well) and conceded (what went wrong)."""
+def for_team(goals, team, names, clock, band='intermediate'):
+    """The report's goals section for one team: the goals it scored (what it did well) and conceded (what went wrong),
+    each with its breakdown (goal_story.py) read for the coaching band."""
     scored, conceded = [], []
     for g in goals:
-        r = g.record(names, clock)
+        r = g.record(names, clock, band)
         if g.team == team:
             scored.append({k: v for k, v in r.items() if k != 'conceded'} | {'findings': r['scored']})
         elif g.conceding == team:
@@ -808,4 +886,5 @@ def for_team(goals, team, names, clock):
     return {'scored': scored, 'conceded': conceded,
             'note': ("Goals come from the match state (a kick-off after a goal, law 10). The build-up is measured from the "
                      "tracking at five samples a second; who had the ball is PitchIQ\u2019s possession estimate. There is no ball "
-                     "height and no pass event, so no scorer or assist is named.")}
+                     "height and no pass event, so no pass, scorer or assist is named: the player struck towards goal is "
+                     "only the tracked player nearest the ball, by label.")}

@@ -2231,3 +2231,85 @@ The fixes (`soccer/moments/goals.py`, `fullmatch/gamestate.py`):
 - The match state does not classify the penalty restart itself (the timeline shows 'Unknown restart' at 69:40); the
   goal analysis tells it from the layout.
 - The POSSIBLE_STOPPAGE spells over real play before goals 1 and 3 (above).
+
+## Goal breakdowns and a full match analysis in the coaching report (2026-11-02)
+
+The user's spec ("Advanced Goal Breakdown and Full Match Performance Analysis", 20 parts), asked for on a new branch:
+branch `goal-match-analysis` from `dev`. Two parts: a chronological breakdown of every goal (phases, the players and
+movements that mattered, what the scoring team did well, what the conceding team could improve, annotated key frames,
+screenshots) and a new Full Match Analysis section (eight categories rated 0-100 from repeated evidence, red-yellow-green
+bars, expandable explanations). Post-processing only: nothing detected or tracked again.
+
+### What existed (the audit)
+- Goal events: the match state (`fullmatch/gamestate.py`, version 5); the goal time from the ball crossing the line,
+  penalties from the players' layout. Unchanged.
+- Goal analysis (`soccer/moments/goals.py`): the attack's start (30 s back) and end (the strike), facts and a flat list
+  of findings per side, one Watch window. No phases, no players per movement, no diagrams, no screenshots.
+- The data: the key-moments MatchData (5 Hz positions and velocities in each team's direction), possession v2 (who had
+  the ball, its changes), the key-moment episodes (only their positive and improvement ones are saved: 101 on CAN-ISL),
+  the evidence-record format the moment player draws, the drill library, exact-frame screenshots
+  (`soccer/coaching/frames.py`). The coaching v2 report's professional base rates were not reused (the spec rules out
+  metric-vs-pro-number scoring).
+
+### A fault found on the way
+The user set the halftime marker at 45:37 in their app on 2026-11-01 21:01. The match state was rebuilt for it, but the
+stored possession v2 record kept the old state's fingerprint: the coaching report then ran without possession v2
+(no gains, no penalty fouls; goal 1's start became "a restart"). A report build now works the record out in memory
+when the stored one does not match the state as it is (`report.possession_record`: 2.5 s from the cached frame table)
+and does not save it, so the reports other code builds (the dev branch's, the page's possession section) keep their
+cache keys; 'Work out possession' on the page still saves it.
+
+### Built
+- `soccer/moments/goal_story.py`: the breakdown (see README "Goal breakdown"). The start is looked for 60 s back and,
+  while the scoring team's possession runs on, up to 120 s ('possession' start, said to be estimated); a penalty is the
+  attack that won it, the stoppage (never play) and the kick. Phases: build-up, development, decisive (the conceding
+  team's cover beaten: its outfield players goal-side of the ball falling from 2+ to 1 or fewer; else the box entered),
+  finish (strike to the line; nothing after it). Candidates with a fixed influence order; two or three per side shown;
+  'an organised defence beaten' instead of a forced criticism.
+- `soccer/moments/overlay.py`: the evidence-record helpers moved out of report.py (unchanged behaviour), a generic
+  record builder, and the new 'ball' / 'ballPath' elements; an evidence's key is the frame it shows.
+- `soccer/moments/performance.py`: the full match analysis (see README "Full match analysis"): a scan of measurements
+  once per analysis key, rated per band in milliseconds; NOT ENOUGH DATA rather than a number below 12 decided
+  situations; the evidence kept with every rating.
+- `report.py`: matchAnalysis in the report, drills on the goal pointers, labels for every person the new sections name,
+  `evidence_frames`; `fullmatch/routes.py`: GET /api/coaching/moments/frame (exact source frames of a stored report's
+  evidence only).
+- `coaching.js` / `index.html` (a frontend agent, brief in session scratch `gma/FRONTEND_BRIEF.md`): the goal card's
+  phase timeline (segments by duration, a penalty's stoppage as a hatched break), Watch build-up / Watch penalty /
+  Start / Key moment / Finish on the existing moment player, the phases with screenshots and their annotation, both
+  sides' points with source chips and category links, players, pointer and drill, the old findings collapsed; the Full
+  Match Analysis section with read-only role=meter bars, labels, low-confidence tags, accordions (click, Enter, Space)
+  and the evidence; 'ball' and 'ballPath' drawn.
+
+### Checked
+- Goal phases against the blind narrator's descriptions of the four CAN-ISL goals (session scratch
+  `goals/narratives/labels.json`, from 2026-11-01; development data, the rules were adjusted on these goals): see
+  README "Goal breakdown checked on CAN-ISL". In short: decisive phase and finish right at 4 of 4; starts right or
+  plausible at 2, partly at 2 (possession v2's lag, 1.7 and 2.8 s); 17 card points: 15 agree, 1 partly, 1 unsure, 0
+  wrong.
+- Full match analysis on CAN-ISL: reproducible (a fresh build, episodes and scan recomputed, gives identical
+  sections); the rules changed twice on what the data showed (attacking support saturated at 100; 'goal-side' near the
+  goal line and a 10 m rest-defence distance flagged normal play).
+- Rating examples and goal key frames on the video (an agent that saw only the video and the statements, scratch
+  `gma/verify`, two rounds): 24 examples 18 correct / 4 partly / 2 wrong, a coach's reading 17 agree / 5 unsure / 2
+  disagree; 14 goal key frames: every ring on a real player, ball marker 10 right / 1 off / 3 absent. Changed after it:
+  cheap losses only on observed spells, pressure after a loss from 1 s, a gain's progress while kept, back-passes not
+  judged, the finish frame before the strike, a 'beaten' defender within 15 m, the possession estimate's loser named
+  only when at the ball, an unidentified restart said as the end of a stoppage. Re-check of the changed items: 2
+  correct, 1 partly, 0 wrong; the finish ball marker still 21 px off. The 27:37 'pressure without cover' example the
+  video contradicts comes from the unchanged key-moments rule.
+- Tests: tests/test_goal_breakdown.py (12: the ten goal situations of the spec and a penalty), tests/test_match_analysis.py
+  (13: the six rating scenarios of the spec, reproducibility, no goal bias, no padding, the scan),
+  tests/test_goal_analysis_panel.py (44, node: the page). The existing goal tests changed where the behaviour was meant
+  to (the 60 s look-back, the watch window, the note).
+- In the page (worktree test server, CAN-ISL): the sections in order, the goal phases with screenshots and their
+  overlays, a phase's Key moment and a category example opening the moment player paused on their frames.
+
+### Not done / limits
+- No held-out validation: CAN-ISL is the only match with goals, and the ratings have no expert labels; their bands and
+  thresholds are PitchIQ proposals.
+- Passes, crosses, assists, scorers by number and a foul's contact are never named (no pass events, no ball height).
+- Many categories rest on a few minutes of eligible situations (possession v2 names a team on about 39% of live play);
+  the confidence and coverage say so.
+- Goal 2's regain is 1.7 s late and goal 1's 2.8 s (possession v2); goal 3's sustained pressure is not credited.
+- The key-moments PDF does not exist yet, so the new sections are not in a PDF.

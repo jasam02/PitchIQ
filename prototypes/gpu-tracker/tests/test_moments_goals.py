@@ -149,12 +149,13 @@ class CounterAttackTests(unittest.TestCase):
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
         r = g.record(lg.Names(data, 'A', {}, {}), lg.clock)
         self.assertEqual((r['id'], r['team'], r['conceding'], r['kind'], r['startKind']), ('goal-47.0', 'A', 'B', 'open_play', 'turnover'))
-        self.assertEqual(r['watch'], {'t0': 36.8, 't1': 49.0})
+        # the breakdown's window: 2 s before the attack began to 2 s after the ball crossed the line (no celebrations)
+        self.assertEqual(r['watch'], {'t0': 37.8, 't1': 48.4})
         self.assertEqual(r['tEstimated'], 46.4)
         for f in r['scored']+r['conceded']:
             self.assertIn(f['source'], ('tracking', 'possession estimate', 'match state', 'key moment'))
             self.assertIn(f['sure'], ('measured', 'estimated', 'fairly sure', 'clear', 'plausible', 'uncertain'))
-            self.assertTrue(f['t'] is None or 36.8 <= f['t'] <= 49.0, f)
+            self.assertTrue(f['t'] is None or 37.8 <= f['t'] <= 48.4, f)
         self.assertNotIn('pid', str(r['facts']))
 
     def test_a_pushed_up_defence_is_named_only_when_enough_of_it_is_in_view(self):
@@ -340,9 +341,9 @@ class LimitTests(unittest.TestCase):
         s = ms.Scene(60, 'A')
         a, b = s.add_team('A'), s.add_team('B')
         for pid in list(a.values())+list(b.values()):
-            s.hide(pid, 15, 70)
+            s.hide(pid, 10, 70)                         # nobody placed over the whole 60 s look-back
         (g,), data = analyse(s, match_state([(50.0, 'B')]))
-        self.assertEqual((g.start_kind, g.start), ('sustained', 20.0))
+        self.assertEqual((g.start_kind, g.start), ('sustained', 10.0))          # LOOKBACK_S (60 s) back, at most to the start
         self.assertEqual(g.quality['placed'], 0.0)
         self.assertTrue(any('too little to analyse' in n for n in g.notes), g.notes)
         self.assertEqual(words(g, data, 'scored'), [])
@@ -406,7 +407,7 @@ class SectionTests(unittest.TestCase):
         self.assertNotIn('scored', sec['conceded'][0])
         other = gl.for_team(found, 'B', lg.Names(data, 'B', {}, {}), lg.clock)
         self.assertEqual(([g['t'] for g in other['scored']], [g['t'] for g in other['conceded']]), ([65.0], [47.0]))
-        self.assertIn('no scorer or assist is named', sec['note'])
+        self.assertIn('no pass, scorer or assist is named', sec['note'])
 
     def test_assemble_carries_the_section(self):
         s, record, _ = counter_attack()

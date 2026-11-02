@@ -333,6 +333,29 @@ def register(app, context):
         from flask import send_file
         return send_file(BytesIO(data), mimetype='image/jpeg')
 
+    def moments_frame(v, folder, mc, store):
+        """GET /api/coaching/moments/frame?match=&frame=&w=: one evidence frame (a goal phase, a full match analysis
+        example, a key moment) of a stored key-moments report of this match (only those), as a JPEG of the source video's
+        exact frame (soccer/coaching/frames.py, cached in runs/<video>/coaching/frames/). Nothing is drawn into it: the page
+        draws the annotation over it from the evidence record."""
+        from soccer.moments import report as moments
+        try:
+            frame, width = int(request.args.get('frame', '')), int(request.args.get('w', 640))
+        except (TypeError, ValueError):
+            raise ValueError('frame and w must be whole numbers')
+        if frame < 0 or width not in store.FRAME_WIDTHS:
+            raise ValueError(f'frame must be 0 or more and w one of {", ".join(map(str, store.FRAME_WIDTHS))}')
+        times = moments.evidence_frames(folder)
+        if frame not in times:
+            return jsonify(error='That frame is not evidence in a key-moments report of this match.'), 404
+        try:
+            data = store.frame_jpeg(v.source, v.directory, frame, width, times[frame], v.meta.get('fps'))
+        except store.FrameUnavailable as error:
+            return jsonify(error=str(error)), 404
+        from io import BytesIO
+        from flask import send_file
+        return send_file(BytesIO(data), mimetype='image/jpeg')
+
     def coaching_pdf(v, folder, mc, store):
         """GET /api/coaching/pdf?run=match-<id>: the match report of one team as a PDF, the people named as the corrected
         match roster names them."""
@@ -438,6 +461,7 @@ def register(app, context):
 
     coaching_handlers = {('GET', '/api/coaching'): coaching_report, ('POST', '/api/coaching/build'): coaching_build,
                          ('GET', '/api/coaching/moments'): moments_report, ('POST', '/api/coaching/moments/build'): moments_build,
+                         ('GET', '/api/coaching/moments/frame'): moments_frame,
                          ('GET', '/api/coaching/settings'): coaching_settings_get,
                          ('POST', '/api/coaching/settings'): coaching_settings_post,
                          ('GET', '/api/coaching/spans'): coaching_spans_get, ('GET', '/api/coaching/frame'): coaching_frame,

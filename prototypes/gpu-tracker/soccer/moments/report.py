@@ -7,8 +7,13 @@ supporting context and what could not be assessed.
 Stages and caches (each keyed by everything it depends on):
     data        soccer/moments/data.match_data: the match as 5 Hz arrays (built once from the views, ~1 min on CAN-ISL)
     episodes    every detector over the whole match, both teams (data + the coach's roster corrections + ENGINE_VERSION)
-    report      selection, suggestions, words, evidence for one team and coaching profile (level, age, format)
-A level change re-uses the episodes: it only re-selects, re-words and re-suggests.
+    performance the full match analysis's measurements (performance.scan, both teams, no rating): data + corrections
+    report      selection, suggestions, words, evidence for one team and coaching profile (level, age, format), the goal
+                breakdowns (goals.py, goal_story.py) and the full match analysis rated for the level (performance.py)
+A level change re-uses the episodes and the measurements: it only re-selects, re-words, re-suggests and re-rates.
+When the stored possession v2 record does not match the match state as it is now (a halftime set later, a correction),
+a build works it out in memory from the cached frame table (two to three seconds) and does not save it, so nothing
+else that reads the stored record changes; 'Work out possession' on the page saves it. Nothing is detected again.
 
 Selection (per team). Main lists take episodes observed with 'high' or 'medium' reliability and read 'clear' or
 'plausible' (MAIN_RELIABILITY, MAIN_INTERPRETATION); the rest of the medium-or-better ones go to 'more moments' (marked
@@ -37,6 +42,8 @@ from . import geometry as geo
 from . import goals as gl
 from . import kits as kt
 from . import language as lg
+from . import overlay as ov
+from . import performance as pf
 from . import roles as rl
 from . import suggest as sg
 from .detectors import common as cm
@@ -52,8 +59,7 @@ PATTERN_MIN, PATTERN_SPACING_S = 3, 20.0
 MAX_STRENGTHS = MAX_IMPROVEMENTS = 8
 MAX_PER_KIND, MAX_PER_PATTERN = 3, 2
 MAX_PATTERNS, MAX_KEY, MAX_MORE, MAX_TRAINING = 5, 12, 80, 3
-PROJECT_MAX_PX = 20.0          # at 1920 px wide (soccer/coaching/evidence.py's disagreement rule)
-TRAIL_S = 4.0
+PROJECT_MAX_PX, TRAIL_S = ov.PROJECT_MAX_PX, ov.TRAIL_S
 SKILLS = {'exposed_channel': ('wide_defender_support', 'someone_back_when_attacking'),
           'rotated_to_cover': ('wide_defender_support', 'someone_back_when_attacking'),
           'covered_advance': ('wide_defender_support', 'someone_back_when_attacking'),
@@ -148,8 +154,9 @@ def _episode_ids(ep, data):
     return _jsonable(out)
 
 
-def analyse(folder, progress=None, cache=True):
-    """(data, engine, episodes with match ids, timings): the match's data and every detector's episodes (cached)."""
+def analyse(folder, progress=None, cache=True, rec2=None):
+    """(data, engine, episodes with match ids, timings): the match's data and every detector's episodes (cached). rec2:
+    the possession v2 record to use (possession_record), else the stored one."""
     folder = Path(folder)
     timings = {}
     started = time.perf_counter()
@@ -168,7 +175,7 @@ def analyse(folder, progress=None, cache=True):
         from fullmatch import gamestate as gs, halftime as ht
         ht.apply_to_data(data, snap['index'], snap['halftime'])
         data.open_play = gs.eligible(gs.mask_at(snap['masks'], data.t), 'open_play')
-        rec = possession_v2(folder, snap)
+        rec = rec2 if rec2 is not None else possession_v2(folder, snap)
         if rec is not None:
             md.apply_possession_v2(data, rec)
     started = time.perf_counter()
@@ -256,64 +263,8 @@ def _pick(eps, limit, pattern_of):
 
 
 # ---------------------------------------------------------------- evidence
-def _norm(data, x, y):
-    return [round(float(x)/data.length, 4), round(float(y)/data.width, 4)]
-
-
-def _frame_facts(data, s, ids):
-    """Oriented homography, frame size, and {id: (box px, feet px, pitch xy)} of the people `ids` at sample s."""
-    from soccer import field
-    W, Hh = data.meta.get('videoSize') or [1920, 1080]
-    h = data.H[s]
-    H = field.orient(np.asarray(h, float).reshape(3, 3), W, Hh) if np.all(np.isfinite(h)) else None
-    people = {}
-    r = data.rows(s)
-    for i in range(r.start, r.stop):
-        pid = data.people[int(data.pid[i])]['id']
-        if pid not in ids:
-            continue
-        b = data.box[i]
-        if not np.all(np.isfinite(b)):
-            continue
-        px = [float(b[0]*W), float(b[1]*Hh), float(b[2]*W), float(b[3]*Hh)]
-        people[pid] = (px, (px[0]+px[2]/2, px[1]+px[3]), (float(data.x[i]), float(data.y[i])))
-    return H, (W, Hh), people
-
-
-def _project(H, pts):
-    if H is None:
-        return None
-    from soccer import field
-    p = np.asarray(pts, float).reshape(-1, 2)
-    if not (field.depth(H, p) > 1e-9).all():
-        return None
-    return field.project(H, p)
-
-
-def _tier(data, s, H, size, people):
-    """('world' / 'pinned' / 'image', projection error px at 1920): world when calibrated with confidence >= .8 and the
-    involved people's pitch positions project within PROJECT_MAX_PX of their box feet."""
-    if not data.calibrated[s] or float(data.calibConf[s]) < .5 or H is None:
-        return 'image', None
-    errs = []
-    for box, feet, xy in people.values():
-        q = _project(H, [xy])
-        if q is not None:
-            errs.append(float(np.hypot(q[0][0]-feet[0], q[0][1]-feet[1])))
-    err = float(np.median(errs))*1920/size[0] if errs else None
-    if float(data.calibConf[s]) >= .8 and err is not None and err <= PROJECT_MAX_PX:
-        return 'world', round(err, 1)
-    return 'pinned', None if err is None else round(err, 1)
-
-
-def _trail(data, pid_index, s, seconds=TRAIL_S):
-    pts = []
-    s0 = data.sample_at(float(data.t[s])-seconds)
-    for k in range(s0, s+1, 2):
-        p = cm.where(data, k, pid_index)
-        if p:
-            pts.append((p[0], p[1]))
-    return pts if len(pts) >= 3 and math.hypot(pts[-1][0]-pts[0][0], pts[-1][1]-pts[0][1]) >= 3.0 else None
+# the drawing helpers live in overlay.py (the goal phases draw with them too)
+_norm, _frame_facts, _project, _tier, _trail = ov.norm, ov.frame_facts, ov.project, ov.tier, ov.trail
 
 
 def evidence(data, team, e, suggestion, caption):
@@ -593,12 +544,52 @@ def report_path(folder, team, key):
     return Path(folder)/'assembly'/'coaching'/'moments'/f'report-{team}-{key}.json'
 
 
+def possession_record(folder):
+    """The possession v2 record for the match as it is now: the stored one, else worked out in memory from the cached
+    frame table when its state or people changed since it was stored (seconds; NOT saved, so nothing else that reads the
+    stored record changes), else None (no state, or no frame table yet: 'Work out possession' builds and saves both)."""
+    snap = _corrections(folder)[4]
+    if snap is None or snap.get('state') is None:
+        return None
+    rec = possession_v2(folder, snap)
+    if rec is not None:
+        return rec
+    try:
+        from fullmatch import halftime as ht, intel, possession_match as pm
+        index = snap['index']
+        if not (Path(folder)/'assembly'/'intel'/f'possession2-table-{pm.table_fingerprint(index)}.npz').exists():
+            return None
+        T, tfp = pm.frame_table(folder, index)          # the cached table: read, never written here
+        rec = pm.decode_match(T, people=snap['people'], state=snap['state'], periods=snap['directionPeriods'])[0]
+        rec['fingerprint'] = pm.record_fingerprint(tfp, intel.people_fingerprint(snap['auto'], snap['items']), snap['state'],
+                                                   ht.fingerprint(snap['halftime']))
+        rec['source'] = {'kind': 'match', 'note': 'worked out for the coaching report, not saved'}
+        return rec
+    except Exception:   # noqa: BLE001 - the report then uses the segments' possession record, and says so
+        return None
+
+
+def performance_scan(folder, engine, rec2, akey, cache=True):
+    """The full match analysis's measurements (performance.scan), cached per analysis key."""
+    path = Path(folder)/'assembly'/'coaching'/'moments'/f'performance-{akey}-{pf.SCAN_VERSION}.json'
+    if cache and path.is_file():
+        try:
+            return json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            pass
+    out = _jsonable(pf.scan(engine, rec2))
+    if cache:
+        _write(path, out)
+    return out
+
+
 def build(folder, team, profile=None, progress=None, cache=True, match_index=None):
     """The team's key-moments report (see the module doc)."""
     started = time.perf_counter()
     folder = Path(folder)
     prof = _profile(profile)
-    data, engine, eps_all, timings, akey = analyse(folder, progress=progress, cache=cache)
+    live_rec = possession_record(folder)
+    data, engine, eps_all, timings, akey = analyse(folder, progress=progress, cache=cache, rec2=live_rec)
     path = report_path(folder, team, report_key(akey, team, prof))
     if cache and path.is_file():
         try:
@@ -609,15 +600,84 @@ def build(folder, team, profile=None, progress=None, cache=True, match_index=Non
     kits = kt.team_kits(index)
     goals_section = None
     snap = _corrections(folder)[4]
+    rec2 = live_rec
     if snap is not None and snap.get('state') is not None:
         # every goal of the match state: what the team did well before the goals it scored, what went wrong before those
-        # it conceded (soccer/moments/goals.py)
-        found = gl.analyse(data, engine, eps_all, snap['state'], possession_v2(folder, snap))
-        goals_section = gl.for_team(found, team, lg.Names(data, team, kits, {}), lg.clock)
-    report = assemble(data, engine, eps_all, team, prof, kits, timings, akey, started, goals_section=goals_section)
+        # it conceded (soccer/moments/goals.py, goal_story.py)
+        found = gl.analyse(data, engine, eps_all, snap['state'], rec2)
+        goals_section = gl.for_team(found, team, lg.Names(data, team, kits, {}), lg.clock, prof['band'])
+        attach_drills(goals_section, prof)
+    t_perf = time.perf_counter()
+    match_analysis = None
+    try:
+        sc = performance_scan(folder, engine, rec2, akey, cache=cache)
+        match_analysis = pf.analyse(engine, sc, team, prof, eps_all, goals_section, lg.Names(data, team, kits, {}), lg.clock,
+                                    drill=lambda kind: _drill(kind, prof))
+        match_analysis = _jsonable(match_analysis)
+    except Exception as error:   # noqa: BLE001 - the rest of the report stands; the section says what failed
+        match_analysis = {'kind': 'full-match-analysis', 'version': 1, 'error': f'The full match analysis could not be built: {error}'}
+    timings['performance'] = round(time.perf_counter()-t_perf, 2)
+    report = assemble(data, engine, eps_all, team, prof, kits, timings, akey, started, goals_section=goals_section,
+                      match_analysis=match_analysis)
     if cache:
         _write(path, report)
     return report
+
+
+def attach_drills(goals_section, prof):
+    """Each goal breakdown's coaching pointers with the drill the library has for them at this level (or why none)."""
+    for group in ('scored', 'conceded'):
+        for g in (goals_section or {}).get(group) or []:
+            for ptr in ((g.get('breakdown') or {}).get('pointers') or {}).values():
+                drill, note = _drill(ptr.get('kind'), prof)
+                ptr['drill'], ptr['drillNote'] = drill, note
+    return goals_section
+
+
+def evidence_frames(folder):
+    """{frame: source time} of every evidence record in the match's stored key-moments reports (goal phases, full match
+    analysis examples, moments): the frames the page may ask screenshots of."""
+    out = {}
+
+    def take(ev):
+        if isinstance(ev, dict) and isinstance(ev.get('frame'), int) and isinstance(ev.get('time'), (int, float)):
+            out[int(ev['frame'])] = float(ev['time'])
+    for path in (Path(folder)/'assembly'/'coaching'/'moments').glob('report-*.json'):
+        try:
+            r = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        for m in (r.get('moments') or {}).values():
+            take(m.get('evidence'))
+        for group in ('scored', 'conceded'):
+            for g in (r.get('goals') or {}).get(group) or []:
+                for ph in (g.get('breakdown') or {}).get('phases') or []:
+                    take(ph.get('evidence'))
+        for c in (r.get('matchAnalysis') or {}).get('categories') or []:
+            for ex in c.get('examples') or []:
+                take(ex.get('evidence'))
+    return out
+
+
+def _people_named(value, out):
+    """Every person id ('A-P281', 'B-07') a nested report piece names: ids of evidence elements and follow lists, the
+    players lists, a breakdown's players."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in ('id', 'a', 'b', 'mover') and isinstance(v, str):
+                out.add(v)
+            elif k in ('players', 'focus', 'support', 'opponents') and isinstance(v, list):
+                for x in v:
+                    if isinstance(x, str):
+                        out.add(x)
+                    else:
+                        _people_named(x, out)
+            else:
+                _people_named(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _people_named(v, out)
+    return out
 
 
 def _labels(data, moments):
@@ -634,7 +694,8 @@ def _labels(data, moments):
     return out
 
 
-def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', started=None, goals_section=None):
+def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', started=None, goals_section=None,
+             match_analysis=None):
     """The report of one team from the analysed match (data, engine, every episode with match ids): selection,
     suggestions, words, evidence, patterns, training, metrics, coverage. No file is read or written here."""
     started = started or time.perf_counter()
@@ -738,7 +799,10 @@ def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', sta
         'keyMoments': key_moments, 'patterns': patterns, 'training': training,
         'moreMoments': [e['id'] for e in more if e['id'] in moments], 'moments': moments,
         'metrics': metrics(engine, team), 'coverage': coverage(engine, team, eps), 'goals': goals_section,
-        'labels': _labels(data, moments),
+        'matchAnalysis': match_analysis,
+        'labels': dict(_labels(data, moments), **{p: data.people[data.index_of[p]].get('display') or p
+                                                  for p in sorted(_people_named([goals_section, match_analysis], set()))
+                                                  if p in data.index_of}),
         'counts': {'episodesAllTeams': len(eps_all), 'episodesTeam': len(eps), 'main': len(main), 'more': len(more),
                    'strengths': len(strengths), 'improvements': len(improvements), 'patterns': len(patterns)},
         'runtime': timings | {'report': round(time.perf_counter()-t_report, 2), 'total': round(time.perf_counter()-started, 2)},

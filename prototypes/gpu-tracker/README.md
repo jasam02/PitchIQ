@@ -2357,6 +2357,92 @@ assessed: shots and their quality, passes, whether a keeper's position was right
 judgement), and anything the camera did not show (goal 4's penalty was given during play the camera did not place for
 60 s).
 
+**Goal breakdown** (`goal_story.py`, 2026-11-02). Every goal also gets a chronological breakdown. The attack is looked
+for up to 60 s back (a restart, the scoring team's gain of the ball, the end of the other team's possession), then,
+when none is there, where the scoring team's own possession began (possession v2's runs joined over gaps of 3 s or
+less in which nobody is named), up to 120 s back while it runs on (said to be estimated). A penalty's breakdown is the
+attack that won it (the same search ending where its possession stopped), the stoppage after it (shown as a break,
+never play) and the kick. Four phases with a key frame each: BUILD-UP until the ball is 15 m beyond where the attack
+began or in the opponents' half; DEVELOPMENT; the DECISIVE moment from the last time the conceding team's cover was
+beaten (its outfield players goal-side of the ball falling from two or more to one or fewer), else the ball reaching the
+penalty area, else the last 3 s (1.5 to 6 s long; short attacks split a fifth / the rest / the last half); the FINISH
+from the strike (or the kick) to the ball crossing the line, nothing after it. With the ball (or a named carrier) placed
+on under 40% of the attack the phases are split by time and say so. Players: who possession v2 put on the ball and how
+far the ball went while they had it, runs off the ball (4.5 m/s or faster towards goal for 1 s or more, 12 m or more:
+where they ended, the nearest opponent then, whether the runner was next on the ball), the defenders goal-side when the
+decisive phase began and behind the ball at its end, the player nearest the ball at the strike (by label only, and only
+when nobody else was within 1.5 m of the same distance) or at the penalty mark. What the scoring team did well and what
+the conceding team could have done better: candidates from those measurements and the key moments inside the attack
+(a quick transition, direct progression, a carry, a run beyond the line, numbers around the ball, open support, width,
+space to strike, sustained possession, a penalty won; few players behind the ball when it was lost, a recovery that did
+not catch up, little pressure while the attack developed, cover beaten, a run nobody followed, the shot not closed
+down, outnumbered around the ball, a penalty given away), each with a fixed influence order, its source and how sure it
+is; the two or three strongest are shown. When nothing the conceding team did stands out and four or more of its
+players were goal-side at the decisive moment (or the ball was closed down at the strike), the card says that an
+organised defence was beaten instead of forcing a criticism. A coaching pointer per side, level-worded, with a drill
+from the library. A place within 2.5 m of the penalty area's line is 'around the edge of the penalty area' (position
+error), and the strike's place is the ball just before its first fast step (at the strike sample it has often
+travelled already). Never named: a pass, a cross, an assist, a scorer by shirt number, the contact of a foul.
+
+**Goal breakdown checked on CAN-ISL** (2026-11-02, against the blind narrator's descriptions of the four goals,
+development data: the rules were adjusted on these goals). The decisive phase held the moment the narrator described
+at all four (goal 2: the dribble between two defenders; goal 3: the drive into the right of the box before the
+fall; goal 4: the run into the box from the right) and the finish matched (goals 1 and 2 struck from the edge of the
+box, 18 m and 15 m against the narrator's 19-20 and 17-18; the penalties' kicks within 0.4 s). The starts: goal 3's
+regain is placed 10 s before the narrator first saw Canada on the ball (he could not trace it), goal 4 where the match
+state's stoppage ends, 2 s after the long ball (the video shows open play there; the card says only that), goal 1 at the race for the loose ball near halfway (2.8 s after the
+narrator's poke) and goal 2 1.7 s after the tackle (possession v2 credited the chasing Canada player with the ball
+during the Iceland player's carry). Of the 17 points the cards make, 15 agree with the narrator, 1 partly (goal 2's
+'scored 3 s after winning the ball': 5 s from the tackle), 1 unsure (a key moment calling a goal-4 defender's pressure
+uncovered, where the narrator saw two defenders converge), none wrong. Missed: goal 3's 20 s of sustained pressure
+(possession v2 named Canada on less than 60% of that attack).
+
+**Full match analysis** (`performance.py`, 2026-11-02). A section of the report rates the team over the whole valid
+match timeline in eight categories: team shape, defensive organisation, team balance, ball control, attacking support,
+transitions, positional coordination, pressing and cover. Every category follows the same five steps. Eligible
+situations: one sample a second of live play only (in play, calibrated, direction known) that meets the category's
+conditions (the phase as possession v2 names it, the ball or a named carrier, enough of the team in view), consecutive
+seconds joined into situations of at most 10 s; ball control rates each possession spell and transitions each change
+of possession. Each is positive, a concern or neutral by the category's rule for the coaching band (the rules and their
+numbers are in the report under every category, and in `performance.RULES` / `T`). A situation weighs the share of the
+team's ten outfield players in view times its relevance (nearer the own goal for defending, the final third for
+attacking). The score is the weighted share of decided situations that met the rule, shown with 12 or more decided
+situations over 30 s or more, 'low confidence' under 30 decided or with an 80% interval wider than 30 points, else NOT
+ENOUGH DATA and no number at all. Kept as evidence: the counts, the seconds, the coverage of the team's live time, the
+80% Wilson interval, supporting statistics, up to three positive and three concern examples a minute or more apart
+(each with a diagram, and the video overlay where the frame's calibration holds), the key moments of the category and
+the goals whose breakdown is evidence for it. Goals never change a score. Possession share is shown as a fact, never
+scored; a spell that went forward fast and was lost in the opponents' half is neutral, so direct play is not punished.
+The development band (levels 1 to 3) is never rated on formation discipline: its rules are spreading out, going to the
+ball with help behind, someone staying back and getting back after a loss. Bands: Needs work 0-39, Inconsistent 40-59,
+Solid 60-74, Strong 75-89, Excellent 90-100. The overview's strengths and priorities weigh the score with the band's
+relevance, the amount of evidence (low confidence counts less) and whether a key moment or goal shows it; priorities
+are categories under 75, never padded. The measurements are cached per analysis key (`performance-<key>-<version>.json`
+beside the episodes); a level change re-rates them in milliseconds, a correction (people, halftime, goals) rebuilds
+them. When the stored possession v2 record no longer matches the match state (a halftime set later, a correction), a
+build works it out in memory from the cached frame table (two to three seconds) without saving it, so nothing else that
+reads the stored record changes ('Work out possession' saves it). Every threshold and band is a PitchIQ proposal: there
+are no expert-labelled matches to tune them on, and a rating is not validated against expert assessments.
+
+**Full match analysis on CAN-ISL** (2026-11-02, level 7, development data): built with the report in 4.8 s from
+nothing (the scan 0.3 s), identical when rebuilt. About 44 minutes of each team's live play were eligible (the rest was
+dead ball, uncalibrated or without the phase); 6 of 8 categories rated for each team. Most ratings rest on a few minutes
+of situations (team balance of A: 4 decided, transitions of A 11 and of B 7, pressing of B 7: not rated), which the
+confidence and coverage lines say. At level 2 the same measurements rate 88 to 100: the development rules ask far less of
+an international team. Checked on the video by an agent that saw only the video and the statements (scratch
+`gma/verify`): of 24 rating examples (the first positive and concern example of every rated category, both teams), 18
+correct, 4 partly, 2 wrong; a coach's reading of them 17 agree, 5 unsure, 2 disagree. The two wrong ones led to rule
+changes: a quick loss is judged only on a possession spell PitchIQ observed (03:42 was a spell possession v2 had only
+inferred: Canada kept the ball throughout), and pressure after a loss counts from 1 s after it (the player who lost it
+stands next to the ball); 27:37's 'nobody covering' (two team-mates 11-12 m behind the presser, per the video) comes from
+the key-moments pressure rule, left unchanged. Also changed after the check: a gain's progress only while the team kept
+the ball, a loss after which the ball went 20 m+ away from goal is not judged. The 14 annotated key frames of the four
+goals: every ring on a real player (13 placed right, 1 partly), the ball marker right on 10, off on 1 (fixed: the
+finish frame is now the one before the strike, 21 px off on the re-check), absent on 3. A re-check of what the fixes
+changed (3 examples, 5 key frames): 2 correct, 1 partly, nothing wrong; goal 4's build-up now says only that the match
+state's stoppage ended at 76:21 (the video shows open play there), and a build-up no longer rings or names a 'player who
+lost the ball' who was not at the ball.
+
 **Measured on CAN-ISL** (2026-10-30, level 7): data 59 s once, then the report in 4.5 s (context 1.5, detectors 2.4,
 report 0.5); 99 episodes for both teams; team A (white) 8 strengths, 4 improvements, 3 patterns, 17 more moments; team
 B (red) 7, 4, 2 and 18. Against the earlier report of team A: 2 team-shape findings and 0 players named, now 32 of 32
