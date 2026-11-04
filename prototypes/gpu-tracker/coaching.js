@@ -222,6 +222,35 @@ function annotationPalette(teamA, teamB, pitch) {
           relation: PALETTE.relation, relationOpacity: PALETTE.relationOpacity, halo: PALETTE.halo,
           scores: {review: Math.round(reviews[0].d * 10) / 10, zoneContrast: Math.round(zone.contrast * 100) / 100, zoneTeam: Math.round(zone.team * 10) / 10}};
 }
+// Goal Analysis 2.0's colour language (a goal review's annotation: its elements carry 'semantic', soccer/moments/
+// goal_review.py _semantics): a GOOD action green / teal, an ERROR red-amber, a tactical organisation issue (the moment's
+// tone 'caution') amber, an EXPOSED space a translucent amber region, a PASSING LANE a thin light line; observed paths
+// stay solid and suggestions dashed (as before). Each colour is the first candidate at least PALETTE.minDE (CIEDE2000)
+// from both team colours (good: also PALETTE.ballMinDE from the ball marker; caution: also minDE from the error colour),
+// else the candidate farthest from them, flagged as a fallback: its ring then gets a white inner line, a pattern of its
+// own, and every ring carries a glyph by the player's label (a tick for good, '!' for an error), so the meaning is never
+// colour alone. With the default teams (#b98cff, #f6b564) good is teal #5ef2c8 (41.6 from team B), error #ff5a4e (30.0
+// from team B) and caution #ffe066, a fallback (15.4 from team B's orange: every amber is close to it).
+const SEMANTIC = {good: ['#5ef2c8', '#5cf2ff', '#7dffb0'], error: ['#ff5a4e', '#ff4d6d', '#ff2fd1'], caution: ['#ffc23d', '#ffd84d', '#ffe066', '#ff9f1c'],
+                  lane: '#9fd8ff'};
+const semanticCache = new Map();
+function semanticPalette(teamA, teamB) {
+  const key = `${teamA}|${teamB}`;
+  if (semanticCache.has(key)) return semanticCache.get(key);
+  const teams = [teamA, teamB].filter(c => hexRgb(c)), minTo = c => teams.length ? Math.min(...teams.map(t => deltaE(c, t))) : Infinity;
+  const pick = (list, fits) => {
+    const scored = list.map(c => ({c, d: minTo(c), fits: !fits || fits(c)})), ok = scored.find(s => s.fits && s.d >= PALETTE.minDE);
+    const best = ok || scored.filter(s => s.fits).sort((p, q) => q.d - p.d)[0] || scored[0];
+    return {c: best.c, fallback: !ok, d: Math.round(best.d * 10) / 10};
+  };
+  const good = pick(SEMANTIC.good, c => deltaE(c, PALETTE.ball) >= PALETTE.ballMinDE), error = pick(SEMANTIC.error);
+  const caution = pick(SEMANTIC.caution, c => deltaE(c, error.c) >= PALETTE.minDE);
+  const out = {good: good.c, error: error.c, caution: caution.c, lane: SEMANTIC.lane, goodFallback: good.fallback, errorFallback: error.fallback,
+               cautionFallback: caution.fallback, scores: {good: good.d, error: error.d, caution: caution.d}};
+  if (semanticCache.size > 32) semanticCache.clear();
+  semanticCache.set(key, out);
+  return out;
+}
 
 // ---------- coaching v2 vocabulary shown on the page ----------
 const VERDICT_UI = {strength: ['Strength', 'strength'], try_this: ['Try this', 'try'], work_on: ['Work on', 'improvement'],
@@ -785,6 +814,15 @@ function paint(pen, spec, o) {
   const pt = p => Array.isArray(p) && isNum(p[0]) && isNum(p[1]) ? P(p[0], p[1]) : null;
   const halo = {stroke: TOKENS.halo};
   const pal = o.palette || annotationPalette(colour('A'), colour('B'));
+  // A goal review's colour language (semanticPalette): elements with 'semantic', and a goal replay's followed rings
+  // (o.semantic: their tone 'strength' is good, 'review' an error); o.tone 'caution' turns an error amber.
+  let semPal = null;
+  const sem = () => semPal || (semPal = o.semanticPalette || semanticPalette(colour('A'), colour('B')));
+  const semOf = e => typeof e.semantic === 'string' ? e.semantic : o.semantic && e.type === 'focus' ? (e.tone === 'strength' ? 'good' : 'error') : null;
+  const semRing = s => s === 'good' ? {colour: sem().good, glyph: '\u2713', fallback: sem().goodFallback}
+    : s === 'error' ? (o.tone === 'caution' ? {colour: sem().caution, glyph: '!', fallback: sem().cautionFallback} : {colour: sem().error, glyph: '!', fallback: sem().errorFallback})
+    : s === 'caution' ? {colour: sem().caution, glyph: '!', fallback: sem().cautionFallback}
+    : s === 'neutral' ? {colour: '#e6edf3', glyph: '?', fallback: false} : null;
   const boxPx = b => (o.box ? o.box(b) : b);
   const boxOf = e => { const b = (o.boxes && o.boxes.get(e.id)) || (Array.isArray(e.box) && e.box.length === 4 && e.box.every(isNum) ? e.box : boxes.get(e.id)); return b ? boxPx(b) : null; };
   // The tier this drawing is gated by: the overlay's own (or the caller's), 'diagram' for top-down drawings. A video
@@ -804,26 +842,33 @@ function paint(pen, spec, o) {
     // (image), or as a ring around the marker (diagram, board). A white fallback outline gets a dashed dark halo.
     const p = placed(e);
     if (!p) return;
-    const [x, y] = P(p[0], p[1]), c = pal.review, w = e.secondary ? .7 : 1;
+    // a goal review's ring (semRing): good teal or error red-amber / amber, a glyph by the label, a white inner line
+    // when the colour is a fallback (too close to a team colour)
+    const ring = semRing(semOf(e)), dash = ring ? null : haloDash, name = (ring ? ring.glyph + ' ' : '') + label(e.id);
+    const [x, y] = P(p[0], p[1]), c = ring ? ring.colour : pal.review, w = e.secondary ? .7 : 1, inner = {stroke: '#ffffff', strokeOpacity: .85, width: o.line * .55};
     if (video) {
       const box = boxOf(e);
       if (gate === 'image' && box) {
         const pad = o.line * 2, r = [box[0] - pad, box[1] - pad, box[2] + 2 * pad, box[3] + 2 * pad];
-        pen.rect(r[0], r[1], r[2], r[3], {stroke: pal.halo, width: o.line * 3.2 * w, dash: haloDash});
+        pen.rect(r[0], r[1], r[2], r[3], {stroke: pal.halo, width: o.line * 3.2 * w, dash});
         pen.rect(r[0], r[1], r[2], r[3], {stroke: c, width: o.line * 1.6 * w});
-        if (e.label !== false) pen.text(r[0] + r[2] / 2, r[1] - o.font * .45, label(e.id), {size: o.font, fill: c, halo: TOKENS.halo});
+        if (ring && ring.fallback) pen.rect(r[0] + o.line * 1.4, r[1] + o.line * 1.4, r[2] - o.line * 2.8, r[3] - o.line * 2.8, inner);
+        if (e.label !== false) pen.text(r[0] + r[2] / 2, r[1] - o.font * .45, name, {size: o.font, fill: c, halo: TOKENS.halo});
       } else {
         const rx = box ? Math.max(box[2] * .85, o.radius * .7) : o.radius * 1.1, ry = rx * .34;
-        pen.ellipse(x, y, rx, ry, {stroke: pal.halo, width: o.line * 3.4 * w, dash: haloDash});
+        pen.ellipse(x, y, rx, ry, {stroke: pal.halo, width: o.line * 3.4 * w, dash});
         pen.ellipse(x, y, rx, ry, {stroke: c, width: o.line * 1.8 * w});
-        if (e.label !== false) pen.text(x, (box ? box[1] : y - o.radius * 3.4) - o.font * .45, label(e.id), {size: o.font, fill: c, halo: TOKENS.halo});
+        if (ring && ring.fallback) pen.ellipse(x, y, rx * .8, ry * .66, inner);
+        if (e.label !== false) pen.text(x, (box ? box[1] : y - o.radius * 3.4) - o.font * .45, name, {size: o.font, fill: c, halo: TOKENS.halo});
       }
       return;
     }
     if (o.players) marker(e.id, x, y, false);
     const r = o.radius * (o.players ? 1.6 : 1.95);
-    pen.circle(x, y, r, {stroke: pal.halo, width: o.line * 2.2 * w, dash: haloDash});
+    pen.circle(x, y, r, {stroke: pal.halo, width: o.line * 2.2 * w, dash});
     pen.circle(x, y, r, {stroke: c, width: o.line * 1.1 * w});
+    if (ring && ring.fallback) pen.circle(x, y, r * .78, {...inner, width: o.line * .45});
+    if (ring) pen.text(x + r * .8, y - r * .8, ring.glyph, {size: o.font * .72, fill: c, halo: TOKENS.halo, anchor: 'start'});
   };
   const support = e => {
     // A teammate or opponent the annotation relies on: a subtle white mark, never the review colour.
@@ -855,8 +900,11 @@ function paint(pen, spec, o) {
     // the relation was missing, with its short value.
     const a = endpoint(e.a, e.pa), b = endpoint(e.b, e.pb);
     if (!a || !b) return;
-    pen.poly([a, b], {stroke: pal.halo, strokeOpacity: .5, width: o.line * 1.8});
-    pen.poly([a, b], {stroke: pal.relation, strokeOpacity: pal.relationOpacity, width: o.line * .9, dash: e.ok === false ? [o.line * 2.2, o.line * 1.8] : null});
+    // a goal review's passing lane: a thin highlighted line; its nearest opponent: a thin amber line
+    const lane = e.semantic === 'lane', press = e.semantic === 'pressure', gap = e.ok === false ? [o.line * 2.2, o.line * 1.8] : null;
+    pen.poly([a, b], {stroke: pal.halo, strokeOpacity: .5, width: o.line * (lane || press ? 1.6 : 1.8)});
+    pen.poly([a, b], lane ? {stroke: sem().lane, strokeOpacity: .95, width: o.line * .75, dash: gap} : press ? {stroke: sem().caution, strokeOpacity: .85, width: o.line * .75, dash: gap}
+      : {stroke: pal.relation, strokeOpacity: pal.relationOpacity, width: o.line * .9, dash: gap});
     if (e.text) {
       const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / len * o.font * .9, ny = (b[0] - a[0]) / len * o.font * .9, mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
       const shown = plainLabels(e.text, labels), [x, y] = freeSpot([[mx + nx, my + ny + o.font * .25, 'middle'], [mx - nx, my - ny + o.font * .25, 'middle']], shown, o.font * .72);
@@ -1015,9 +1063,11 @@ function paint(pen, spec, o) {
       pen.circle(x, y, r, {stroke: TOKENS.slate, width: o.line, dash: [o.line * 2, o.line * 1.6]});
       pen.text(x, y - r - o.font * .35, e.label || 'COACHING ILLUSTRATION', {size: o.font * .62, fill: TOKENS.slate, halo: TOKENS.halo});
     } else if (type === 'channel' && Array.isArray(e.polygon)) {
-      // The area the finding is about (a vacated channel, a gap, the far side): the review colour, faint.
+      // The area the finding is about (a vacated channel, a gap, the far side): the review colour, faint. A goal review's
+      // exposed defensive space: a translucent amber region with a thin solid edge (seen, not suggested).
       const q = e.polygon.map(pt).filter(Boolean);
-      if (q.length >= 3) pen.poly(q, {close: true, fill: pal.review, fillOpacity: .12, stroke: pal.review, strokeOpacity: .75, width: o.line * .8, dash: [o.line * 2.5, o.line * 2]});
+      if (q.length >= 3 && e.semantic === 'exposed') pen.poly(q, {close: true, fill: sem().caution, fillOpacity: .2, stroke: sem().caution, strokeOpacity: .8, width: o.line * .7});
+      else if (q.length >= 3) pen.poly(q, {close: true, fill: pal.review, fillOpacity: .12, stroke: pal.review, strokeOpacity: .75, width: o.line * .8, dash: [o.line * 2.5, o.line * 2]});
     } else if (type === 'suggestedZone' && Array.isArray(e.polygon)) {
       area(e.polygon, e.kind, pal.zone, pal.zoneFallback ? 1.6 : 1, e.label);
       for (const adj of o.adjustments || []) if (adj && (!adj.alternative || adj.alternative === e.alternative)) area(adj.polygon, 'zone', '#ffffff', 1, adj.label || 'coach\u2019s area', true);
@@ -1139,17 +1189,18 @@ const boardPositions = state => {
 };
 const boardScale = g => ({line: Math.max(1.5, g.scale * .3), font: Math.max(11, g.playerRadius * 1.15), radius: g.playerRadius});
 function drawBoard(ctx, g, spec, colours, state, labels, opts) {
-  // The page shows the caption as a chip over the stage, so the canvas layers draw none (captions: false).
+  // The page shows the caption as a chip over the stage, so the canvas layers draw none (captions: false). opts.tone,
+  // opts.semantic: a goal replay's colour language (paint).
   if (!spec || !Array.isArray(spec.elements)) return;
   const op = opts || {};
   paint(canvasPen(ctx), spec, {mode: 'pitch', toPx: g.toPx, ...boardScale(g), colours, labels: labels || new Map(), positions: boardPositions(state), players: false,
-                               palette: op.palette, adjustments: op.adjustments, captions: false, bounds: [0, 0, g.width, g.height]});
+                               palette: op.palette, adjustments: op.adjustments, captions: false, bounds: [0, 0, g.width, g.height], tone: op.tone, semantic: op.semantic});
 }
 function drawVideo(ctx, spec, width, height, colours, labels, opts) {
   if (!validOverlay(spec)) return;
   const s = width / spec.width, sy = height / spec.height, u = spec.width / 640 * s, op = opts || {};
   paint(canvasPen(ctx), spec, {mode: 'video', toPx: (x, y) => [x * s, y * sy], box: b => [b[0] * s, b[1] * sy, b[2] * s, b[3] * sy], line: 1.6 * u, font: 13 * u, radius: 11 * u,
-                               colours, labels: labels || new Map(), players: true, palette: op.palette, captions: false, bounds: [0, 0, width, height]});
+                               colours, labels: labels || new Map(), players: true, palette: op.palette, captions: false, bounds: [0, 0, width, height], tone: op.tone, semantic: op.semantic});
 }
 
 // ---------- the annotation while a moment replays (DESIGN 5.6) ----------
@@ -1178,7 +1229,7 @@ function followSpec(follow) {
   const f = follow || {};
   return [].concat((f.relations || []).map(r => ({type: 'relation', a: r.a, b: r.b, kind: r.kind, ok: r.ok})),
                    (f.support || []).map(s => ({type: 'support', id: s.id, team: s.team})),
-                   (f.focus || []).map(x => ({type: 'focus', id: x.id, tone: x.tone, secondary: x.secondary, label: true})));
+                   (f.focus || []).map(x => ({type: 'focus', id: x.id, tone: x.tone, secondary: x.secondary, label: true, semantic: x.semantic})));
 }
 function drawFollow(ctx, follow, o) {
   // o.mode 'video': o.people (Map id -> the frame's normalized box), o.width, o.height, o.tier;
@@ -1188,7 +1239,7 @@ function drawFollow(ctx, follow, o) {
   if (!elements.length) return;
   if (o.mode === 'board') {
     paint(canvasPen(ctx), {elements}, {mode: 'pitch', toPx: o.g.toPx, ...boardScale(o.g), colours: o.colours, labels: o.labels || new Map(),
-                                       positions: boardPositions(o.state), players: false, palette: o.palette, captions: false});
+                                       positions: boardPositions(o.state), players: false, palette: o.palette, captions: false, tone: o.tone, semantic: o.semantic});
     return;
   }
   const W = o.width, H = o.height, u = W / 640, positions = new Map(), boxes = new Map();
@@ -1198,7 +1249,7 @@ function drawFollow(ctx, follow, o) {
     boxes.set(id, px); positions.set(id, [px[0] + px[2] / 2, px[1] + px[3]]);
   }
   paint(canvasPen(ctx), {elements, tier: o.tier}, {mode: 'video', toPx: (x, y) => [x, y], line: 1.6 * u, font: 13 * u, radius: 11 * u, colours: o.colours,
-                                                 labels: o.labels || new Map(), positions, boxes, players: true, palette: o.palette, captions: false});
+                                                 labels: o.labels || new Map(), positions, boxes, players: true, palette: o.palette, captions: false, tone: o.tone, semantic: o.semantic});
 }
 
 function metricText(name, value, unit, estimated) {
@@ -1656,6 +1707,386 @@ const kmDur = s => {
 };
 const kmValue = (v, unit) => { if (!isNum(v)) return '\u2013'; const n = Number.isInteger(v) ? String(v) : v.toFixed(1); return unit === '%' ? `${n}%` : unit ? `${n} ${unit}` : n; };
 
+// ---------- Goal Analysis 2.0: ANALYZE GOAL, a goal review played as a coaching replay ----------
+// A goal of a key-moments report carries review (soccer/moments/goal_review.py, version '1'): the 15-20 s before the goal
+// and its parts (context, a stoppage, the sequence that led to the goal, the goal; a penalty: the play that won it, the
+// foul, then the kick), 0-4 key moments (each with its pause time t, the key frame's centre seek, a popup, an evidence
+// record to draw), what both teams did, a short conclusion and the replay's configuration. ANALYZE GOAL plays it on the
+// page's one clock (index.html: the video, its transport, the coach mark and its painter: no second player, no clock of its
+// own) through GoalReplay, an explicit state machine:
+//   INACTIVE -> start -> SEEKING to the replay's start (it stays SEEKING while the match data of that time is loading)
+//   SEEKING -> the data is there -> PLAYING (playback refused by the browser: READY, with a Play control)
+//   PLAYING -> the clock reaches a moment not yet consumed (t >= its pause time - half a frame; a drawn frame that jumped
+//              past it at a high playback rate counts too) -> paused and seeked to its key frame -> PAUSED_AT_MOMENT (the
+//              annotation drawn there, the 2D board frozen with it on the same clock, the popup open); a penalty's first
+//              part ends -> SEEKING to the kick; the last part ends -> COMPLETE (the end summary)
+//   PAUSED_AT_MOMENT -> Continue (or the transport's play) -> PLAYING on from the key frame: the moment is consumed, so it
+//              never pauses again at once; Replay moment -> SEEKING to max(part start, t - lead), that moment eligible
+//              again -> PLAYING into it, paused there again; Previous / Next -> that moment's key frame, paused (consumed:
+//              it and every earlier one; Next after the last plays on to the goal)
+//   READY    -> the video paused but not at a moment (the transport's pause, playback refused): play -> PLAYING
+//   any      -> Exit / Escape -> EXITING (annotations cleared, the goal mark dropped, playback normal) -> INACTIVE
+// A seek nobody announced (the video's seeking event that the replay did not cause; the clock went back, moved while paused,
+// or jumped further than playback can have gone since the last step) re-reads the replay at the new time: every moment up to
+// it is consumed (a seek forward skips them without a pause), every later one is eligible again (a seek back), the active
+// moment is the last one passed. Auto Pause off: no pauses; each moment's people are followed through its annotation
+// window and its label shows for GR_LABEL_S of play. A moment the coach removed or marked incorrect, and one before a 15 s
+// replay's start, is never paused on (the timeline shows it struck through or greyed).
+// The categories as goal_review.CATEGORIES has them (a test compares the two): the page's words, the tone of the popup.
+const GR_CATEGORIES = {
+  TECHNICAL_EXECUTION_ERROR: {label: 'Technical error', title: 'Technical execution error', tone: 'error'},
+  TACTICAL_DECISION_ERROR: {label: 'Decision to review', title: 'Tactical decision error', tone: 'error'},
+  TACTICAL_ORGANIZATION_ERROR: {label: 'Tactical error', title: 'Tactical organisation error', tone: 'caution'},
+  SUCCESSFUL_TECHNICAL_ACTION: {label: 'Good technical action', title: 'Successful technical action', tone: 'good'},
+  SUCCESSFUL_TACTICAL_ACTION: {label: 'Good tactical action', title: 'Successful tactical action', tone: 'good'},
+  MIXED: {label: 'Technical and tactical', title: 'Mixed technical and tactical', tone: 'error'},
+  UNDETERMINED: {label: 'Not enough evidence', title: 'Undetermined / insufficient evidence', tone: 'neutral'}};
+// A tone is never colour alone: a glyph and a word go with it (the popup's category, the timeline's markers, the chips).
+const GR_TONES = {good: {glyph: '\u2713', word: 'Good'}, error: {glyph: '!', word: 'Error'}, caution: {glyph: '!', word: 'Caution'}, neutral: {glyph: '?', word: 'Uncertain'}};
+const GR_SECONDS = [15, 20];                       // the viewer's "Replay from 15 s / 20 s before" setting
+const GR_SECONDS_KEY = 'pitchiq.goalReplay.seconds';
+const GR_LABEL_S = 2.5;                            // Auto Pause off: a moment's label shows this long into play (video seconds)
+const GR_JUMP_S = .75;                             // a drawn frame that moved the clock further than this (x the rate) while playing is a seek
+const GR_LEAD_S = 2;                               // Replay moment starts this long before the moment (replayConfiguration.leadS when given)
+const GR_STATUS = {system: 'Generated by PitchIQ', reviewed: 'Reviewed by the coach', approved: 'Approved by the coach'};
+const GR_MOMENT_STATUS = {system: 'PitchIQ', confirmed: 'Confirmed', incorrect: 'Marked incorrect', removed: 'Removed', approved: 'Approved', edited: 'Edited', added: 'Added by the coach'};
+const GR_STATE_WORDS = {SEEKING: 'Seeking', READY: 'Paused', PLAYING: 'Playing', PAUSED_AT_MOMENT: 'Paused on a key moment', COMPLETE: 'Complete', EXITING: 'Closing'};
+const GR_ACTION_WORDS = {confirm: 'confirmed', incorrect: 'marked incorrect', reclassify: 'reclassified', retime: 'time adjusted', players: 'players corrected', remove: 'removed',
+                         add: 'key moment added', text: 'text edited', approve: 'review approved', reset: 'undone'};
+const grTone = m => { const t = m && m.popup && typeof m.popup.tone === 'string' ? m.popup.tone : null; return GR_TONES[t] ? t : ((GR_CATEGORIES[m && m.classification] || {}).tone || 'neutral'); };
+const grClock = t => mmss(t);
+function grFind(root, pred) {
+  // the first node under root (breadth first, root excluded) that pred accepts: the page's elements and the tests' alike
+  if (!root) return null;
+  const queue = [root];
+  while (queue.length) {
+    const n = queue.shift(), kids = n && n.children ? n.children : [];
+    if (n !== root && pred(n)) return n;
+    for (let i = 0; i < kids.length; i++) queue.push(kids[i]);
+  }
+  return null;
+}
+function grDraw(m) {
+  // What the page draws for a key moment (index.html coachMark): its evidence record as generated (the key frame, the video
+  // overlay, the diagram, the people followed through its window, its tier). A moment the coach retimed has no frame-exact
+  // drawing (it was made for another frame): its people are followed at their live boxes and board markers around the new
+  // time; one whose players he corrected keeps the drawing without the generated rings and follows the players he named,
+  // also on the key frame; one he added: its players followed around its time. An 'image' tier draws on the 2D match only.
+  const a = m.annotation && typeof m.annotation === 'object' ? m.annotation : null, sys = m.system && typeof m.system === 'object' ? m.system : {};
+  const players = (Array.isArray(m.primaryPlayers) ? m.primaryPlayers : []).filter(p => typeof p === 'string');
+  // the rings' meaning: their own (good / error) as generated; the moment's tone once the coach changed its classification
+  const tone = grTone(m), recolour = !!sys.classification, mine = tone === 'good' ? 'good' : tone === 'neutral' ? 'neutral' : 'error';
+  const semOf = x => recolour ? mine : typeof x.semantic === 'string' ? x.semantic : x.tone === 'strength' ? 'good' : 'error';
+  const rings = ids => ids.slice(0, ELEMENT_BUDGET.focus).map(id => ({id, tone: tone === 'good' ? 'strength' : 'review', secondary: false, semantic: mine}));
+  const w0 = a && kmSpan(a.window), key0 = a && isNum(a.time) ? a.time : isNum(sys.t) ? sys.t : m.t;
+  const shifted = w0 ? {t0: m.t - (key0 - w0.t0), t1: m.t + (w0.t1 - key0)} : {t0: m.t - 2, t1: m.t + 1};
+  if (!a) return {ev: {frame: null, seek: m.t, time: m.t}, overlay: null, diagram: null, tier: null, window: shifted, exact: false, followKey: true,
+                  follow: players.length ? {focus: rings(players), support: [], relations: []} : null, focus: players};
+  const tier = typeof a.tier === 'string' ? a.tier : null, base = a.follow && typeof a.follow === 'object' ? a.follow : followOf(a);
+  const recast = Array.isArray(sys.primaryPlayers);
+  const follow = Object.assign({}, base, {focus: recast ? rings(players) : (Array.isArray(base.focus) ? base.focus : []).map(x => Object.assign({}, x, {semantic: semOf(x)}))});
+  if (isNum(sys.t)) return {ev: {frame: null, seek: m.t, time: m.t}, overlay: null, diagram: null, tier, window: shifted, exact: false, followKey: true, follow, focus: players};
+  const keep = s => Object.assign({}, s, {elements: s.elements.filter(e => e && !(recast && e.type === 'focus')).map(e => e.type === 'focus' && recolour ? Object.assign({}, e, {semantic: mine}) : e)});
+  const overlay = tier !== 'image' && validOverlay(a.videoOverlay) ? keep(a.videoOverlay) : null;
+  const diagram = a.diagram && Array.isArray(a.diagram.elements) ? keep(a.diagram) : null;
+  return {ev: {frame: Number.isInteger(a.frame) ? a.frame : Number.isInteger(m.frame) ? m.frame : null, seek: isNum(a.seek) ? a.seek : isNum(m.seek) ? m.seek : m.t, time: isNum(a.time) ? a.time : m.t},
+          overlay, diagram, tier, window: w0 ? {t0: w0.t0, t1: w0.t1} : shifted, exact: true, followKey: recast, follow,
+          focus: recast ? players : (Array.isArray(a.players) && a.players.length ? a.players.filter(p => typeof p === 'string') : players)};
+}
+function goalPlan(review, opts) {
+  // The replay of one ready goal review: its parts as segments (a penalty's two: the play that won it, then the kick), the
+  // start for the chosen length (max(window start, end - seconds): 15 s skips the earlier moments, greyed on the timeline),
+  // the moments in time order, each with its pause, its key frame and what to draw. opts: {seconds (15 | 20), fps}.
+  const rv = review && typeof review === 'object' ? review : null;
+  if (!rv || rv.state !== 'ready') return null;
+  const o = opts || {}, fps = isNum(o.fps) && o.fps > 0 ? o.fps : 25, half = .5 / fps;
+  const rc = rv.replayConfiguration && typeof rv.replayConfiguration === 'object' ? rv.replayConfiguration : {}, w = rv.window && typeof rv.window === 'object' ? rv.window : {};
+  let segs = (Array.isArray(rc.segments) ? rc.segments : []).filter(s => s && isNum(s.t0) && isNum(s.t1) && s.t1 > s.t0)
+    .map(s => ({t0: s.t0, t1: s.t1, label: typeof s.label === 'string' ? s.label : ''})).sort((a, b) => a.t0 - b.t0);
+  if (!segs.length && isNum(w.t0) && isNum(w.t1) && w.t1 > w.t0) segs = [{t0: w.t0, t1: w.t1, label: ''}];
+  if (!segs.length) return null;
+  const seconds = GR_SECONDS.includes(o.seconds) ? o.seconds : 20, end = isNum(w.end) ? w.end : segs[0].t1, from = segs[0].t0;
+  const start = Math.min(segs[0].t1, Math.max(from, end - seconds));
+  const segments = segs.map((s, k) => k ? s : Object.assign({}, s, {t0: start}));
+  const inside = t => segs.some(s => t >= s.t0 - half && t <= s.t1 + half);
+  const moments = (Array.isArray(rv.keyMoments) ? rv.keyMoments : []).filter(m => m && typeof m.id === 'string' && isNum(m.t)).slice().sort((a, b) => a.t - b.t).map(m => {
+    const status = m.review && typeof m.review.status === 'string' ? m.review.status : 'system';
+    const removed = !!m.removed || status === 'removed' || status === 'incorrect', outside = !inside(m.t), skipped = !outside && m.t < start - half;
+    return {id: m.id, t: m.t, seek: isNum(m.seek) ? m.seek : m.t, frame: Number.isInteger(m.frame) ? m.frame : null, clock: typeof m.clock === 'string' && m.clock ? m.clock : grClock(m.t),
+            tone: grTone(m), status, removed, skipped, outside, ok: !removed && !skipped && !outside, coach: m.source === 'coach', km: m, draw: grDraw(m)};
+  });
+  const goal = isNum(rc.goal) ? rc.goal : isNum(rv.ballInEstimate) ? rv.ballInEstimate : rv.sourceGoalTimestamp;
+  return {goalId: rv.goalId, kind: rv.kind, seconds, start, end: segments[segments.length - 1].t1, from, segments, moments, goal: isNum(goal) ? goal : null,
+          leadS: isNum(rc.leadS) && rc.leadS >= 0 ? rc.leadS : GR_LEAD_S, autoPause: rc.autoPause !== false, fps,
+          parts: (Array.isArray(rv.parts) ? rv.parts : []).filter(p => p && isNum(p.t0) && isNum(p.t1) && p.t1 > p.t0), review: rv};
+}
+class GoalReplay {
+  // host (index.html): now(), paused(), rate(), fps(), play() (a promise or nothing), pause(), seek(t), waiting(t) (the
+  // match data of t is still loading), wall() (seconds of a monotonic wall clock: optional), key(m) (the time m's key
+  // frame is shown at in the view it will be shown in), mark(m, how) (draw m's annotation: 'key' the whole of it on its
+  // key frame, 'follow' its people while the clock is in its window; null: nothing), begin(plan), end() (drop the goal
+  // mark: normal playback), visible() (the video or the 2D match is shown). onChange(replay): the state, the active
+  // moment, the label or the consumed moments changed (the panel and the timeline are drawn again); onTick(t): every
+  // step of a session (the timeline's playhead).
+  constructor(host, onChange, onTick) {
+    this.host = host; this.onChange = onChange || (() => {}); this.onTick = onTick || (() => {});
+    this.state = 'INACTIVE'; this.trail = []; this.reset();
+  }
+  reset() {
+    this.plan = null; this.consumed = new Set(); this.active = null; this.label = null; this.autoPause = true; this.then = null; this.lastT = null;
+    this.refused = false; this.stopAt = null; this.drawn = ''; this.sig = ''; this.lastW = null; this.ownT = null; this.ownW = null;
+  }
+  get on() { return this.state !== 'INACTIVE'; }
+  fps() { const f = this.host.fps(); return isNum(f) && f > 0 ? f : 25; }
+  half() { return .5 / this.fps(); }
+  byId(id) { return this.plan && id ? this.plan.moments.find(m => m.id === id) || null : null; }
+  okList() { return this.plan ? this.plan.moments.filter(m => m.ok) : []; }
+  set(state) { if (this.state !== state) { this.trail.push(state); if (this.trail.length > 200) this.trail.shift(); } this.state = state; }
+  emit(force) {
+    const sig = [this.state, this.active ? this.active.id : '', this.label ? this.label.id : '', this.autoPause ? 1 : 0, [...this.consumed].sort().join(','), this.refused ? 1 : 0,
+                 this.plan ? this.plan.version : ''].join('|');
+    if (!force && sig === this.sig) return;
+    this.sig = sig;
+    this.onChange(this);
+  }
+  show(m, how) {
+    // what is drawn: once per change (the page draws it on every frame from the coach mark)
+    const k = m ? `${m.id}:${how}` : '';
+    if (k === this.drawn) return;
+    this.drawn = k;
+    this.host.mark(m || null, m ? how : null);
+  }
+
+  // ---------- the controls ----------
+  start(plan, opts) {
+    if (!plan || !Array.isArray(plan.segments) || !plan.segments.length) return false;
+    const o = opts || {};
+    this.reset(); this.trail = [];
+    this.plan = plan;
+    this.autoPause = o.autoPause === undefined ? plan.autoPause !== false : !!o.autoPause;
+    this.host.begin(plan);
+    this.seekTo(plan.start, {play: true});
+    return true;
+  }
+  restart(autoPause) { return this.plan ? this.start(this.plan, {autoPause: !!autoPause}) : false; }
+  cont() {
+    // CONTINUE (paused on a moment) and the Play control (READY): on from here; a consumed moment never pauses again at once
+    if (this.state !== 'PAUSED_AT_MOMENT' && this.state !== 'READY') return false;
+    this.playNow();
+    return true;
+  }
+  replay() {
+    // REPLAY MOMENT: from max(part start, t - lead), the moment eligible again (also with Auto Pause off: it pauses there)
+    const m = this.active;
+    if (!m || !this.plan) return false;
+    const s = this.plan.segments[this.segOf(m.t)], lead = this.plan.leadS, half = this.half();
+    this.consumed.delete(m.id); this.stopAt = m.id;
+    for (const x of this.plan.moments) if (x.ok && x.t < m.t - half) this.consumed.add(x.id);
+    this.seekTo(Math.max(m.skipped ? m.t - lead : s.t0, m.t - lead), {play: true});
+    return true;
+  }
+  ref() { return this.state === 'PAUSED_AT_MOMENT' && this.active ? this.active.t : this.host.now(); }
+  prevTarget() { const r = this.ref(), half = this.half(); return this.okList().filter(m => m.t < r - half).pop() || null; }
+  nextTarget() { const r = this.ref(), half = this.half(); return this.okList().find(m => m.t > r + half) || null; }
+  prev() { const m = this.prevTarget(); return m ? this.go(m) : false; }
+  next() {
+    // NEXT MOMENT; after the last one: play on to the goal
+    const m = this.nextTarget();
+    if (m) return this.go(m);
+    if (!this.plan || this.state === 'COMPLETE' || this.state === 'SEEKING') return false;
+    for (const x of this.plan.moments) if (x.ok) this.consumed.add(x.id);
+    this.playNow();
+    return true;
+  }
+  jump(id) { const m = this.byId(id); return m && !m.removed && !m.outside ? this.go(m) : false; }
+  go(m) {
+    // a moment's key frame, paused: it and every earlier moment consumed, every later one eligible
+    if (!m || !this.plan) return false;
+    const half = this.half();
+    for (const x of this.plan.moments) if (x.ok) { if (x.t <= m.t + half) this.consumed.add(x.id); else this.consumed.delete(x.id); }
+    this.stopAt = null;
+    this.pauseAt(m);
+    return true;
+  }
+  setAutoPause(on) { this.autoPause = !!on; if (this.autoPause) this.label = null; this.emit(); }
+  exit() {
+    // EXIT GOAL ANALYSIS / Escape: EXITING (nothing drawn, the goal mark dropped, the transport as always), then INACTIVE
+    if (this.state === 'INACTIVE' || this.state === 'EXITING') return false;
+    this.set('EXITING'); this.emit();
+    try { this.show(null); this.host.end(); } finally { this.reset(); this.set('INACTIVE'); this.emit(true); }
+    return true;
+  }
+  ended() {
+    // the page dropped the goal mark itself (another moment watched, a new result): INACTIVE, playback left as it is
+    if (this.state === 'INACTIVE' || this.state === 'EXITING') return;
+    this.reset(); this.set('INACTIVE'); this.emit(true);
+  }
+  reseat() {
+    // the view changed (video / 2D) while paused on a moment: its key frame as that view shows it
+    if (this.state !== 'PAUSED_AT_MOMENT' || !this.active) return;
+    this.own(this.host.key(this.active));
+    this.drawn = ''; this.show(this.active, 'key');
+  }
+  update(plan) {
+    // the same goal's plan built again (a coach correction): the consumed moments kept; a moment added or retimed is
+    // consumed when it lies behind the playhead; paused on a moment that moved: its new time
+    if (!this.plan || !plan || plan.goalId !== this.plan.goalId) return false;
+    const old = new Map(this.plan.moments.map(m => [m.id, m])), t = this.host.now(), half = this.half();
+    this.plan = plan;
+    for (const m of plan.moments) {
+      const was = old.get(m.id);
+      if (!m.ok) this.consumed.delete(m.id);
+      else if (!was || was.t !== m.t || !was.ok) { if (m.t <= t + half) this.consumed.add(m.id); else this.consumed.delete(m.id); }
+    }
+    for (const id of [...this.consumed]) if (!this.byId(id)) this.consumed.delete(id);
+    const a = this.active ? this.byId(this.active.id) : null, moved = !!(a && a.t !== this.active.t);
+    this.active = a; this.drawn = '';
+    if (this.state === 'PAUSED_AT_MOMENT') {
+      if (a && moved) this.own(this.host.key(a));
+      if (a) this.show(a, 'key'); else { this.set('READY'); this.show(null); }
+    } else this.annotate(t);
+    this.emit(true);
+    return true;
+  }
+
+  // ---------- the clock ----------
+  wall() { const w = typeof this.host.wall === 'function' ? Number(this.host.wall()) : NaN; return isNum(w) ? w : null; }
+  note(t) { this.lastT = t; this.lastW = this.wall(); }
+  own(t) {
+    // a seek of the replay's own: noted before and after it, and its target kept, so its seeking event (whenever it
+    // fires) is not taken for the user's
+    this.note(t); this.host.seek(t); this.note(this.host.now()); this.ownT = this.lastT; this.ownW = this.lastW;
+  }
+  seekTo(t, then) {
+    const h = this.host;
+    h.pause(); this.own(t);
+    this.then = then || null; this.label = null;
+    this.set('SEEKING'); this.annotate(this.lastT); this.emit();
+  }
+  playNow() {
+    this.refused = false; this.then = null; this.set('PLAYING'); this.emit();
+    let p = null;
+    try { p = this.host.play(); } catch (e) { this.blocked(); return; }
+    if (p && typeof p.then === 'function') p.then(null, () => this.blocked());
+  }
+  blocked() {
+    // the browser refused playback (its autoplay policy): READY, the panel offers Play
+    if (!this.plan || (this.state !== 'PLAYING' && this.state !== 'READY') || !this.host.paused()) return;
+    this.refused = true; this.set('READY'); this.emit();
+  }
+  segOf(t) { const s = this.plan.segments, half = this.half(); let k = 0; for (let i = 0; i < s.length; i++) if (t >= s[i].t0 - half) k = i; return k; }
+  moved(a, b, paused) {
+    // a seek, not playback: the clock went back, moved while paused, or further than playback can have gone since the
+    // last step (the wall clock's time times the rate, plus GR_JUMP_S): a late step after the page drew no frames for a
+    // while (a hidden or occluded window) is still playback, and pauses on the first moment it passed
+    const d = b - a;
+    if (d < -1e-3) return true;
+    if (paused) return d > 1e-3;
+    const rate = Math.max(0, Number(this.host.rate()) || 1), w = this.wall(), ran = w !== null && this.lastW !== null ? Math.max(0, w - this.lastW) * rate : 0;
+    return d > ran + GR_JUMP_S * Math.max(1, rate);
+  }
+  seeking() {
+    // the video's 'seeking' event: the replay's own seek (the event a moment later, the clock still at its target) is not
+    // the user's; any other that moved the clock is, whatever its size
+    if (!this.plan || this.state === 'INACTIVE' || this.state === 'EXITING') return;
+    const t = this.host.now(), paused = this.host.paused(), w = this.wall();
+    if (this.ownT !== null) {
+      const fresh = w === null || this.ownW === null || w - this.ownW < 1, ours = fresh && t >= this.ownT - 1e-3 && t <= this.ownT + .1;
+      this.ownT = null; this.ownW = null;
+      if (ours) return;
+    }
+    if (this.lastT === null || Math.abs(t - this.lastT) <= 1e-3) return;
+    this.manual(t, paused); this.note(t);
+  }
+  manual(b, paused) {
+    // the user moved the clock to b: the moments up to it consumed, the later ones eligible again, the last one passed
+    // active; paused on a moment's key frame (within a frame and a half): that moment's pause
+    const p = this.plan, half = this.half(), frame = 1.5 / this.fps();
+    this.label = null; this.then = null; this.stopAt = null; this.refused = false;
+    for (const m of p.moments) if (m.ok) { if (m.t <= b + half) this.consumed.add(m.id); else this.consumed.delete(m.id); }
+    const passed = p.moments.filter(m => m.ok && m.t <= b + half);
+    this.active = passed.length ? passed[passed.length - 1] : null;
+    const here = paused ? p.moments.find(m => !m.removed && !m.outside && (Math.abs(this.host.key(m) - b) <= frame || Math.abs(m.t - b) <= half)) : null;
+    if (here) { this.active = here; this.set('PAUSED_AT_MOMENT'); this.show(here, 'key'); }
+    else if (this.state === 'COMPLETE' && b >= p.end - half) this.show(null);
+    else { this.set(paused ? 'READY' : 'PLAYING'); this.annotate(b); }
+    this.emit();
+  }
+  pauseAt(m) {
+    // pause on m: the video paused and seeked to its key frame; while that time's match data loads, SEEKING (never paused
+    // on a moment whose frame is not there), then PAUSED_AT_MOMENT
+    const h = this.host;
+    h.pause();
+    if (m.ok) this.consumed.add(m.id);
+    this.active = m; this.label = null;
+    if (this.stopAt === m.id) this.stopAt = null;
+    this.own(h.key(m));
+    if (h.waiting(this.lastT)) { this.then = {pause: m.id}; this.set('SEEKING'); this.show(null); }
+    else { this.then = null; this.set('PAUSED_AT_MOMENT'); this.show(m, 'key'); }
+    this.emit();
+  }
+  complete() {
+    const h = this.host;
+    h.pause(); this.own(this.plan.end);
+    this.active = null; this.label = null; this.then = null; this.stopAt = null;
+    for (const m of this.plan.moments) if (m.ok) this.consumed.add(m.id);
+    this.set('COMPLETE'); this.show(null); this.emit();
+  }
+  annotate(t) {
+    // while not paused on a moment: the people of the next pause through its lead-in, else of the moment just passed
+    // through its follow-up (each moment's annotation window), else nothing
+    if (!this.plan || this.state === 'PAUSED_AT_MOMENT') return;
+    const edge = 1 / this.fps(), list = this.plan.moments.filter(m => (m.ok || m.id === this.stopAt) && m.draw && t >= m.draw.window.t0 - edge && t <= m.draw.window.t1 + edge);
+    const ahead = list.filter(m => !this.consumed.has(m.id) && m.t >= t - edge), passed = list.filter(m => m.t <= t + edge);
+    const pick = ahead[0] || passed[passed.length - 1] || null;
+    this.show(pick, pick ? 'follow' : null);
+  }
+  flash(t) {
+    // Auto Pause off: a moment passed is consumed and its label shows for GR_LABEL_S of play
+    const half = this.half();
+    for (const m of this.plan.moments) if (m.ok && !this.consumed.has(m.id) && m.t - half <= t) { this.consumed.add(m.id); this.label = {id: m.id, t: m.t}; }
+    if (this.label && !(t >= this.label.t - half && t < this.label.t + GR_LABEL_S)) this.label = null;
+  }
+  step() {
+    // every drawn frame (index.html drawCoachMark): true when it paused or seeked (the next frame draws)
+    if (!this.plan || this.state === 'INACTIVE' || this.state === 'EXITING') return false;
+    const h = this.host, t = h.now(), paused = h.paused();
+    if (this.lastT !== null && this.moved(this.lastT, t, paused)) this.manual(t, paused);
+    this.note(t);
+    this.onTick(t);
+    if (!paused && !h.visible()) { h.pause(); return false; }      // the report or the analytics shown: playback waits there
+    if (this.state === 'SEEKING') {
+      if (!paused) { this.then = null; this.set('PLAYING'); this.emit(); return false; }    // played from the transport meanwhile
+      if (h.waiting(t)) return false;
+      const then = this.then || {}, m = then.pause ? this.byId(then.pause) : null;
+      this.then = null;
+      if (m) { this.active = m; this.set('PAUSED_AT_MOMENT'); this.show(m, 'key'); this.emit(); return true; }
+      if (then.play) { this.playNow(); return false; }
+      this.set('READY'); this.emit();
+      return false;
+    }
+    if (this.state === 'PLAYING') {
+      if (paused) { this.set('READY'); this.annotate(t); this.emit(); return false; }   // the transport's pause
+      const p = this.plan, half = this.half();
+      const due = p.moments.find(m => (m.ok || m.id === this.stopAt) && !this.consumed.has(m.id) && m.t - half <= t && (this.autoPause || m.id === this.stopAt));
+      if (due) { this.pauseAt(due); return true; }
+      if (!this.autoPause) this.flash(t);
+      const k = this.segOf(t), s = p.segments[k];
+      if (t >= s.t1 - half) {
+        if (k + 1 < p.segments.length) { this.seekTo(p.segments[k + 1].t0, {play: true}); return true; }
+        this.complete();
+        return true;
+      }
+      this.annotate(t); this.emit();
+      return false;
+    }
+    if (this.state === 'READY') { if (!paused) { this.refused = false; this.set('PLAYING'); this.emit(); } this.annotate(t); return false; }
+    if (this.state === 'PAUSED_AT_MOMENT') { if (!paused) { this.set('PLAYING'); this.annotate(t); this.emit(); } return false; }
+    if (this.state === 'COMPLETE' && !paused) this.exit();      // played on after the goal: normal playback again
+    return false;
+  }
+}
+
 // ---------- the view ----------
 class CoachingView {
   constructor(options) {
@@ -1693,6 +2124,11 @@ class CoachingView {
     this.mMore = false; this.mOpen = new Set(); this.mCards = new Map(); this.mWatching = null; this.mSelected = null; this.momentView = 'tracking';
     this.mSig = null; this.mLabels = null; this.mBuildEl = null; this.mProfileEl = null; this.mRedraw = null;
     this.mGoalOpen = new Map(); this.mCatOpen = new Map();   // goal id / category id -> opens its card or row (the links to them)
+    // Goal Analysis 2.0. goal: the page's host of the goal replay (index.html goalHostOf; asked for at the first ANALYZE
+    // GOAL); gr: the GoalReplay; grCtx: the report, goal and group it plays; grBoxes: each card's review block (goal id ->
+    // its context, refreshed after a correction or a change of the replay length); grOpen: the popup's open details.
+    this.goalHost = options.goal || null; this.grHost = null; this.gr = null; this.grCtx = null; this.grBoxes = new Map(); this.grOpen = {detail: false, review: false};
+    this.grMsgs = new Map(); this.grEdit = null; this.grVersion = 0; this.grSecondsNow = null; this.grLanes = [];
     this.c.team.addEventListener('change', () => this.teamChanged());
     this.c.range.addEventListener('change', () => { this.syncRange(true); this.request(); });
     for (const input of [this.c.t0, this.c.t1]) input.addEventListener('change', () => this.request());
@@ -3741,7 +4177,7 @@ class CoachingView {
                  this.kmTeamLabel('A'), this.kmTeamLabel('B'), this.result ? 1 : 0].join('|');
     if (sig === this.mSig && this.mLabels === this.labels && this.mBuildEl && this.main.children.length) { this.kmUpdateBuild(); return; }
     this.mSig = sig; this.mLabels = this.labels; this.mBuildEl = null; this.mProfileEl = null;
-    this.main.replaceChildren(); this.mCards = new Map(); this.mGoalOpen = new Map(); this.mCatOpen = new Map(); this.renderedGen = this.gen;
+    this.main.replaceChildren(); this.mCards = new Map(); this.mGoalOpen = new Map(); this.mCatOpen = new Map(); this.grBoxes = new Map(); this.renderedGen = this.gen;
     if (!this.result) { this.main.append(this.empty('Coaching reports appear here after a run.')); return; }
     this.main.append(this.kmSummary(a, r));
     // an older report has no goals section and no full match analysis (made after the goals, whose cards its links open)
@@ -3910,6 +4346,8 @@ class CoachingView {
     title.dataset.km = 'goal-title';
     card.setAttribute('aria-labelledby', title.id);
     body.append(head, title);
+    const review = this.grCard(r, g, group);
+    if (review) body.append(review);
     const findings = this.kmGoalFindings(g), notes = this.kmGoalNotes(g);
     if (findings.length) {
       const list = el('ul', 'km-gf');
@@ -4151,6 +4589,8 @@ class CoachingView {
     title.dataset.km = 'goal-title';
     card.setAttribute('aria-labelledby', title.id);
     body.append(head, title);
+    const review = this.grCard(r, g, group);          // Goal Analysis 2.0: ANALYZE GOAL and the coach's review (none without a review)
+    if (review) body.append(review);
     if (phases.length) body.append(this.kmPhaseTimeline(r, g, group, b, phases));
     const notes = this.kmGoalNotes(g), more = (Array.isArray(b.notes) ? b.notes : []).filter(n => typeof n === 'string' && n && !notes.includes(n));
     for (const n of notes.concat(more)) { const p = this.para(null, n, 'km-goal-note'); p.dataset.km = 'note'; body.append(p); }
@@ -4227,6 +4667,659 @@ class CoachingView {
       acts.append(btn);
     }
     return acts;
+  }
+
+  // ---------- Goal Analysis 2.0: the goal review on the card, ANALYZE GOAL and its replay (GoalReplay) ----------
+  // The card keeps all it had and gains the review's block (spec Part 12): the goal time, the scoring and the conceding team,
+  // the replay window for the chosen length, how the goal developed, the classification chips of the key moments (a glyph
+  // and a word with every tone), the number of verified key moments, the review status, ANALYZE GOAL, the "Replay from
+  // 15 s / 20 s before" setting and the coach's review of each moment (Part 15: confirm, mark incorrect with a note,
+  // reclassify, adjust the time, correct the players, remove, edit the text, add one at the video's time, approve the
+  // review, undo; POST /api/coaching/goal-reviews, the answer's review swapped into the card and the replay). A review that
+  // failed says so quietly. The replay's panel (#grPop: a key moment's popup, the status while it plays, the end summary)
+  // and its goal-sequence timeline (#grBar) are the page's elements (index.html places them); they are drawn here.
+  grSeconds() {
+    if (GR_SECONDS.includes(this.grSecondsNow)) return this.grSecondsNow;
+    let v = null;
+    try { v = global.localStorage ? Number(global.localStorage.getItem(GR_SECONDS_KEY)) : null; } catch (e) { v = null; }
+    return GR_SECONDS.includes(v) ? v : 20;
+  }
+  grSetSeconds(s) {
+    if (!GR_SECONDS.includes(s) || s === this.grSeconds()) return false;
+    this.grSecondsNow = s;
+    try { if (global.localStorage) global.localStorage.setItem(GR_SECONDS_KEY, String(s)); } catch (e) { /* not stored (a private window): this page keeps it */ }
+    for (const ctx of this.grBoxes.values()) ctx.refresh();
+    return true;
+  }
+  grTeams(g) {
+    // the scoring and the conceding team's names: the review's summary says them, else the report's kit labels
+    const rv = g.review || {}, sum = rv.summary && typeof rv.summary === 'object' ? rv.summary : {}, [s, c] = this.kmGoalTeams(g);
+    const sc = rv.scoringTeam === 'A' || rv.scoringTeam === 'B' ? rv.scoringTeam : s, co = rv.concedingTeam === 'A' || rv.concedingTeam === 'B' ? rv.concedingTeam : c;
+    return [typeof sum.scoringTeam === 'string' && sum.scoringTeam ? sum.scoringTeam : sc ? this.kmTeamLabel(sc) : 'The scoring team',
+            typeof sum.concedingTeam === 'string' && sum.concedingTeam ? sum.concedingTeam : co ? this.kmTeamLabel(co) : 'the conceding team'];
+  }
+  grWindowText(plan) {
+    // "Replay 08:07-08:29, 20 s" (the seconds before the end of the goal's play); a penalty: "... and the penalty kick ..."
+    const w = plan.review.window || {}, end = isNum(w.end) ? w.end : plan.segments[0].t1;
+    const lower = s => s ? s.charAt(0).toLowerCase() + s.slice(1) + ' ' : '';
+    const spans = plan.segments.map((s, k) => `${k ? lower(s.label) : ''}${kmClock(s.t0)}\u2013${kmClock(s.t1)}`);
+    return `Replay ${spans.join(' and ')}, ${Math.max(0, Math.round(end - plan.start))} s`;
+  }
+  grTitle(g) { const [s] = this.grTeams(g); return `${s} scored \u00b7 ${mmss(g.t)}`; }
+  grChip(cls, n) {
+    // a classification as a chip: its tone's glyph and its words (never colour alone), the count of moments
+    const c = GR_CATEGORIES[cls] || GR_CATEGORIES.UNDETERMINED, tone = GR_TONES[c.tone] || GR_TONES.neutral, chip = el('span', `gr-chip t-${c.tone}`), g = el('b', 'gr-glyph', tone.glyph);
+    g.setAttribute('aria-hidden', 'true');
+    chip.append(g, document.createTextNode(`${c.label}${isNum(n) ? ` ${n}` : ''}`));
+    chip.title = c.title; chip.dataset.classification = GR_CATEGORIES[cls] ? cls : 'UNDETERMINED';
+    return chip;
+  }
+  grCard(r, g, group) {
+    const rv = g && g.review && typeof g.review === 'object' ? g.review : null;
+    if (!rv) return null;
+    const box = el('div', 'km-gr'), ctx = {r, g, group, box, refresh: () => this.grFillCard(ctx)};
+    box.dataset.km = 'goal-review'; box.dataset.state = typeof rv.state === 'string' ? rv.state : '';
+    if (rv.state === 'ready') this.grBoxes.set(this.kmGoalId(g), ctx);
+    this.grFillCard(ctx);
+    return box;
+  }
+  grFillCard(ctx) {
+    const {r, g, group, box} = ctx, rv = g.review, id = this.kmGoalId(g), plan = rv && rv.state === 'ready' ? this.grPlanOf(r, g, group) : null;
+    box.replaceChildren();
+    if (!plan) {
+      const why = rv && typeof rv.error === 'string' && rv.error ? `: ${rv.error}` : '.';
+      const p = el('p', 'km-gr-off', `Goal analysis is not available for this goal${why}`);
+      p.dataset.km = 'review-off';
+      box.append(p);
+      return;
+    }
+    const [sName, cName] = this.grTeams(g), sum = rv.summary && typeof rv.summary === 'object' ? rv.summary : {};
+    const live = plan.moments.filter(m => !m.removed), gone = plan.moments.length - live.length;
+    const head = el('div', 'km-gr-head'), line = el('span', 'km-gr-line', [mmss(g.t), `${sName} v ${cName}`, this.grWindowText(plan)].join(' \u00b7 '));
+    line.dataset.km = 'review-line';
+    head.append(el('span', 'km-gr-k', 'Goal analysis'), line);
+    box.append(head);
+    if (typeof sum.developed === 'string' && sum.developed) {
+      const p = el('p', 'km-gr-dev', plainLabels(sum.developed, this.labels));
+      p.title = p.textContent; p.dataset.km = 'review-developed';
+      box.append(p);
+    }
+    const chips = el('div', 'km-gr-chips'), counts = new Map();
+    chips.dataset.km = 'review-chips';
+    for (const m of live) counts.set(m.km.classification, (counts.get(m.km.classification) || 0) + 1);
+    for (const cls of Object.keys(GR_CATEGORIES)) if (counts.has(cls)) chips.append(this.grChip(cls, counts.get(cls)));
+    const n = el('span', 'km-gr-n', `${live.length} verified key ${plural(live.length, 'moment')}${gone ? ` (${gone} removed by the coach)` : ''}`);
+    n.dataset.km = 'review-count';
+    const st = el('span', `km-gr-status s-${GR_STATUS[rv.reviewStatus] ? rv.reviewStatus : 'system'}`, GR_STATUS[rv.reviewStatus] || GR_STATUS.system);
+    st.dataset.km = 'review-status';
+    chips.append(n, st);
+    box.append(chips);
+    const acts = el('div', 'km-gr-acts'), go = button('', 'primary km-gr-go', () => this.grAnalyze(r, g, group),
+      `Play the ${Math.round((isNum((rv.window || {}).end) ? rv.window.end : plan.start) - plan.start)} s before the goal, paused at each key moment with its explanation`);
+    go.append(kmIcon('i-play'), document.createTextNode('ANALYZE GOAL'));
+    go.dataset.km = 'analyze-goal'; go.dataset.goal = id;
+    const len = el('span', 'km-gr-len');
+    len.setAttribute('role', 'group'); len.setAttribute('aria-label', 'Replay length'); len.dataset.km = 'replay-length';
+    len.append(el('span', 'km-gr-len-k', 'Replay from'));
+    for (const s of GR_SECONDS) {
+      const b = button(`${s} s`, 'quiet', () => this.grSetSeconds(s), `Start the replay ${s} s before the end of the goal\u2019s play`);
+      b.dataset.seconds = String(s); b.setAttribute('aria-pressed', String(s === plan.seconds));
+      len.append(b);
+    }
+    len.append(el('span', 'km-gr-len-k', 'before'));
+    const key = `gr|${id}`, open = this.mOpen.has(key);
+    const toggle = button(open ? 'Hide key moments' : `Key moments \u00b7 ${plan.moments.length}`, 'quiet km-gr-more', null, 'Each key moment with the coach\u2019s review: confirm, correct, remove or add');
+    toggle.dataset.km = 'review-toggle'; toggle.setAttribute('aria-expanded', String(open));
+    toggle.onclick = () => { if (this.mOpen.has(key)) this.mOpen.delete(key); else this.mOpen.add(key); this.grKeep(box, () => ctx.refresh()); };
+    acts.append(go, len, toggle);
+    box.append(acts);
+    const msg = this.grMsgs.get(id);
+    if (msg) { const p = el('p', `km-gr-msg${msg.error ? ' error' : ''}`, msg.text); p.dataset.km = 'review-msg'; p.setAttribute('role', 'status'); box.append(p); }
+    if (open) box.append(this.grReviewList(ctx, plan));
+  }
+  grReviewList(ctx, plan) {
+    // every key moment (removed and incorrect ones struck through, ones before a 15 s start greyed) with its status and the
+    // coach's review; adding one at the video's time; approving the review; the review's notes
+    const {r, g, group} = ctx, rv = g.review, box = el('div', 'km-gr-list'), ul = el('ul', 'km-gr-rows');
+    box.dataset.km = 'review-list';
+    for (const m of plan.moments) {
+      const li = el('li', `km-gr-row t-${m.tone}${m.removed ? ' removed' : ''}${m.skipped ? ' skipped' : ''}`), head = el('div', 'km-gr-rhead');
+      li.dataset.moment = m.id; li.dataset.status = m.status;
+      const t = button(m.clock, 'cr-time km-gr-t', () => this.grAnalyze(r, g, group, {jump: m.id}), `Open the replay paused on this moment (${m.clock})`);
+      t.dataset.km = 'review-open'; t.disabled = m.removed || m.outside;
+      const name = el('span', 'km-gr-name', plainLabels(m.km.title || 'Key moment', this.labels));
+      name.dataset.km = 'review-title';
+      const st = el('span', `km-gr-st s-${m.status}`, `${GR_MOMENT_STATUS[m.status] || m.status}${m.skipped ? ' \u00b7 before the replay start' : ''}${m.outside ? ' \u00b7 outside the replay' : ''}`);
+      st.dataset.km = 'review-moment-status';
+      head.append(t, this.grChip(m.km.classification), name, st);
+      li.append(head, this.grControls(ctx, m, 'card'));
+      ul.append(li);
+    }
+    box.append(ul, this.grAddForm(ctx, 'card'));
+    const foot = el('div', 'km-gr-foot'), ap = button(rv.reviewStatus === 'approved' ? 'Review approved' : 'Approve the review', 'quiet', () => this.grCorrect(ctx, {action: 'approve'}),
+      'Approve this goal\u2019s review as it stands (your corrections included)');
+    ap.dataset.km = 'review-approve'; ap.disabled = rv.reviewStatus === 'approved';
+    foot.append(ap);
+    box.append(foot);
+    const notes = (Array.isArray(rv.notes) ? rv.notes : []).filter(x => typeof x === 'string' && x);
+    if (notes.length) {
+      const list = el('ul', 'km-gr-notes');
+      list.dataset.km = 'review-notes';
+      for (const x of notes) list.append(el('li', null, plainLabels(x, this.labels)));
+      box.append(list);
+    }
+    return box;
+  }
+  grControls(ctx, m, where) {
+    // a moment's coach review (in the card's list and in the popup's detail): Confirm, Mark incorrect (a note), Reclassify,
+    // -0.2 s / +0.2 s / the video's time, Players, Edit text, Remove, Undo
+    const gid = this.kmGoalId(ctx.g), key = `grm|${gid}|${m.id}|${where}`, d = el('details', 'gr-rev'), row = el('div', 'gr-rev-acts');
+    d.dataset.gr = 'review'; d.dataset.moment = m.id;
+    d.open = this.mOpen.has(key);
+    d.addEventListener('toggle', () => { if (d.open) this.mOpen.add(key); else this.mOpen.delete(key); });
+    d.append(el('summary', null, `Coach review \u00b7 ${GR_MOMENT_STATUS[m.status] || m.status}`));
+    const r3 = v => Math.round(Math.max(0, v) * 1000) / 1000, send = body => this.grCorrect(ctx, Object.assign({momentId: m.id}, body));
+    const b = (text, act, fn, title) => { const x = button(text, 'quiet', fn, title); x.dataset.review = act; row.append(x); return x; };
+    if (!m.coach) b('Confirm', 'confirm', () => send({action: 'confirm'}), 'Confirm this moment as PitchIQ read it');
+    b('Mark incorrect\u2026', 'incorrect', () => this.grEditOpen(ctx, m, 'incorrect', where), 'Mark the interpretation incorrect (a note is optional): the replay skips it');
+    b('Reclassify\u2026', 'reclassify', () => this.grEditOpen(ctx, m, 'reclassify', where), 'Change its technical or tactical classification');
+    b('\u22120.2 s', 'earlier', () => send({action: 'retime', t: r3(m.t - .2)}), 'Move this moment 0.2 s earlier');
+    b('+0.2 s', 'later', () => send({action: 'retime', t: r3(m.t + .2)}), 'Move this moment 0.2 s later');
+    b('Set to video time', 'now', () => send({action: 'retime', t: r3(Number(this.video && this.video.currentTime) || 0)}), 'Move this moment to the video\u2019s current time');
+    b('Players\u2026', 'players', () => this.grEditOpen(ctx, m, 'players', where), 'Correct the players involved (up to four)');
+    b('Edit text\u2026', 'text', () => this.grEditOpen(ctx, m, 'text', where), 'Edit its title and what happened');
+    if (!m.removed) b('Remove', 'remove', () => send({action: 'remove'}), 'Remove this moment: the replay skips it and it stays listed struck through');
+    const undo = b('Undo', 'reset', () => send({action: 'reset'}), m.coach ? 'Delete this moment you added' : 'Undo your corrections of this moment');
+    undo.disabled = !m.coach && m.status === 'system' && !(m.km.system && typeof m.km.system === 'object');
+    d.append(row);
+    const note = m.km.review && typeof m.km.review.note === 'string' && m.km.review.note ? m.km.review.note : '';
+    if (note) d.append(el('p', 'gr-rev-note', `Note: ${note}`));
+    const e = this.grEdit;
+    if (e && e.goal === gid && e.moment === m.id && e.where === where) d.append(this.grEditForm(ctx, m, e.action, where));
+    return d;
+  }
+  grEditOpen(ctx, m, action, where) {
+    const gid = this.kmGoalId(ctx.g);
+    this.grEdit = {goal: gid, moment: m.id, action, where};
+    this.mOpen.add(`grm|${gid}|${m.id}|${where}`);
+    this.grRedraw(ctx, where);
+  }
+  grRedraw(ctx, where) {
+    // the card's block or the popup drawn again (the open editor kept)
+    if (where === 'pop') this.grRender(true);
+    else { const c = this.grBoxes.get(this.kmGoalId(ctx.g)) || ctx; this.grKeep(c.box, () => c.refresh()); }
+  }
+  grEditForm(ctx, m, action, where) {
+    const km = m.km, box = el('div', 'gr-edit'), acts = el('div', 'gr-edit-acts'), send = body => this.grCorrect(ctx, Object.assign({momentId: m.id}, body));
+    const close = () => { this.grEdit = null; this.grRedraw(ctx, where); };
+    const ok = (text, fn) => { const x = button(text, 'primary', fn); x.dataset.review = 'save'; return x; }, cancel = button('Cancel', 'quiet', close);
+    box.dataset.edit = action; cancel.dataset.review = 'cancel';
+    if (action === 'incorrect') {
+      const note = el('textarea');
+      note.rows = 2; note.maxLength = 600; note.placeholder = 'Optional note: what is wrong with it'; note.setAttribute('aria-label', 'Why the interpretation is incorrect (optional)'); note.dataset.review = 'note';
+      acts.append(ok('Mark incorrect', () => { const v = String(note.value || '').trim().slice(0, 600); send(v ? {action: 'incorrect', note: v} : {action: 'incorrect'}); }), cancel);
+      box.append(note, acts);
+    } else if (action === 'reclassify') {
+      const sel = el('select');
+      sel.setAttribute('aria-label', 'Classification'); sel.dataset.review = 'classification';
+      for (const [k, c] of Object.entries(GR_CATEGORIES)) { const o = el('option', null, `${c.label} \u00b7 ${c.title}`); o.value = k; if (k === km.classification) o.selected = true; sel.append(o); }
+      sel.value = GR_CATEGORIES[km.classification] ? km.classification : 'UNDETERMINED';
+      acts.append(ok('Reclassify', () => { if (GR_CATEGORIES[sel.value] && sel.value !== km.classification) send({action: 'reclassify', classification: sel.value}); }), cancel);
+      box.append(sel, acts);
+    } else if (action === 'players') {
+      const known = this.grKnownPlayers(ctx.g), now = new Set((Array.isArray(km.primaryPlayers) ? km.primaryPlayers : []).filter(p => typeof p === 'string'));
+      const list = el('div', 'gr-edit-players'), boxes = [];
+      list.setAttribute('role', 'group'); list.setAttribute('aria-label', 'Players involved');
+      for (const [pid, name] of known) {
+        const lab = el('label', 'gr-edit-p'), c = el('input');
+        c.type = 'checkbox'; c.checked = now.has(pid); c.value = pid; c.dataset.player = pid;
+        lab.append(c, document.createTextNode(` ${name}`)); lab.title = pid;
+        boxes.push(c); list.append(lab);
+      }
+      const other = el('input');
+      other.type = 'text'; other.placeholder = 'Other person ids, comma-separated'; other.setAttribute('aria-label', 'Other person ids, comma-separated'); other.dataset.review = 'other';
+      acts.append(ok('Save players', () => {
+        const typed = String(other.value || '').split(/[\s,]+/).filter(x => /^[A-Za-z0-9_\-?]{1,32}$/.test(x));
+        const ids = [...new Set(boxes.filter(c => c.checked).map(c => c.value).concat(typed))].slice(0, 4);
+        send({action: 'players', players: ids});
+      }), cancel);
+      box.append(list, other, acts);
+    } else if (action === 'text') {
+      const title = el('input'), text = el('textarea');
+      title.type = 'text'; title.maxLength = 80; title.value = String(km.title || ''); title.setAttribute('aria-label', 'Title'); title.dataset.review = 'title';
+      text.rows = 3; text.maxLength = 600; text.value = String((km.popup && km.popup.what) || km.observed || ''); text.setAttribute('aria-label', 'What happened'); text.dataset.review = 'text';
+      acts.append(ok('Save text', () => {
+        const tt = String(title.value || '').trim().slice(0, 80), tx = String(text.value || '').trim().slice(0, 600);
+        if (!tx) { this.grMsgs.set(this.kmGoalId(ctx.g), {text: 'The explanation cannot be empty.', error: true}); this.grRedraw(ctx, where); return; }
+        send(tt ? {action: 'text', title: tt, text: tx} : {action: 'text', text: tx});
+      }), cancel);
+      box.append(title, text, acts);
+    }
+    return box;
+  }
+  grKnownPlayers(g) {
+    // the players the review names (id -> the label the page shows now), for correcting a moment's players
+    const out = new Map(), rv = g.review || {}, named = this.grCtx && this.grCtx.r && this.grCtx.r.labels && typeof this.grCtx.r.labels === 'object' ? this.grCtx.r.labels : {};
+    for (const m of Array.isArray(rv.keyMoments) ? rv.keyMoments : []) {
+      for (const p of Array.isArray(m.players) ? m.players : []) if (p && typeof p.id === 'string' && !out.has(p.id)) out.set(p.id, this.labels.get(p.id) || p.label || named[p.id] || p.id);
+      for (const id of Array.isArray(m.primaryPlayers) ? m.primaryPlayers : []) if (typeof id === 'string' && !out.has(id)) out.set(id, this.labels.get(id) || named[id] || id);
+    }
+    return out;
+  }
+  grAddForm(ctx, where) {
+    // ADD a key moment at the video's current time: its classification, side, title, what happened, players (optional)
+    const [sName, cName] = this.grTeams(ctx.g), d = el('details', 'km-gr-add'), form = el('div', 'gr-edit');
+    const key = `gradd|${this.kmGoalId(ctx.g)}|${where}`;
+    d.dataset.km = 'review-add'; d.open = this.mOpen.has(key);
+    d.addEventListener('toggle', () => { if (d.open) this.mOpen.add(key); else this.mOpen.delete(key); });
+    d.append(el('summary', null, 'Add a key moment at the video\u2019s time'));
+    const cls = el('select'), side = el('select'), title = el('input'), text = el('textarea'), players = el('input');
+    cls.setAttribute('aria-label', 'Classification'); cls.dataset.review = 'classification';
+    for (const [k, c] of Object.entries(GR_CATEGORIES)) { const o = el('option', null, c.label); o.value = k; cls.append(o); }
+    cls.value = 'UNDETERMINED';
+    side.setAttribute('aria-label', 'Whose action'); side.dataset.review = 'side';
+    for (const [k, name] of [['scoring', `${sName} (scoring)`], ['conceding', `${capFirst(cName)} (conceding)`]]) { const o = el('option', null, name); o.value = k; side.append(o); }
+    side.value = 'conceding';
+    title.type = 'text'; title.maxLength = 80; title.placeholder = 'Short title'; title.setAttribute('aria-label', 'Short title'); title.dataset.review = 'title';
+    text.rows = 2; text.maxLength = 600; text.placeholder = 'What happened'; text.setAttribute('aria-label', 'What happened'); text.dataset.review = 'text';
+    players.type = 'text'; players.placeholder = 'Person ids (optional), comma-separated'; players.setAttribute('aria-label', 'Players (optional): person ids, comma-separated'); players.dataset.review = 'players';
+    const add = button('Add at the video\u2019s time', 'primary', () => {
+      const tt = String(title.value || '').trim().slice(0, 80), tx = String(text.value || '').trim().slice(0, 600), gid = this.kmGoalId(ctx.g);
+      if (!tt || !tx) { this.grMsgs.set(gid, {text: 'A new key moment needs a title and what happened.', error: true}); this.grRedraw(ctx, where); return; }
+      const ids = String(players.value || '').split(/[\s,]+/).filter(x => /^[A-Za-z0-9_\-?]{1,32}$/.test(x)).slice(0, 4);
+      const t = Math.round(Math.max(0, Number(this.video && this.video.currentTime) || 0) * 1000) / 1000;
+      this.grCorrect(ctx, {action: 'add', t, classification: GR_CATEGORIES[cls.value] ? cls.value : 'UNDETERMINED', side: side.value === 'scoring' ? 'scoring' : 'conceding', title: tt, text: tx, players: ids});
+    });
+    add.dataset.review = 'add';
+    form.append(cls, side, title, text, players, add);
+    d.append(form);
+    return d;
+  }
+  async grCorrect(ctx, body) {
+    // one correction: POST /api/coaching/goal-reviews (match=, the run as the other coaching posts send it, the report's
+    // team: the answer then carries the goal's review with every correction merged); swapped into the card and the replay,
+    // else the report is asked for again
+    const {r, g} = ctx, gid = this.kmGoalId(g), team = r && r.team === 'B' ? 'B' : 'A', match = this.kmMatchId();
+    const path = '/api/coaching/goal-reviews' + (match ? '?' + new URLSearchParams({match}).toString() : '');
+    this.grMsgs.set(gid, {text: 'Saving\u2026', error: false}); this.grRefreshGoal(gid);
+    let a = null;
+    try { a = await this.post(path, Object.assign({run: this.runName(), goalId: gid, team}, body)); } catch (error) {
+      this.grMsgs.set(gid, {text: `Not saved: ${failText(error)}`, error: true}); this.grRefreshGoal(gid);
+      return false;
+    }
+    this.grEdit = null;
+    if (a && a.review && typeof a.review === 'object' && a.review.goalId === gid) g.review = a.review;
+    else await this.grRefetch(ctx);
+    this.grMsgs.set(gid, {text: `Saved: ${GR_ACTION_WORDS[body.action] || body.action}.`, error: false});
+    this.grRefreshGoal(gid);
+    const c = this.grCtx;
+    if (this.gr && this.gr.on && this.gr.plan && this.gr.plan.goalId === gid && c) { const plan = this.grPlanOf(c.r, c.g, c.group); if (plan) this.gr.update(plan); }
+    return true;
+  }
+  async grRefetch(ctx) {
+    // no review in the answer (the team's report is not stored): the report again; the goal found in it by id
+    const team = ctx.r && ctx.r.team === 'B' ? 'B' : 'A', gid = this.kmGoalId(ctx.g);
+    let a = null;
+    try { a = await this.api('/api/coaching/moments?' + new URLSearchParams({run: this.runName() || '', team}).toString()); } catch (e) { return; }
+    if (!a || !isKeyMoments(a.report)) return;
+    this.mTake(team, a);
+    const lists = this.kmGoalLists(a.report), group = lists.scored.some(x => this.kmGoalId(x) === gid) ? 'scored' : 'conceded', g2 = lists[group].find(x => this.kmGoalId(x) === gid);
+    if (!g2) return;
+    for (const c of [ctx, this.grBoxes.get(gid), this.grCtx]) if (c && this.kmGoalId(c.g) === gid) { c.r = a.report; c.g = g2; c.group = group; }
+  }
+  grRefreshGoal(gid) {
+    const c = this.grBoxes.get(gid);
+    if (c) this.grKeep(c.box, () => c.refresh());
+    if (this.gr && this.gr.on && this.gr.plan && this.gr.plan.goalId === gid) this.grRender(true);
+  }
+  grKeep(root, fn) {
+    // draw a part again, the keyboard focus kept on the control it was on (by its data attribute)
+    const a = global.document && global.document.activeElement, mark = a && a.dataset && root && typeof root.contains === 'function' && root.contains(a)
+      ? ['km', 'review', 'gr', 'seconds', 'moment'].map(k => [k, a.dataset[k]]).filter(([, v]) => v) : null;
+    fn();
+    if (!mark || !mark.length) return;
+    const found = grFind(root, n => n.dataset && mark.every(([k, v]) => n.dataset[k] === v));
+    if (found && typeof found.focus === 'function') found.focus({preventScroll: true});
+  }
+  grPlanOf(r, g, group) {
+    const plan = goalPlan(g && g.review, {seconds: this.grSeconds(), fps: this.fps()});
+    if (!plan) return null;
+    const [scorer, conceder] = this.kmGoalTeams(g), [sName, cName] = this.grTeams(g);
+    return Object.assign(plan, {version: ++this.grVersion, view: this.momentView === 'board' ? 'board' : 'tracking', team: r && r.team === 'B' ? 'B' : 'A', group,
+                                goalT: g.t, scorer, conceder, scorerName: sName, concederName: cName, title: this.grTitle(g)});
+  }
+  grReplay() {
+    if (this.gr) return this.gr;
+    const host = typeof this.goalHost === 'function' ? this.goalHost() : null;
+    if (!host) return null;
+    this.grHost = host;
+    this.gr = new GoalReplay(host, () => this.grRender(), t => this.grTick(t));
+    return this.gr;
+  }
+  grAnalyze(r, g, group, o) {
+    // ANALYZE GOAL (o.jump: a moment of the card's list, the replay opened paused on it)
+    const gr = this.grReplay(), plan = gr ? this.grPlanOf(r, g, group) : null;
+    if (!plan) return false;
+    const id = this.kmGoalId(g);
+    this.grCtx = {r, g, group}; this.grOpen = {detail: false, review: false}; this.grEdit = null;
+    this.mWatching = {id, list: [id], report: r, from: 'goal-review'};
+    this.mSelected = id; this.kmMark();
+    if (!gr.start(plan, {})) return false;
+    if (o && o.jump) gr.jump(o.jump);
+    return true;
+  }
+  // the page (index.html): every drawn frame of a goal mark, the video's seeking event, the mark dropped, Exit / Escape,
+  // the view changed under a pause
+  goalStep() { return this.gr ? this.gr.step() : false; }
+  goalSeeking() { if (this.gr) this.gr.seeking(); }
+  goalEnded() { if (this.gr) this.gr.ended(); }
+  goalExit() { return this.gr ? this.gr.exit() : false; }
+  goalReseat() { if (this.gr) this.gr.reseat(); }
+  goalOn() { return !!(this.gr && this.gr.on); }
+
+  grRender() {
+    // the replay's panel and timeline after a change of the replay (its state, active moment, label, consumed moments)
+    const gr = this.gr, h = this.grHost, els = h && h.els ? h.els : null;
+    if (!gr || !els) return;
+    const pop = els.pop, bar = els.bar, on = gr.on && gr.state !== 'EXITING' && !!gr.plan;
+    if (!on) {
+      for (const n of [pop, bar]) if (n) { n.replaceChildren(); n.hidden = true; n.dataset.mode = ''; n.dataset.state = ''; }
+      this.grLanes = [];
+      if (typeof h.place === 'function') h.place();
+      return;
+    }
+    const was = this.grFocusIn(pop) || this.grFocusIn(bar), mode = gr.state === 'PAUSED_AT_MOMENT' && gr.active ? 'moment' : gr.state === 'COMPLETE' ? 'end' : 'status';
+    if (bar) { bar.replaceChildren(this.grBar(gr)); bar.hidden = false; }
+    if (pop) {
+      pop.replaceChildren(mode === 'moment' ? this.grMoment(gr, gr.active) : mode === 'end' ? this.grEnd(gr) : this.grStatus(gr));
+      pop.hidden = false; pop.dataset.mode = mode; pop.dataset.state = gr.state; pop.dataset.tone = mode === 'moment' ? gr.active.tone : gr.label ? (gr.byId(gr.label.id) || {}).tone || '' : '';
+      pop.dataset.label = gr.label ? 'on' : '';
+    }
+    this.grTick(h.now());
+    if (typeof h.place === 'function') h.place();
+    if (was) {
+      // the keyboard was in the panel: on to its first control now (Continue, Play, Replay full sequence)
+      const want = {moment: 'continue', end: 'replay-full', status: gr.state === 'READY' ? 'play' : 'next'}[mode];
+      const n = grFind(pop, x => x.dataset && x.dataset.gr === want && !x.disabled) || grFind(pop, x => x.dataset && x.dataset.gr === 'exit');
+      if (n && typeof n.focus === 'function') n.focus({preventScroll: true});
+    }
+  }
+  grFocusIn(root) { const a = global.document && global.document.activeElement; return !!(a && root && typeof root.contains === 'function' && root !== a && root.contains(a)); }
+  grButton(text, cls, fn, title, key) { const b = button(text, cls, fn, title); b.dataset.gr = key; return b; }
+  grAuto(gr) {
+    const lab = el('label', 'gr-auto'), c = el('input');
+    c.type = 'checkbox'; c.checked = !!gr.autoPause; c.dataset.gr = 'auto';
+    c.addEventListener('change', () => gr.setAutoPause(!!c.checked));
+    lab.title = 'Pause at each key moment (off: the moments are labelled without stopping)';
+    lab.append(c, document.createTextNode(' Auto pause'));
+    return lab;
+  }
+  grPlayers(km, pp) {
+    // the players of a moment as the page labels them now (a full match's person ids; the review's own labels else)
+    const known = new Map((Array.isArray(km.players) ? km.players : []).filter(p => p && typeof p.id === 'string').map(p => [p.id, p.label]));
+    const named = this.grCtx && this.grCtx.r && this.grCtx.r.labels && typeof this.grCtx.r.labels === 'object' ? this.grCtx.r.labels : {};
+    const name = id => this.labels.get(id) || known.get(id) || (typeof named[id] === 'string' ? named[id] : null) || id;
+    const ids = (Array.isArray(km.primaryPlayers) ? km.primaryPlayers : []).filter(p => typeof p === 'string');
+    const related = (Array.isArray(km.relatedPlayers) ? km.relatedPlayers : []).filter(p => typeof p === 'string' && !ids.includes(p));
+    if (ids.length) return ids.map(name).join(', ') + (related.length ? ` (with ${related.map(name).join(', ')})` : '');
+    return (Array.isArray(pp.players) ? pp.players : []).filter(x => typeof x === 'string').map(x => known.has(x) || named[x] ? name(x) : x).join(', ');
+  }
+  grLegend(km, tone) {
+    // what is drawn (annotation.legend) as small chips, each with a swatch of the line or ring it names
+    const a = km.annotation && typeof km.annotation === 'object' ? km.annotation : null, items = a && Array.isArray(a.legend) ? a.legend.filter(x => x && typeof x.kind === 'string') : [];
+    if (!items.length) return null;
+    const c = this.colours(), sem = semanticPalette(c.A, c.B), box = el('div', 'gr-legend');
+    box.dataset.gr = 'legend'; box.setAttribute('aria-label', 'What is drawn');
+    for (const x of items) {
+      const chip = el('span', `gr-lg k-${x.kind}`), sw = el('i', 'gr-sw');
+      const colour = {good: sem.good, error: tone === 'caution' ? sem.caution : sem.error, caution: sem.caution, exposed: sem.caution, pressure: sem.caution, lane: sem.lane}[x.kind] || TOKENS.text;
+      sw.setAttribute('aria-hidden', 'true'); sw.style.color = colour;
+      chip.dataset.kind = x.kind;
+      chip.append(sw, document.createTextNode(String(x.label || x.kind)));
+      box.append(chip);
+    }
+    return box;
+  }
+  grNotes(m) {
+    // what the drawing of this moment can and cannot show, and the coach's word on it
+    const km = m.km, sys = km.system && typeof km.system === 'object' ? km.system : {}, out = [];
+    if (m.status !== 'system') out.push(`Coach review: ${GR_MOMENT_STATUS[m.status] || m.status}${km.review && km.review.note ? ` (${km.review.note})` : ''}.`);
+    if (m.removed) out.push('Skipped by the replay.');
+    if (m.coach) out.push('Added by the coach: nothing generated is drawn; the players named are circled live.');
+    else if (isNum(sys.t)) out.push(`Time set by the coach (PitchIQ had ${mmss(sys.t)}): the players are circled live, the frame drawing is not shown.`);
+    else if (Array.isArray(sys.primaryPlayers)) out.push('Players corrected by the coach: they are circled live.');
+    if (m.draw && m.draw.tier === 'image') out.push('Drawn on the 2D match: the camera calibration of this frame does not support drawing over the video.');
+    if (m.skipped) out.push('Before the start of this 15 s replay.');
+    return out;
+  }
+  grMoment(gr, m) {
+    // the popup of a key moment (spec Part 6): CATEGORY (its tone's glyph and words), SHORT TITLE, TIME, PLAYERS, WHAT
+    // HAPPENED, WHY IT MATTERED, the other side's reading, the COACHING POINTER, its role, how sure; what is drawn; the
+    // controls; on request the detail (observed, interpretation, alternative, outcome, evidence) and the coach's review
+    const km = m.km, pp = km.popup && typeof km.popup === 'object' ? km.popup : {}, lab = t => plainLabels(t, this.labels), tone = m.tone, tw = GR_TONES[tone] || GR_TONES.neutral;
+    const box = el('div', `gr-card t-${tone}${m.removed ? ' removed' : ''}`), list = gr.okList(), k = list.indexOf(m);
+    box.dataset.gr = 'moment'; box.dataset.moment = m.id;
+    const head = el('div', 'gr-head'), cat = el('span', `gr-cat t-${tone}`), glyph = el('b', 'gr-glyph', tw.glyph);
+    glyph.setAttribute('aria-hidden', 'true');
+    cat.append(glyph, document.createTextNode(String(pp.category || (GR_CATEGORIES[km.classification] || GR_CATEGORIES.UNDETERMINED).label)));
+    cat.title = String(pp.categoryTitle || ''); cat.dataset.gr = 'category';
+    const when = el('span', 'gr-when', [String(pp.time || m.clock), k >= 0 && list.length > 1 ? `${k + 1} of ${list.length}` : ''].filter(Boolean).join(' \u00b7 '));
+    when.dataset.gr = 'time';
+    head.append(cat, when);
+    const title = el('h4', 'gr-title', lab(pp.title || km.title || 'Key moment'));
+    title.dataset.gr = 'title'; title.id = `gr-title-${m.id}`;
+    box.setAttribute('aria-labelledby', title.id);
+    box.append(head, title);
+    const who = this.grPlayers(km, pp), conf = [km.evidenceConfidence ? `evidence ${km.evidenceConfidence}` : '', km.interpretationConfidence ? `interpretation ${km.interpretationConfidence}` : ''].filter(Boolean).join(', ');
+    const meta = el('p', 'gr-meta');
+    meta.dataset.gr = 'meta';
+    for (const [k2, v] of [['players', who ? `Players: ${who}` : ''], ['role', km.roleLabel || ''], ['confidence', conf ? capFirst(conf) : '']]) if (v) { const s = el('span', null, v); s.dataset.gr = k2; meta.append(s); }
+    if (meta.children.length) box.append(meta);
+    const row = (key, lead, text) => { if (typeof text !== 'string' || !text) return; const p = el('p', `gr-row gr-${key}`), b = el('b', null, lead + ' '); p.dataset.gr = key; p.append(b, ...labelNodes(text, this.labels)); box.append(p); };
+    row('what', 'What happened.', pp.what || km.observed);
+    row('why', 'Why it mattered.', pp.why);
+    if (typeof pp.other === 'string' && pp.other) row('other', km.other && km.other.label ? `${km.other.label} (other side).` : 'The other side.', pp.other);
+    row('pointer', 'Coaching pointer.', pp.pointer || km.pointer);
+    const legend = this.grLegend(km, tone);
+    if (legend) box.append(legend);
+    for (const n of this.grNotes(m)) { const p = el('p', 'gr-note', n); p.dataset.gr = 'note'; box.append(p); }
+    const ctl = el('div', 'gr-ctl'), prev = gr.prevTarget(), next = gr.nextTarget();
+    ctl.setAttribute('role', 'group'); ctl.setAttribute('aria-label', 'Goal analysis controls');
+    const cont = this.grButton('Continue', 'primary', () => gr.cont(), 'Continue: play on from this key moment (space)', 'continue');
+    const again = this.grButton('Replay moment', '', () => gr.replay(), `Replay moment: from ${gr.plan.leadS} s before it, paused here again`, 'replay');
+    const back = this.grButton('\u2039 Previous moment', '', () => gr.prev(), prev ? `Previous moment: ${prev.clock}` : 'No earlier key moment', 'prev');
+    const on = this.grButton(next ? 'Next moment \u203a' : 'Play to the goal \u203a', '', () => gr.next(), next ? `Next moment: ${next.clock}` : 'No later key moment: play on to the goal', 'next');
+    const out = this.grButton('Exit goal analysis', 'quiet', () => gr.exit(), 'Exit goal analysis (Escape): normal playback', 'exit');
+    back.disabled = !prev;
+    ctl.append(cont, again, back, on, out, this.grAuto(gr));
+    box.append(ctl);
+    const more = el('details', 'gr-more');
+    more.dataset.gr = 'detail'; more.open = !!this.grOpen.detail;
+    more.addEventListener('toggle', () => { this.grOpen.detail = !!more.open; if (typeof this.grHost.place === 'function') this.grHost.place(); });
+    more.append(el('summary', null, 'Detail'));
+    for (const x of Array.isArray(km.expanded) ? km.expanded : []) {
+      if (!x || typeof x.text !== 'string' || !x.text) continue;
+      const p = el('p', 'gr-row'), b = el('b', null, `${String(x.label || '')}. `);
+      p.dataset.gr = 'detail-row'; p.append(b, ...labelNodes(x.text, this.labels));
+      more.append(p);
+    }
+    if (this.grCtx) more.append(this.grControls(this.grCtx, m, 'pop'));
+    box.append(more);
+    return box;
+  }
+  grStatus(gr) {
+    // the panel while the replay is not paused on a moment: the goal, what the replay is doing, the next moment, the label
+    // of a moment just passed with Auto Pause off, the controls (Play when paused or refused)
+    const p = gr.plan, box = el('div', 'gr-card gr-status'), next = gr.nextTarget();
+    box.dataset.gr = 'status';
+    const head = el('div', 'gr-head');
+    head.append(el('span', 'gr-kicker', 'Goal analysis'), el('span', 'gr-when', p.title));
+    box.append(head);
+    const words = gr.state === 'SEEKING' ? (gr.host.waiting(gr.host.now()) ? 'Loading the match data for this part\u2026' : 'Seeking\u2026')
+      : gr.state === 'READY' ? (gr.refused ? 'The browser did not start playback: press Play.' : 'Paused.')
+      : gr.state === 'PLAYING' ? `Playing${gr.autoPause ? '' : ' without pauses'}${next ? ` \u00b7 next key moment ${next.clock}` : ' \u00b7 on to the goal'}.` : '';
+    const s = el('p', 'gr-state', words);
+    s.dataset.gr = 'state'; s.setAttribute('role', 'status'); s.setAttribute('aria-live', 'polite');
+    box.append(s);
+    if (gr.label) {
+      const m = gr.byId(gr.label.id);
+      if (m) {
+        const fl = el('p', `gr-flash t-${m.tone}`), cat = el('span', `gr-cat t-${m.tone}`), g = el('b', 'gr-glyph', (GR_TONES[m.tone] || GR_TONES.neutral).glyph);
+        g.setAttribute('aria-hidden', 'true');
+        cat.append(g, document.createTextNode(String((m.km.popup && m.km.popup.category) || (GR_CATEGORIES[m.km.classification] || {}).label || '')));
+        fl.dataset.gr = 'flash'; fl.dataset.moment = m.id;
+        fl.append(cat, document.createTextNode(` ${plainLabels((m.km.popup && m.km.popup.title) || m.km.title || '', this.labels)} \u00b7 ${m.clock}`));
+        box.append(fl);
+      }
+    }
+    const ctl = el('div', 'gr-ctl'), prev = gr.prevTarget();
+    ctl.setAttribute('role', 'group'); ctl.setAttribute('aria-label', 'Goal analysis controls');
+    if (gr.state === 'READY') ctl.append(this.grButton('Play', 'primary', () => gr.cont(), 'Play the replay on from here', 'play'));
+    const back = this.grButton('\u2039 Previous moment', '', () => gr.prev(), prev ? `Previous moment: ${prev.clock}` : 'No earlier key moment', 'prev');
+    const on = this.grButton('Next moment \u203a', '', () => gr.next(), next ? `Next moment: ${next.clock}` : 'No later key moment', 'next');
+    back.disabled = !prev || gr.state === 'SEEKING'; on.disabled = !next || gr.state === 'SEEKING';
+    ctl.append(back, on, this.grButton('Exit goal analysis', 'quiet', () => gr.exit(), 'Exit goal analysis (Escape): normal playback', 'exit'), this.grAuto(gr));
+    box.append(ctl);
+    return box;
+  }
+  grEnd(gr) {
+    // the end of the replay (spec Part 12): HOW THE GOAL DEVELOPED, the scoring team's key positives, the conceding team's
+    // key improvements (its own good actions as "Good:"), the technical / tactical classification with the factors, the
+    // coaching pointers; REPLAY FULL SEQUENCE, REPLAY WITHOUT PAUSES, EXIT; the review's notes. Short: the findings as links.
+    const p = gr.plan, rv = p.review, sum = rv.summary && typeof rv.summary === 'object' ? rv.summary : {}, lab = t => plainLabels(t, this.labels);
+    const box = el('div', 'gr-card gr-end'), head = el('div', 'gr-head');
+    box.dataset.gr = 'end';
+    head.append(el('span', 'gr-kicker', 'Goal analysis'), el('span', 'gr-when', p.title));
+    box.append(head);
+    const part = (key, title) => { const s = el('section', 'gr-sum'); s.dataset.gr = key; s.append(el('h5', null, title)); box.append(s); return s; };
+    const para = (s, text) => { if (typeof text === 'string' && text) s.append(el('p', null, lab(text))); };
+    const links = (s, items, good) => {
+      if (!items.length) return;
+      const ul = el('ul', 'gr-links');
+      for (const f of items) {
+        const li = el('li'), b = this.grButton(String(f.clock || grClock(f.t)), 'cr-time gr-t', () => this.grSeekFinding(gr, f), `Show ${f.clock || grClock(f.t)}: ${lab(f.title || '')}`, 'finding');
+        b.dataset.moment = typeof f.moment === 'string' ? f.moment : '';
+        li.append(b, document.createTextNode(` ${good ? 'Good: ' : ''}${lab(f.title || '')}`), el('span', 'gr-lab', f.label ? ` \u00b7 ${f.label}` : ''));
+        li.title = lab(f.text || '');
+        ul.append(li);
+      }
+      s.append(ul);
+    };
+    const side = (list, want) => (Array.isArray(list) ? list : []).filter(f => f && f.side === want && typeof f.title === 'string');
+    para(part('developed', 'How the goal developed'), sum.developed);
+    const pos = part('scoring', `${p.scorerName} \u2014 key positives`);
+    para(pos, sum.scoring); links(pos, side(rv.positiveFindings, 'scoring'), false);
+    const imp = part('conceding', `${capFirst(p.concederName)} \u2014 key improvements`);
+    para(imp, sum.conceding); links(imp, side(rv.improvementFindings, 'conceding'), false); links(imp, side(rv.positiveFindings, 'conceding'), true);
+    const cls = part('classification', 'Technical / tactical classification');
+    para(cls, sum.classification);
+    const f = rv.factors && typeof rv.factors === 'object' ? rv.factors : {}, fl = el('ul', 'gr-links');
+    for (const [k, name] of [['primary', 'Primary factor'], ['secondary', 'Secondary factor'], ['final', 'Final action']]) {
+      const x = f[k];
+      if (!x || typeof x.title !== 'string') continue;
+      const li = el('li'), c = GR_CATEGORIES[x.classification], bits = [c ? c.label : '', typeof x.clock === 'string' ? x.clock : ''].filter(Boolean);
+      li.dataset.factor = k;
+      li.append(el('b', null, `${name}: `), document.createTextNode(`${lab(x.title)}${bits.length ? ` (${bits.join(', ')})` : ''}`));
+      fl.append(li);
+    }
+    if (fl.children.length) cls.append(fl);
+    const ptr = part('pointers', 'Coaching pointers'), pl = el('ul', 'gr-links');
+    for (const x of Array.isArray(sum.pointers) ? sum.pointers : []) {
+      if (!x || typeof x.text !== 'string' || !x.text) continue;
+      const li = el('li'), team = x.team === 'A' || x.team === 'B' ? this.kmTeamLabel(x.team) : x.side === 'scoring' ? p.scorerName : capFirst(p.concederName);
+      li.append(el('b', null, `${team}: `), document.createTextNode(lab(x.text)));
+      pl.append(li);
+    }
+    if (pl.children.length) ptr.append(pl); else ptr.append(el('p', 'cr-none', 'No pointer for this goal.'));
+    const ctl = el('div', 'gr-ctl');
+    ctl.setAttribute('role', 'group'); ctl.setAttribute('aria-label', 'Goal analysis controls');
+    ctl.append(this.grButton('Replay full sequence', 'primary', () => gr.restart(true), 'The whole replay again, paused at each key moment', 'replay-full'),
+               this.grButton('Replay without pauses', '', () => gr.restart(false), 'The whole replay again without stopping', 'replay-plain'),
+               this.grButton('Exit goal analysis', 'quiet', () => gr.exit(), 'Exit goal analysis (Escape): normal playback', 'exit'));
+    box.append(ctl);
+    const notes = (Array.isArray(rv.notes) ? rv.notes : []).filter(x => typeof x === 'string' && x);
+    if (notes.length) { const ul = el('ul', 'gr-notes'); ul.dataset.gr = 'notes'; for (const x of notes) ul.append(el('li', null, lab(x))); box.append(ul); }
+    return box;
+  }
+  grSeekFinding(gr, f) {
+    // a finding's time: its key moment, paused on its key frame; a finding without one: the video paused at its time
+    const m = typeof f.moment === 'string' ? gr.byId(f.moment) : null;
+    if (m && !m.removed && !m.outside) return gr.jump(m.id);
+    if (!isNum(f.t)) return false;
+    gr.host.pause(); gr.host.seek(f.t); gr.seeking();
+    return true;
+  }
+  grBar(gr) {
+    // the goal-sequence timeline (one, under the picture): each part of the replay as a lane as long as it lasts (a
+    // penalty's stoppage between the play that won it and the kick: a short hatched break, not to scale); the window's
+    // parts (a stoppage hatched, the sequence highlighted, the foul and the kick marked); the key moments as markers with
+    // their tone's glyph, the active one selected, a click opening it paused; the part before a 15 s start greyed; the
+    // playhead; a click on a lane seeks there
+    const p = gr.plan, half = gr.half(), wrap = el('div', 'gr-tl'), track = el('div', 'gr-track'), axis = el('div', 'gr-axis');
+    wrap.dataset.gr = 'timeline';
+    track.setAttribute('role', 'group'); track.setAttribute('aria-label', 'The goal sequence: each key moment opens paused');
+    this.grLanes = [];
+    p.segments.forEach((s, k) => {
+      const t0 = k ? s.t0 : p.from, t1 = s.t1, span = Math.max(.01, t1 - t0), at = t => `${(100 * Math.min(1, Math.max(0, (t - t0) / span))).toFixed(2)}%`;
+      const lane = el('div', 'gr-lane'), now = el('i', 'gr-now');
+      lane.dataset.seg = String(k); lane.style.flex = `${span.toFixed(2)} 1 0`;
+      lane.title = `${s.label || 'The replay'} ${kmClock(t0)}\u2013${kmClock(t1)}: click to go there`;
+      for (const part of p.parts) {
+        const a = Math.max(t0, part.t0), b = Math.min(t1, part.t1);
+        if (b - a <= 1e-3) continue;
+        const i = el('i', `gr-part p-${String(part.kind || 'context').replace(/[^a-z]/g, '')}`);
+        i.style.left = at(a); i.style.width = `${(100 * (b - a) / span).toFixed(2)}%`; i.title = `${part.label || part.kind} ${kmClock(part.t0)}\u2013${kmClock(part.t1)}`; i.dataset.part = String(part.kind || '');
+        lane.append(i);
+      }
+      if (!k && p.start > p.from + 1e-3) {
+        const cut = el('i', 'gr-cut');
+        cut.style.left = '0%'; cut.style.width = at(p.start); cut.title = `Not replayed: this replay starts ${p.seconds} s before the end of the goal\u2019s play (${kmClock(p.start)})`; cut.dataset.part = 'skipped';
+        lane.append(cut);
+      }
+      for (const m of p.moments) {
+        if (m.t < t0 - half || m.t > t1 + half) continue;
+        const c = GR_CATEGORIES[m.km.classification] || GR_CATEGORIES.UNDETERMINED, tw = GR_TONES[m.tone] || GR_TONES.neutral;
+        const extra = m.removed ? ' (removed by the coach: skipped)' : m.skipped ? ' (before this replay\u2019s start: skipped)' : '';
+        const b = this.grButton(tw.glyph, `gr-mk t-${m.tone}${gr.active && gr.active.id === m.id ? ' selected' : ''}${m.removed ? ' removed' : ''}${m.skipped ? ' skipped' : ''}${gr.consumed.has(m.id) ? ' done' : ''}`,
+                                e => { if (e && typeof e.stopPropagation === 'function') e.stopPropagation(); gr.jump(m.id); }, '', 'marker');
+        b.dataset.moment = m.id; b.style.left = at(m.t); b.disabled = m.removed || m.outside;
+        b.setAttribute('aria-label', `${m.clock} ${c.label}: ${plainLabels(m.km.title || '', this.labels)}${extra}`);
+        b.title = b.getAttribute ? b.getAttribute('aria-label') : '';
+        if (gr.active && gr.active.id === m.id) b.setAttribute('aria-current', 'true');
+        lane.append(b);
+      }
+      lane.append(now);
+      lane.addEventListener('click', e => {
+        if (!e || e.target !== lane && !(e.target && e.target.dataset && e.target.dataset.part !== undefined)) return;
+        const r = typeof lane.getBoundingClientRect === 'function' ? lane.getBoundingClientRect() : null;
+        if (!r || !(r.width > 0) || !isNum(e.clientX)) return;
+        gr.host.seek(t0 + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * span); gr.seeking();
+      });
+      track.append(lane);
+      this.grLanes.push({t0, t1, span, now});
+      axis.append(el('span', 'gr-ax', `${kmClock(t0)}\u2013${kmClock(t1)}`));
+      if (k + 1 < p.segments.length) {
+        const gap = el('span', 'gr-gap'), len = p.segments[k + 1].t0 - t1;
+        gap.dataset.gr = 'gap'; gap.title = `Not play: ${kmDur(len)} until ${p.segments[k + 1].label ? p.segments[k + 1].label.toLowerCase() : 'the next part'} (not to scale)`;
+        gap.append(el('b', null, 'stoppage'), document.createTextNode(` ${kmAbout(len)}`));
+        track.append(gap);
+        axis.append(el('span', 'gr-ax gr-ax-gap', ''));
+      }
+    });
+    const head = el('div', 'gr-tl-head'), time = el('span', 'gr-tl-time', '');
+    this.grTime = time;
+    head.append(el('span', 'gr-kicker', 'Goal sequence'), el('span', 'gr-tl-state', GR_STATE_WORDS[gr.state] || ''), time);
+    wrap.append(head, track, axis);
+    return wrap;
+  }
+  grTick(t) {
+    // the playhead on the lane holding the time (none in a penalty's stoppage)
+    for (const l of this.grLanes || []) {
+      const inside = isNum(t) && t >= l.t0 - .05 && t <= l.t1 + .05;
+      if (l.now.hidden !== !inside) l.now.hidden = !inside;
+      if (inside) { const v = `${(100 * Math.min(1, Math.max(0, (t - l.t0) / l.span))).toFixed(2)}%`; if (l.now.style.left !== v) l.now.style.left = v; }
+    }
+    if (this.grTime && isNum(t)) { const v = kmClock(t); if (this.grTime.textContent !== v) this.grTime.textContent = v; }
   }
   kmFillGoal(det, r, g, group, b, phases) {
     det.replaceChildren();
@@ -5092,5 +6185,5 @@ class CoachingView {
 
 global.Coaching = {create: (options) => new CoachingView(options), drawBoard, drawVideo, drawFollow, followOf, svgDiagram, svgOverlay, labelMap, plainLabels, clock,
                    annotationPalette, ciede2000, labOf, contrastRatio, TIER_ELEMENTS, ELEMENT_BUDGET, CATALOGUE, formatDefault, typicalLevel, relativeSlots, cleanBlock,
-                   cleanSpans, placeSpan, spanRecord, MEASURE_UI};
+                   cleanSpans, placeSpan, spanRecord, MEASURE_UI, GoalReplay, goalPlan, semanticPalette, GR_CATEGORIES, GR_SECONDS_KEY};
 })(window);

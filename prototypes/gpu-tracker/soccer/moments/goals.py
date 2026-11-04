@@ -674,11 +674,12 @@ class Goal:
         m, lat = place.get('fromGoalM'), place.get('lateralM')
         lat = abs(lat) if _num(lat) else (0.0 if place.get('inBox') else None)
         if _num(m) and lat is not None:
+            far = math.hypot(m, lat)                  # from the goal itself, not its line (wide of it, the line is nearer)
             if m <= PEN_DEPTH-EDGE_M and lat <= PEN_HALF-EDGE_M:
-                return f" in the penalty area, about {m:.0f} m from goal"
+                return f" in the penalty area, about {far:.0f} m from goal"
             if m <= PEN_DEPTH+EDGE_M and lat <= PEN_HALF+EDGE_M:
-                return f" around the edge of the penalty area, about {m:.0f} m from goal"
-            return f" about {m:.0f} m from goal"
+                return f" around the edge of the penalty area, about {far:.0f} m from goal"
+            return f" about {far:.0f} m from goal"
         if place.get('inBox'):
             return f" in the penalty area, about {place['fromGoalM']:.0f} m from goal"
         return f" about {place['fromGoalM']:.0f} m from goal"
@@ -826,7 +827,7 @@ class Goal:
     def _words(items):
         return [{'text': t, 't': round(float(at), 2) if _num(at) else None, 'source': src, 'sure': sure} for t, at, src, sure in items]
 
-    def record(self, names, clock, band='intermediate'):
+    def record(self, names, clock, band='intermediate', level=None):
         scored, conceded = self.text(names, clock)
         lead = max(float(self.data.t[0]), (self.start if self.start is not None else self.t)-3.0)
         out = {'id': f"goal-{self.t:.1f}", 't': round(self.t, 2), 'tEstimated': round(self.t_in, 2), 'team': self.team,
@@ -837,10 +838,16 @@ class Goal:
                'restart': self.restart, 'watch': {'t0': round(lead, 2), 't1': round(max(self.t, self.t_in)+2.0, 2)},
                'quality': self.quality, 'facts': _plain(self.facts), 'scored': scored, 'conceded': conceded, 'notes': self.notes}
         if self.team is not None:
-            from . import goal_story
-            out['breakdown'] = _plain(goal_story.breakdown(self, names, clock, band))
+            from . import goal_review, goal_story
+            story = goal_story.Story(self)
+            out['breakdown'] = _plain(story.record(names, clock, band))
             if out['breakdown'].get('watch'):
                 out['watch'] = out['breakdown']['watch']
+            try:
+                # Goal Analysis 2.0: the classified key moments, the replay and both teams' conclusions (goal_review.py)
+                out['review'] = _plain(goal_review.review(self, story, names, clock, band, level))
+            except Exception as error:   # noqa: BLE001 - the breakdown stands; the review says what failed
+                out['review'] = {'version': goal_review.VERSION, 'state': 'error', 'error': f'The goal review could not be built: {error}'}
         return out
 
 
@@ -873,12 +880,12 @@ def analyse(data, engine, eps_all, state, rec2):
     return [Goal(data, engine, eps_all, rec2, e, timeline, events) for e in goal_events(state)]
 
 
-def for_team(goals, team, names, clock, band='intermediate'):
+def for_team(goals, team, names, clock, band='intermediate', level=None):
     """The report's goals section for one team: the goals it scored (what it did well) and conceded (what went wrong),
     each with its breakdown (goal_story.py) read for the coaching band."""
     scored, conceded = [], []
     for g in goals:
-        r = g.record(names, clock, band)
+        r = g.record(names, clock, band, level)
         if g.team == team:
             scored.append({k: v for k, v in r.items() if k != 'conceded'} | {'findings': r['scored']})
         elif g.conceding == team:

@@ -321,10 +321,10 @@ class PenaltyLayoutTests(unittest.TestCase):
         self.assertEqual(g.foul['t'], 25.0)
         self.assertEqual(g.foul['ball'], {'fromGoalM': 5.0, 'lateralM': 4.0, 'inBox': True})
         self.assertIn(f'Won a penalty: the attack that earned it stopped at 00:25 with {taker} on the ball in the penalty area, '
-                      f'about 5 m from goal.', words(g, data, 'scored'))
+                      f'about 6 m from goal.', words(g, data, 'scored'))          # 5 m out, 4 m wide: about 6 m from the goal itself
         names = lg.Names(data, 'B', {'A': 'white', 'B': 'red'}, {})
         conceded = [f['text'] for f in g.record(names, lg.clock)['conceded']]
-        self.assertEqual(conceded, [f'Gave away a penalty at 00:25: white {taker} had the ball in the penalty area, about 5 m from '
+        self.assertEqual(conceded, [f'Gave away a penalty at 00:25: white {taker} had the ball in the penalty area, about 6 m from '
                                     f'goal when the attack stopped. Watch what happened there.'])
 
     def test_no_penalty_when_the_layout_is_short_or_a_defender_is_in_the_box(self):

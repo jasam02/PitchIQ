@@ -336,6 +336,27 @@ class MatchRoutes(unittest.TestCase):
         self.assertEqual(self.s.get('/api/coaching/moments', match=match_id, team='C').status_code, 400)
         self.assertEqual(self.s.get('/api/coaching/moments', match='20990101-000000-ffffff', team='A').status_code, 404)
 
+    def test_the_goal_review_corrections_are_stored_apart_and_validated(self):
+        # Goal Analysis 2.0: a coach's corrections of a goal review (soccer/moments/goal_review.py) are kept in the
+        # match's assembly/coaching/goal_reviews.json, never in a generated report; a bad correction is refused.
+        r = self.s.post('/api/match/start', dict(BODY, workers=2, discovery='off'))
+        match_id = r.get_json()['matchId']
+        self.s.wait_state({'complete'})
+        empty = self.s.get('/api/coaching/goal-reviews', match=match_id)
+        self.assertEqual(empty.status_code, 200, empty.get_data(as_text=True))
+        self.assertEqual(empty.get_json()['corrections']['goals'], {})
+        ok = self.s.post(f'/api/coaching/goal-reviews?match={match_id}',
+                         {'goalId': 'goal-12.0', 'momentId': 'gr-12.0-1', 'action': 'reclassify', 'team': 'A',
+                          'classification': 'UNDETERMINED'})
+        self.assertEqual(ok.status_code, 200, ok.get_data(as_text=True))
+        self.assertEqual(ok.get_json()['corrections']['goals']['goal-12.0']['moments']['gr-12.0-1']['classification'], 'UNDETERMINED')
+        self.assertNotIn('review', ok.get_json())                       # no stored report has that goal
+        stored = self.s.get('/api/coaching/goal-reviews', match=match_id).get_json()['corrections']
+        self.assertIn('goal-12.0', stored['goals'])
+        bad = self.s.post(f'/api/coaching/goal-reviews?match={match_id}', {'goalId': 'goal-12.0', 'action': 'explode'})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn('action must be one of', bad.get_json()['error'])
+
 
 if __name__ == '__main__':
     unittest.main()

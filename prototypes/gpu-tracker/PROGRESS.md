@@ -2331,3 +2331,104 @@ a coach would call the empty space behind the ball the clearest cause of the goa
 behind the ball at 503.8 s); goal 4's second ball correct (whether it matters 10 s before the penalty: unsure); goal 2's
 partly right: the second red player won the loose ball, then lost the duel, so the words now cover both ('got within
 about a metre of the loose ball but did not keep it or get it out of danger'). Development data, not held out.
+
+## Goal Analysis 2.0: technical vs tactical errors, key moments and the ANALYZE GOAL replay (2026-11-04)
+
+The user's spec (20 parts): review the 15-20 s before every goal, tell technical execution errors from tactical
+decision and organisation errors (and successes, MIXED and UNDETERMINED), pick 2-4 key moments a coach would pause on,
+and play them as an interactive replay that pauses at each with the players ringed and a short explanation, ending in
+a two-sided summary; coach corrections kept apart; deterministic, no paid or cloud AI, nothing re-run.
+
+### Research (concepts, not an algorithm)
+The FA's passing material separates execution (accuracy, weight, timing) from the decision (which option, awareness):
+the review keeps them apart and names an execution error only when the ball's own path shows it (taken short with the
+ball slowed, or past its target), a decision error only when the lane was covered while another option was open. The
+FA's breaking-lines material frames the positives (a pass past a line into a team-mate's run, the supporting run).
+The low-block questions and UEFA's phases of play (attacking and defensive organisation, the two transitions, rest
+defence, pressing with cover) frame the organisation errors. SoccerNet's ball action spotting (12 classes, clip-level
+mAP at a 1 s tolerance) is the reference for the ball-action layer and for what a learned model would add; no
+dataset or model was added (their licence terms were not reviewed for redistribution). The FA's video-feedback
+material: short, specific, tied to the moment, the player and the next action: the popup's shape.
+
+### What was built
+- `soccer/moments/goal_actions.py` (new): the goal-window ball actions (module doc): holders, CONTROLLED touch spans,
+  passes and their kinds, interceptions with the facts the classification needs, recoveries, duels, carries,
+  clearances, the shot.
+- `soccer/moments/goal_review.py` (new): the review (module doc): window and parts, candidates from goal_story,
+  goal_actions and the possession record, the seven categories, causality roles, grouping and selection, popups and
+  the expandable detail, the annotation's colour semantics and legend, findings, factors, summaries, the replay
+  configuration, coach corrections (`assembly/coaching/goal_reviews.json`).
+- `goals.py`: the breakdown's story built once, `review` beside `breakdown`; 'N m from goal' is now the distance to
+  the goal itself. `goal_story.py`: a loose-ball contact needs a second tracked ball sample near the player; defenders
+  'behind the ball' are judged against a tracked ball; a run ending with a defender within 2.5 m is 'level with' the
+  line; 'came away with it by ... (possession estimate)'. `report.py`: the level, each review stamped with what it was
+  built from, the review frames as evidence (screenshots). `fullmatch/routes.py`: corrections merged into the served
+  report; GET/POST `/api/coaching/goal-reviews`.
+- `coaching.js` / `index.html` (frontend agent): the goal card's review block (ANALYZE GOAL, the replay window, the
+  classification chips, the key-moment count, the review status, the 15/20 s setting), `GoalReplay` (an explicit state
+  machine INACTIVE / READY / SEEKING / PLAYING / PAUSED_AT_MOMENT / COMPLETE / EXITING on the page's own video,
+  transport and moment drawing: no second player or clock), the popup with its controls, the goal-sequence timeline,
+  the end summary, the coach review controls, the painter's colour language for elements with a `semantic`.
+
+### Tests
+- `tests/test_goal_review.py` (38, synthetic scenes): the ten technical cases (underhit back-pass TECHNICAL; accurate
+  back-pass into pressure: no passer error, the keeper's loss UNDETERMINED; overhit pass TECHNICAL; a pass to nobody
+  UNDETERMINED; a pass read by the interceptor UNDETERMINED for the passer and a success for him; a poor first touch and
+  a miscontrolled defensive ball TECHNICAL on the receiver; a correct pass then a team-mate's error: never the passer's;
+  a loss not seen UNDETERMINED; a false ball detection: no interception) and MIXED; the positive cases (through ball,
+  run beyond, no overlap claimed, team-wide positives never a pause, the anticipating interceptor, the conceding
+  team's good interception acknowledged, an organised defence beaten: no blame and a scoring positive paused); the
+  evidence rules the video check forced; the window (20 s, the 15-20 setting, an earlier goal's stoppage trimmed, a
+  stoppage's actions not read, a possible stoppage read and labelled, the penalty's two parts); the selection (at most
+  four, chronological, distinct, a real frame, the data model's fields, the bands changing words not classifications);
+  the corrections (validation, merge keeping the generated values, labels, a retime flagged, a reclassification
+  recoloured without touching the generated record, an addition outside the replay refused, nothing left after undo,
+  stored apart, merged into a served report).
+- `tests/test_goal_review_panel.py` (42, node, frontend agent): the replay's playback tests of the spec.
+- `tests/test_fullmatch_server.py`: the corrections routes (stored apart, validated).
+- The whole suite: see the commit message (all modules, panels included).
+
+### CAN-ISL (the video check; development data, the rules were changed on these goals: NOT held out)
+A verifier agent narrated each goal window from the video first, then judged every key moment (time, the ringed
+players, the classification, the words), measuring with the frame's own calibration (projected lines checked on the
+painted ones, about 1 m). Three passes:
+- first build, 9 moments: 2 correct, 5 partly, 2 wrong. Wrong: goal 1's 'loose ball not won' named B-01?, 5-9 m from
+  the ball: one tracked detection 10 m off the ball's path beside him (the breakdown has said it since Nov 2: removed);
+  goal 4's penalty 'won by B-04?': the tracker's ball sat on the penalty-spot marking (the open spot-lock bug) and the
+  fouled player was another. Partly: both 'space to strike' finishes were measured from a bridged ball; goal 2's 'run
+  beyond the line' ended level with a defender; goal 3's 'about 4 m from goal' was 4 m from the goal LINE, 14 m wide;
+  goal 4's loose ball was a shoulder-to-shoulder 50/50, not a technical error, and its 'pass between the lines' broke
+  from a tackle (the ball seen on 40% of its way).
+- after the first fixes, 8 moments: 3 correct, 4 partly, 1 wrong ('cover broke down' named the one defender who stayed
+  goal-side: judged against a bridged ball). Partly: a 'ball recovered' that bridged a 3 s gap with a lay-off in it, the
+  contested balls' words ('did not keep it'), an unnamed penalty's distance from an interpolated ball, the level run's
+  'an option for the carrier'.
+- after the second fixes, 7 moments: 6 correct, 1 wrong (goal 4's 'pressed the ball with nobody covering behind', from
+  the key-moments engine: A-10? was backing off at the runner's pace, delaying, the right thing). Fixed by the press
+  check (a press must close on the tracked ball, not back off); the final set is the 6 the third pass judged correct:
+  goal 1 'caught too far forward' (B-06?, the player who lost the race, in the same breakdown); goal 2 'loose ball lost
+  in a challenge' (B-04?, UNDETERMINED) and 'forward run' (A-09?); goal 3 'penalty won' (nobody named, about 14 m from
+  goal); goal 4 'loose ball lost in a challenge' (A-01?, UNDETERMINED) and 'penalty won' (nobody named).
+What the review still cannot show (all the verifier's 'missing' items need ball contacts the tracking does not have):
+the tackles that won the ball at goals 1 and 2 (their winners are never named), the release passes, goal 1's 40 m carry
+and finish, goal 3's switch and box combinations, goal 4's lost header from the goal kick, its first-time lay-off and
+B-04?'s 25 m carry (the possession estimate gave the carry to the wrong player), the challenge it broke from and the
+contact before the penalty.
+
+### Not done / limits
+- No held-out validation: CAN-ISL is the only match with goals; every rule above was set or changed on its four goals.
+- Amateur footage: not tested. The review needs a full-match run with goals in the match state, and the amateur clips
+  are short segment runs without goals; testing needs an amateur match processed in Full Match Mode (a new GPU run).
+- The ball-action layer is sparse on broadcast footage: the ball is tracked on 33-47% of each 20 s window, so most
+  passes, tackles and carries are not seen well enough to claim; the review then says less, not more.
+- No pass weight, contact, first touch, body orientation or intent; no shot type; overlaps, supporting movements and
+  rotations are not detected; suggested positions are not drawn by the review (the exposed space is observed).
+- The frontend's fixtures (`tests/moments_review_A/B.json.gz`) were cut from the first build's reports (9 moments, the
+  data contract unchanged): they test the replay's behaviour, not the final CAN-ISL findings.
+- Would ball-action models help: yes, materially. Every wrong or missing item above traces to a ball contact the
+  tracking does not have (who touched it, when it was released, a tackle, a lay-off) or to a ball position bridged or
+  locked on a marking. A ball-action spotter run on the 20 s windows only (SoccerNet-BAS-style classes: pass, drive,
+  header, high pass, out, cross, throw-in, shot, ball player block, player successful tackle, free kick, goal) plus a
+  per-frame ball detector with a contact classifier would supply exactly those events; the review's rules already take
+  'observed' events and would name more players and fewer undetermined moments. It needs a licensed model and a
+  labelled check set; neither was added here.

@@ -605,8 +605,14 @@ def build(folder, team, profile=None, progress=None, cache=True, match_index=Non
         # every goal of the match state: what the team did well before the goals it scored, what went wrong before those
         # it conceded (soccer/moments/goals.py, goal_story.py)
         found = gl.analyse(data, engine, eps_all, snap['state'], rec2)
-        goals_section = gl.for_team(found, team, lg.Names(data, team, kits, {}), lg.clock, prof['band'])
+        goals_section = gl.for_team(found, team, lg.Names(data, team, kits, {}), lg.clock, prof['band'], prof['level'])
         attach_drills(goals_section, prof)
+        for group in ('scored', 'conceded'):          # what each goal review was built from (its cache key's parts)
+            for g in goals_section.get(group) or []:
+                if isinstance(g.get('review'), dict):
+                    g['review']['cache'] = {'match': data.meta.get('matchId'), 'analysisKey': akey, 'team': team,
+                                            'profile': {k: prof[k] for k in ('level', 'band', 'ageGroup', 'format')},
+                                            'events': _sha(gl.signature(snap['state']))[:12], 'review': goal_review_version()}
     t_perf = time.perf_counter()
     match_analysis = None
     try:
@@ -622,6 +628,11 @@ def build(folder, team, profile=None, progress=None, cache=True, match_index=Non
     if cache:
         _write(path, report)
     return report
+
+
+def goal_review_version():
+    from . import goal_review
+    return goal_review.VERSION
 
 
 def attach_drills(goals_section, prof):
@@ -653,6 +664,8 @@ def evidence_frames(folder):
             for g in (r.get('goals') or {}).get(group) or []:
                 for ph in (g.get('breakdown') or {}).get('phases') or []:
                     take(ph.get('evidence'))
+                for km in (g.get('review') or {}).get('keyMoments') or []:
+                    take(km.get('annotation'))
         for c in (r.get('matchAnalysis') or {}).get('categories') or []:
             for ex in c.get('examples') or []:
                 take(ex.get('evidence'))

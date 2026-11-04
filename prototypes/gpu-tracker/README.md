@@ -2382,7 +2382,9 @@ players were goal-side at the decisive moment (or the ball was closed down at th
 organised defence was beaten instead of forcing a criticism. Two of the conceding team's points look at how the ball
 was won: a LOOSE BALL NOT WON (before the scoring team's first possession of the attack, in live play and while the
 conceding team did not have the ball under observed control, one of its outfield players came within 1.5 m of the
-tracked ball while the ball was loose around then, nobody within 2.5 m of it, and the scoring team came away with it:
+tracked ball, with a second tracked ball sample within 0.4 s putting him within 3 m of it too (one detection beside a
+player, the ball elsewhere either side, is no contact: since 2026-11-04), while the ball was loose around then, nobody
+within 2.5 m of it, and the scoring team came away with it:
 he did not keep it or get it out of danger, whether he was beaten to it or reached it and lost it; the player possession
 v2 says lost it is not counted again) and CAUGHT TOO
 FAR FORWARD (the ball won 30 m or more from the conceding team's goal with at most one of its outfield players between
@@ -2404,6 +2406,68 @@ during the Iceland player's carry). Of the 17 points the cards make, 15 agree wi
 'scored 3 s after winning the ball': 5 s from the tackle), 1 unsure (a key moment calling a goal-4 defender's pressure
 uncovered, where the narrator saw two defenders converge), none wrong. Missed: goal 3's 20 s of sustained pressure
 (possession v2 named Canada on less than 60% of that attack).
+
+**Goal review: Goal Analysis 2.0** (`goal_actions.py`, `goal_review.py`, 2026-11-04). Every goal with a breakdown also
+gets a review, built from the same saved results (nothing re-run): the 20 seconds before the end of the goal's play (a
+setting between 15 and 20 s; the strike for open play, the foul for a penalty) to 1.5 s after the ball crossed the
+line, in source-video seconds. The match state labels the window: halftime, footage that is not the match and an
+earlier goal's stoppage are trimmed off its start; any other stoppage it is sure of is kept, labelled 'ball out of
+play' and its actions are not read; a possible stoppage is read and labelled; the part before the attack that led to
+the goal is labelled as context. A penalty has two parts, the play that won it and the kick.
+
+The ball actions of the window (`goal_actions.py`): at every live sample with the ball tracked, the nearest player
+within 1.6 m is its holder when nobody else is within 1 m of the same distance; a run of samples of one holder is a
+touch span, CONTROLLED when it has two samples or more and the ball moved with him (a ball rolling past a player who
+never touched it is only near him). Between spans: a pass (team-mates, 5 m or more, the passer in control or the ball
+seen on half its way, the receiver in control or playing it straight on, no opponent at the ball on its way; a
+back-pass, a line-breaking pass past two or more opponents near its path, a through ball received beyond the last
+line by a running team-mate, a ball played into the box from wide), an interception (a played ball taken by an
+opponent, the passer in control, nobody else at the ball, the ball seen on 40% of its way; with the team-mate it was
+heading for, how short of him it was taken, its speed when taken, whether the interceptor stood in the lane at the
+release, the passer's other open options), a recovery of a loose ball, a duel (the two within 2 m while the ball
+changed), a carry, a clearance, the shot. Flights faster than 32 m/s are identity or ball jumps.
+
+Each candidate moment is classified in one of seven categories, from the measured facts only: technical execution
+error (reached the loose ball and neither kept nor cleared it; a pass heading for a team-mate taken short of him with
+the ball slowed to 6 m/s or less; a pass that ran past him within 4 m and was taken 5 m or more beyond him; the ball
+running away from a receiver with nobody at it), tactical decision error (a pass into a lane the interceptor stood in
+while another team-mate was open and the passer was not under close pressure; a defender stepping out and leaving
+space), tactical organisation error (caught too far forward, few players behind the ball, the cover bypassed, a run
+not tracked, the shooter not closed down, pressing without cover), successful technical action (a loose ball, duel or
+recovery won, a carry, an interception, a finish from space, a ball played into the box), successful tactical action
+(a line-breaking pass or through ball, a run beyond the line, a penalty won), MIXED (both the execution and the
+decision rule hold, or a technical and a tactical error of one player close together; both explained, counted once) and
+UNDETERMINED (the ball changed teams but the action is not visible or fits more than one reading: 'intercepted pass:
+execution or decision uncertain', 'possession lost: the action is not visible'; a penalty's foul). The intended
+receiver is named only when exactly one team-mate stood in the ball's line. Rules the video check of the CAN-ISL goals
+forced: a loose ball lost with an opponent within 2 m of the player is a lost 50/50 (undetermined, never a technical
+error); a penalty names nobody unless the tracked ball was within 2.5 m of the player when play stopped (the place
+where play stopped is said, the foul itself can be up to 2 s earlier); space at the strike is claimed only with the
+ball tracked at the strike; a pass between the lines only with the ball seen on half its way; no 'cover broke down'
+with five or more defenders in their own penalty area; a run ending with a defender within 2.5 m is a forward run
+level with the line, not beyond it; the possession estimate's loser of the ball is named unless a tracked ball sample
+(with another within 0.4 s) puts the ball away from him. Every moment keeps the observed facts, the
+supported interpretation, a possible alternative and the outcome apart, and is a cause candidate, contributing
+factor, decisive action or final outcome.
+
+The key moments (two to four, fewer when the evidence supports fewer, never at fixed intervals): the two sides of one
+event (a loose ball lost and won, a pass intercepted, a cover beaten by a run) are one moment with two readings, the
+initial problem leading a cause and the attacker's action leading a decisive moment (not the nearest defender); two
+errors of one player within 2.5 s are one moment. Ranked by role x evidence confidence x visibility (the people placed,
+the frame calibrated, the ball seen) x usefulness (undetermined counts less) x influence; the best cause and decisive
+action first, then by score, never within 1.5 s of a chosen one nor the same point twice; the scoring team's best
+positive and the finish (when space or the lack of pressure at it was measured) are added when there is room. Each has
+its pause time (a real frame), a short popup (category, title, time, players, what happened, why it mattered, the other
+side's reading, the coaching pointer for the level), an expandable detail, the annotation (the breakdown's evidence
+record: rings green for good and amber for errors, solid observed runs and ball paths, a thin line for the passing
+lane, a translucent amber exposed space, a legend of what is drawn), evidence and interpretation confidence and its
+provenance. The review ends with how the goal developed, what the scoring team did well, what the conceding team
+could improve ('no clear defensive error was measured: credit the attack' when none was), the classification, up to
+three factors (primary, secondary, final) and a pointer per side. A coach's corrections (confirm, mark incorrect,
+reclassify, retime, correct the players, remove, add, edit, approve) are kept apart in
+`assembly/coaching/goal_reviews.json` (GET/POST `/api/coaching/goal-reviews`) and merged when the report is served,
+never written into it. Not measured: pass weight, foot contact, first-touch quality, body orientation, intent; no pass
+is named as an assist, no overlap is detected.
 
 **Full match analysis** (`performance.py`, 2026-11-02). A section of the report rates the team over the whole valid
 match timeline in eight categories: team shape, defensive organisation, team balance, ball control, attacking support,

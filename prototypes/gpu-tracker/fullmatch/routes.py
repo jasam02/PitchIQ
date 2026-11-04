@@ -418,6 +418,8 @@ def register(app, context):
             build = dict(moments_builds.get((folder.name, team)) or {})
         teams = moments_teams(folder)
         if report is not None:
+            from soccer.moments import goal_review
+            report = goal_review.with_corrections(report, folder)     # the coach's goal-review corrections, kept apart
             return coaching_text(store, {'state': 'ready', 'report': report, 'profile': profile, 'teams': teams})
         if build.get('state') == 'building':
             return coaching_text(store, {'state': 'building', 'progress': build.get('progress'), 'profile': profile,
@@ -459,7 +461,39 @@ def register(app, context):
         threading.Thread(target=work, name='moments-build', daemon=True).start()
         return coaching_text(store, {'state': 'building', 'progress': {'stage': 'starting'}, 'profile': profile, 'teams': teams})
 
+    def goal_reviews_get(v, folder, mc, store):
+        """GET /api/coaching/goal-reviews?match=: the coach's corrections of the match's goal reviews
+        (soccer/moments/goal_review.py; stored apart from the generated reviews, never overwritten by a rebuild)."""
+        from soccer.moments import goal_review
+        return coaching_text(store, {'corrections': goal_review.load_corrections(folder)})
+
+    def goal_reviews_post(v, folder, mc, store):
+        """POST /api/coaching/goal-reviews?match= {goalId, momentId?, action, team?, ...}: one correction (confirm,
+        incorrect, reclassify, retime, players, remove, add, text, approve, reset); the answer has the corrections and,
+        when the team's report is stored, that goal's review with them merged."""
+        from soccer.moments import goal_review, report as moments
+        body = request.get_json(silent=True)
+        team = (body or {}).get('team') if isinstance(body, dict) else None
+        report = moments.cached(folder, team, moments_profile(v, folder, mc, team)) if team in ('A', 'B') else None
+        if report is not None:                        # a coach-added moment must be inside that goal's replay
+            for group in ('scored', 'conceded'):
+                for g in (report.get('goals') or {}).get(group) or []:
+                    if g.get('id') == body.get('goalId') and isinstance(g.get('review'), dict):
+                        goal_review.check_add(g['review'], body)
+        stored = goal_review.correct(folder, body)
+        out = {'corrections': stored}
+        if team in ('A', 'B'):
+            if report is not None:
+                merged = goal_review.with_corrections(report, folder)
+                for group in ('scored', 'conceded'):
+                    for g in (merged.get('goals') or {}).get(group) or []:
+                        if g.get('id') == body.get('goalId') and isinstance(g.get('review'), dict):
+                            out['review'] = g['review']
+        return coaching_text(store, out)
+
     coaching_handlers = {('GET', '/api/coaching'): coaching_report, ('POST', '/api/coaching/build'): coaching_build,
+                         ('GET', '/api/coaching/goal-reviews'): goal_reviews_get,
+                         ('POST', '/api/coaching/goal-reviews'): goal_reviews_post,
                          ('GET', '/api/coaching/moments'): moments_report, ('POST', '/api/coaching/moments/build'): moments_build,
                          ('GET', '/api/coaching/moments/frame'): moments_frame,
                          ('GET', '/api/coaching/settings'): coaching_settings_get,

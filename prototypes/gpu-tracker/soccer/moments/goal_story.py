@@ -76,6 +76,8 @@ TOP_IMPROVEMENTS = 4      # the conceding team's points shown (its loose balls a
 LOOSE_BEFORE_S = 6.0      # a loose ball is looked for this long before an attack that began with a turnover ...
 LOOSE_AFTER_S = 8.0       # ... and up to the scoring team's first possession, at most this long into the attack
 CONTACT_M = 1.5           # a player this close to the tracked ball had a chance to play it ...
+SUPPORT_M, SUPPORT_AROUND = 3.0, 2   # ... when another tracked sample within this many samples has him this close too
+LEVEL_M = 2.5             # a run ending with a defender this close is level with the line (the position error), not beyond it
 FREE_M, LOOSE_AROUND_S = 2.5, 1.0   # ... when within this long of it nobody placed was this close to the ball (it was loose)
 CAUGHT_FROM_M = 30.0      # the ball won this far or farther from the conceding team's goal ...
 CAUGHT_MAX = 1            # ... with this many of its outfield players or fewer between the ball and its goal: caught high
@@ -273,6 +275,14 @@ class Story:
                 return p[0], p[1], 'carrier'
         return None
 
+    def _tracked_near(self, s, before, after):
+        """The sample nearest s, from `before` samples before it to `after` after, with the ball tracked; else None."""
+        d = self.d
+        for k in sorted(range(max(0, s-before), min(d.samples-1, s+after)+1), key=lambda k: abs(k-s)):
+            if d.ballState[k] == 1 and np.all(np.isfinite(d.ball[k])):
+                return k
+        return None
+
     def _measure(self):
         d, ctx = self.d, self.ctx
         a = self.attack
@@ -438,8 +448,11 @@ class Story:
         # the conceding players beaten in the decisive phase: goal-side when it began, behind the ball at its end
         dec = next((ph for ph in self.phases if ph['key'] == 'decisive'), None)
         if dec is not None:
+            # against the TRACKED ball (a bridged one is no evidence of who is behind it; at the end, before the strike)
             sa, sb = d.sample_at(dec['t0']), d.sample_at(dec['t1'])
-            ba, bb = self._ball(sa), self._ball(sb)
+            ka, kb = self._tracked_near(sa, 2, 2), self._tracked_near(sb, 2, 0)
+            ba = (float(d.ball[ka][0]), float(d.ball[ka][1])) if ka is not None else None
+            bb = (float(d.ball[kb][0]), float(d.ball[kb][1])) if kb is not None else None
             if ba and bb and d.calibrated[sa] and d.calibrated[sb]:
                 rows_a, pids_a = ctx.players(sa, outfield=True, team=self.opp)
                 da = ctx.depth(d.x[rows_a], sa)
@@ -733,8 +746,8 @@ class Story:
             dist = np.hypot(d.x[rows]-b[0], d.y[rows]-b[1])
             for k in np.flatnonzero(dist <= CONTACT_M):
                 pid = int(pids[k])
-                if pid == loser:
-                    continue
+                if pid == loser or not self._contact_supported(s, pid):
+                    continue                          # (one detection beside him, the ball elsewhere either side: no contact)
                 if pid not in contacts or dist[k] < contacts[pid][0]:
                     contacts[pid] = (float(dist[k]), t)
         if not contacts:
@@ -748,6 +761,19 @@ class Story:
         self._add('conceded', 'loose_ball_lost', last_t, self._phase_of(last_t) or 'buildup', 'tracking', 'measured', params,
                   [pid for pid, _ in order])
         self._add('scored', 'won_loose_ball', t_won, 'buildup', 'possession estimate', 'estimated', params, [won] if won is not None else [])
+
+    def _contact_supported(self, s, pid):
+        """Is a contact at sample s backed by another tracked ball sample within SUPPORT_AROUND samples with the player
+        within SUPPORT_M of it?"""
+        from .detectors import common as cm
+        d, n = self.d, 0
+        for k in range(max(0, s-SUPPORT_AROUND), min(d.samples-1, s+SUPPORT_AROUND)+1):
+            if d.ballState[k] != 1:
+                continue
+            q = cm.where(d, k, pid)
+            if q and math.hypot(q[0]-float(d.ball[k][0]), q[1]-float(d.ball[k][1])) <= SUPPORT_M:
+                n += 1
+        return n >= 2
 
     def _caught_high(self):
         """When the scoring team won the ball far from the conceding team's goal, how many of that team's outfield players
@@ -898,6 +924,8 @@ class Story:
                     f"before {what} (possession estimate){third}.")
         if k == 'run_beyond':
             where = 'beyond the last outfield defender' if p['beyond'] else 'ahead of the ball'
+            if p['beyond'] and _num(p.get('nearestM')) and p['nearestM'] < LEVEL_M:
+                where = f"level with the last outfield defender (one within {max(1.0, p['nearestM']):.0f} m of him)"
             nxt = ', then was the next player on the ball' if p['next'] else ''
             return (f"{self._who(names, p['pid'])}'s run: about {p['metres']:.0f} m towards goal at {p['speed']:.0f} m/s, ending "
                     f"{where}{nxt}.")
@@ -953,7 +981,7 @@ class Story:
             who = [f"{self._who(names, c['pid'])} ({c['distM']:.0f} m from it at {clock(c['t'])})" for c in p['contacts'][:3]]
             many = len(p['contacts']) > 1
             return (f"Loose ball not won: {' and '.join(who)} got within about a metre of the loose ball but did not keep it "
-                    f"or get it out of danger; {tw} came away with it at {clock(p['wonAt'])}.")
+                    f"or get it out of danger; {tw} came away with it by {clock(p['wonAt'])} (possession estimate).")
         if k == 'won_loose_ball':
             n = len(p['contacts'])
             who = f"{self._who(names, p['winner'])} " if p.get('winner') is not None else ''
@@ -964,8 +992,8 @@ class Story:
             when = (f"{tw} won the ball at {clock(p['wonAt'])} and at {clock(p['t'])}, with the ball {p['ballFromGoalM']:.0f} m "
                     f"from goal," if abs(p['t']-p.get('wonAt', p['t'])) >= .5 else
                     f"when {tw} won the ball {p['ballFromGoalM']:.0f} m from goal,")
-            line = (f"Caught too far forward: {when} {nobody} {ow} outfield player was between the ball and the goal (the camera "
-                    f"showed that space), so losing it left an open run")
+            line = (f"Caught too far forward: {when} {nobody} {ow} outfield player was between the ball and the goal (as far "
+                    f"as the camera showed that space), so losing it left an open run")
             if p.get('chaser') is not None:
                 line += (f"; {self._who(names, p['chaser'])} chased back at up to {p['speed']:.0f} m/s from {p['fromM']:.0f} m "
                          f"but got no closer than {p['closest']:.0f} m")
