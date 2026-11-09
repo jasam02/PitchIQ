@@ -23,7 +23,7 @@ import torch
 from ultralytics import YOLO, settings
 from torchvision.ops import nms
 from download_model import get_model
-from soccer import ball_path, imputation, labels, lens, pitch_model, registration, roster, stabilized, tracklets, visibility
+from soccer import ball_path, ball_track, imputation, labels, lens, pitch_model, registration, roster, stabilized, tracklets, visibility
 from soccer.identity import long_id
 from soccer.local import BotSortTracker
 from soccer.tracker import SoccerTracker, config_from
@@ -45,6 +45,8 @@ NEAR_FILL_SHARE = .3  # ... that no whole-frame person row covers this share of 
                       # (or one over two of) about 2 more, which cut their local tracks (amateur 3 118-182 s: 357 -> 524 local
                       # tracks; 38 sampled frames: 6 rows of 60 px or more that the other passes miss, 2 under it)
 BALL_TILE_PX = 800    # px: the ball tile side, shrunk to 640 (0.8x, at 1080p; scaled with a low-resolution source)
+BALLNET_MODEL = ROOT/'models'/'ballnet.pt'   # the ball model (soccer/ballnet.py, tools/ballnet_train.py) a run uses when the
+                      # setting ballModel is on: BallNet over every frame replaces the final ball path (BALL_TRACKING.md)
 # The ball candidates' source, the last column of the rows handed to the tracker (diagnostic: no decision reads it).
 BALL_FROM_PASSES, BALL_FROM_TILES, BALL_FROM_CROP = 0.0, 1.0, 2.0
 # BGR; the same colours as the review page.
@@ -696,9 +698,23 @@ def run(video_path, output, config, progress, cancelled, previous=None, resource
     t0 = clock()
     ball_report = finalize_ball(frames, tracker, timeline)
     timing['offlineBall'] += clock()-t0
+    ballnet_report = None
+    ballnet_model = ballnet_path(config)
+    if config.get('ballModel') and ballnet_model is None:
+        # The setting is on but the model cannot run: say so (the usual ball path is kept), never silently.
+        why = 'no CUDA GPU' if not torch.cuda.is_available() else f'the model file is missing ({BALLNET_MODEL})'
+        ballnet_report = {'skipped': why}
+        progress({'stage': f'Ball model (BallNet) is on but skipped: {why}; the usual ball path is kept'})
+    if ballnet_model is not None and not cancelled():
+        progress({'stage': 'Finding the ball with the ball model (BallNet) and decoding its path'})
+        t0 = clock()
+        ballnet_report = finalize_ballnet(frames, tracker, timeline, video_path, ballnet_model)
+        timing['offlineBallNet'] += clock()-t0
     progress({'stage': 'Writing global identities and tracking data'})
     t0 = clock()
     report = build_report(frames, tracker, meta, gpu, config, time.perf_counter()-started, cancelled(), previous, ball_report, identity_report)
+    if ballnet_report is not None:
+        report['summary']['ball']['ballnet'] = ballnet_report
     report['summary']['pitch']['propagatedFrames'] = propagated
     report['summary']['pitch']['farTilePasses'] = far_passes
     report['summary']['detection'] = dict(tracker.detection) | {'farTilePasses': far_passes, 'localCropPasses': crop_passes,
@@ -749,6 +765,8 @@ def stage_timing(timing, frames, elapsed, rolled=0):
     out = {f'{k}MsPerFrame': round(1000*timing[k]/max(1, frames), 1) for k in online}
     out['onlineMsPerFrame'] = round(1000*sum(timing[k] for k in online)/max(1, frames), 1)
     out['offlineSeconds'] = {k: round(timing[k], 2) for k in ('offlineIdentities', 'offlinePitch', 'offlineBall', 'report')}
+    if timing['offlineBallNet']:
+        out['offlineSeconds']['offlineBallNet'] = round(timing['offlineBallNet'], 2)
     out['rollFrames'] = rolled
     out['rollSeconds'] = round(timing['roll'], 2)
     out['elapsedSeconds'] = round(elapsed, 2)
@@ -907,6 +925,77 @@ def finalize_ball(frames, tracker, timeline):
                 b['pitchSigma'] = [round(sigma[0], 1), round(sigma[1], 1)]
     tracker.events += report['events']
     tracker.events.sort(key=lambda e: e['time'])
+    return report
+
+
+def ballnet_path(config):
+    """The ball model file a run uses: the setting ballModel (true: models/ballnet.pt; a string: that file), when the file
+    exists and a CUDA GPU is present; else None (the final ball path is ball_path.py's, as before)."""
+    choice = config.get('ballModel')
+    if not choice:
+        return None
+    path = BALLNET_MODEL if choice is True or choice in ('auto', 'on', 'true') else Path(str(choice))
+    return path if path.is_file() and torch.cuda.is_available() else None
+
+
+_BALL_RUNNERS = {}
+
+
+def finalize_ballnet(frames, tracker, timeline, video_path, model_path):
+    """Offline pass 5 (setting ballModel): BallNet (soccer/ballnet.py) over every frame of the segment, its neighbours
+    carried into each frame with the camera motion the run estimated, and the path decoded over its peaks
+    (soccer/ball_track.py). Rewrites each frame's `ball` (ball_path.py's final path stays as `previous`); the ball's
+    pitch position comes from the registration's final homographies as in finalize_ball. Returns the report for
+    summary.ball.ballnet, or None."""
+    from soccer.ballnet_runner import BallRunner
+    log = tracker.emitted_log()
+    if len(log) != len(frames) or not frames:
+        return None
+    W, H = tracker.width, tracker.height
+    numbers = [f['frame'] for f in frames]
+    M = {}
+    for n, e in zip(numbers, log):
+        if e['M'] is not None and not e['cut']:
+            M[n] = np.asarray(e['M'], np.float64).reshape(3, 3)
+
+    def motion(source, target):
+        T = np.eye(3)
+        step = 1 if source < target else -1
+        for i in range(source, target, step):
+            k = i+1 if step == 1 else i
+            if k not in M:
+                return None
+            T = (M[k] if step == 1 else np.linalg.inv(M[k])) @ T
+        return T/T[2, 2]
+    key = str(model_path)
+    if key not in _BALL_RUNNERS:
+        _BALL_RUNNERS[key] = BallRunner(model_path)
+    runner = _BALL_RUNNERS[key]
+    t0 = time.perf_counter()
+    peaks = runner.run(video_path, numbers[0], numbers[-1], motion)
+    seconds = time.perf_counter()-t0
+    size = tracker.keyframes.size
+
+    def to_pitch(i, point):
+        entry = timeline[i] if timeline is not None and i < len(timeline) else None
+        if entry is None or entry.get('H') is None:
+            return None
+        p, _, _ = registration.position(entry['H'], size, point, entry['confidence'])
+        return p
+    motions = [(e['M'], e['reliable'], e['cut']) for e in log]
+    report = ball_track.finalize(frames, [peaks.get(n, []) for n in numbers], motions, W, H, to_pitch)
+    for i, f in enumerate(frames):
+        b = f['ball']
+        if b.get('pitch') and timeline is not None and i < len(timeline) and timeline[i].get('H') is not None:
+            _, c, sigma = registration.position(timeline[i]['H'], size, (b['center'][0]*W, min(1.0, b['center'][1]+b['box'][3]/2)*H), timeline[i]['confidence'],
+                                                None, timeline[i].get('disagreement'))
+            if c is not None:
+                b['pitchConfidence'] = c
+            if sigma is not None:
+                b['pitchSigma'] = [round(sigma[0], 1), round(sigma[1], 1)]
+    ball_track.velocities(frames, (size.length, size.width), min_confidence=ball_path.TRUSTED)   # where it is going: trusted pitch positions only
+    report['velocities'] = sum(1 for f in frames if f['ball'].get('pitchVelocity') is not None)
+    report.update(model=Path(model_path).name, seconds=round(seconds, 1), msPerFrame=round(1000*seconds/max(1, len(frames)), 1))
     return report
 
 

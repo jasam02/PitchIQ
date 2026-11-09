@@ -118,6 +118,10 @@ def validate(payload, meta):
                 'calibrations': sorted(marks, key=lambda a: a['time']), 'fieldFilter': bool(payload.get('fieldFilter', True)),
                 'touchlineMargin': margin, 'maxPerTeam': per_team, 'continueIdentities': bool(payload.get('continueIdentities', False)),
                 'debug': bool(payload.get('debug', True))}
+    if payload.get('ballModel'):
+        # The ball model (soccer/ballnet.py): BallNet finds the ball on every frame and replaces the final ball path
+        # (pipeline.finalize_ballnet). Stored only when on, so runs without it keep exactly their old settings and results.
+        settings['ballModel'] = True
     if 'detectBatch' in payload:
         # Frames per whole-frame detector call on the prefetch worker; the page does not set it (pipeline.DETECT_BATCH applies).
         settings['detectBatch'] = int(_number(payload, 'detectBatch', 1, 1, 16, 'Detector batch must be between 1 and 16 frames.'))

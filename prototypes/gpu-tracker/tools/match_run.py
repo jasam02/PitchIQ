@@ -49,7 +49,7 @@ def processing_settings(raw):
            'boundaries': raw.get('boundaries', []), 'calibrations': raw.get('calibrations', []),
            'fieldFilter': bool(raw.get('fieldFilter', True)), 'touchlineMargin': float(raw.get('touchlineMargin', .35)),
            'maxPerTeam': int(raw.get('maxPerTeam', 11)), 'debug': bool(raw.get('debug', True))}
-    for key in ('detectBatch', 'ballScanEvery', 'nearPass'):
+    for key in ('detectBatch', 'ballScanEvery', 'nearPass', 'ballModel'):
         if key in raw:
             out[key] = raw[key]
     return out

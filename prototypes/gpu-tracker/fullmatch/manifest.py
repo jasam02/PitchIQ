@@ -43,7 +43,7 @@ RESULT_GZIP_LEVEL = 6           # 8 CAN-ISL and broadcast segment results (70-93
 REQUIRED = ('identities.json', 'registration.json')   # and the result, plain or compressed (segment.json names it)
 # Settings that change what a segment run produces (the page's processing settings); start/seconds are the plan's.
 RESULT_SETTINGS = ('imageSize', 'ballTiles', 'boundaries', 'fieldFilter', 'touchlineMargin', 'maxPerTeam', 'debug',
-                   'detectBatch', 'ballScanEvery', 'nearPass')
+                   'detectBatch', 'ballScanEvery', 'nearPass', 'ballModel')
 ROLL_SECONDS = 15.0   # pipeline.ROLL_SECONDS: a keyframe this close to a segment's processed frames changes its run
 REPLACE_TRIES = 20
 TAIL_TOLERANCE = 30   # frames a period's last segment may end short of its owned end (see verify_artifact)

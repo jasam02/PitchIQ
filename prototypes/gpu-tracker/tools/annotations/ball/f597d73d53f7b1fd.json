@@ -1,0 +1,508 @@
+{
+"fps": 30.0,
+"frames": {
+"100": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1108,
+"y": 536.5
+},
+"112": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1231,
+"y": 546
+},
+"124": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1214.5,
+"y": 540
+},
+"136": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1194,
+"y": 538.5
+},
+"148": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1146,
+"y": 533
+},
+"160": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1005,
+"y": 535
+},
+"172": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 908.5,
+"y": 533
+},
+"184": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 837,
+"y": 538
+},
+"196": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 873,
+"y": 522.5
+},
+"208": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 922,
+"y": 519.5
+},
+"220": {
+"src": "eye",
+"state": "unsure"
+},
+"232": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 979.5,
+"y": 517.5
+},
+"244": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1002,
+"y": 516
+},
+"256": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 966,
+"y": 518
+},
+"268": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 950.5,
+"y": 518
+},
+"280": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 947.5,
+"y": 517.5
+},
+"292": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 945,
+"y": 514.5
+},
+"304": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 898.5,
+"y": 486.5
+},
+"316": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 854,
+"y": 524
+},
+"328": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 804.5,
+"y": 518.5
+},
+"340": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 754.5,
+"y": 506.5
+},
+"352": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 705.5,
+"y": 493
+},
+"364": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 706,
+"y": 479
+},
+"376": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 747.5,
+"y": 464.5
+},
+"388": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 793,
+"y": 447
+},
+"40": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 889.5,
+"y": 508.5
+},
+"400": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 844,
+"y": 433
+},
+"412": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 862,
+"y": 419
+},
+"424": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 882.5,
+"y": 405
+},
+"436": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 916,
+"y": 397.5
+},
+"448": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 908.5,
+"y": 382.5
+},
+"460": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 883,
+"y": 383.5
+},
+"472": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 847.5,
+"y": 390.5
+},
+"484": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 794.5,
+"y": 399
+},
+"496": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 803.5,
+"y": 439
+},
+"508": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 838.5,
+"y": 491
+},
+"52": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 884.5,
+"y": 511.5
+},
+"520": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 903.5,
+"y": 545
+},
+"532": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1019,
+"y": 594
+},
+"544": {
+"d": 10,
+"src": "eye",
+"state": "visible",
+"x": 1072.5,
+"y": 563
+},
+"556": {
+"d": 10,
+"src": "eye",
+"state": "visible",
+"x": 1081,
+"y": 536.5
+},
+"568": {
+"d": 10,
+"src": "eye",
+"state": "visible",
+"x": 1077.5,
+"y": 515
+},
+"580": {
+"d": 9,
+"src": "eye",
+"state": "visible",
+"x": 1118.5,
+"y": 487.5
+},
+"592": {
+"d": 9,
+"src": "eye",
+"state": "visible",
+"x": 1148,
+"y": 463
+},
+"604": {
+"d": 9,
+"src": "eye",
+"state": "visible",
+"x": 1170,
+"y": 448
+},
+"616": {
+"d": 9,
+"src": "eye",
+"state": "visible",
+"x": 1222,
+"y": 438
+},
+"628": {
+"d": 9,
+"src": "eye",
+"state": "visible",
+"x": 1248.5,
+"y": 414.5
+},
+"64": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 889,
+"y": 515.5
+},
+"640": {
+"src": "eye",
+"state": "unsure"
+},
+"652": {
+"src": "eye",
+"state": "unsure"
+},
+"664": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1150,
+"y": 418.5
+},
+"676": {
+"src": "eye",
+"state": "unsure"
+},
+"688": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1077,
+"y": 457
+},
+"700": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1069.5,
+"y": 478
+},
+"712": {
+"d": 5,
+"src": "eye",
+"state": "visible",
+"x": 1060.7,
+"y": 497.3
+},
+"724": {
+"src": "eye",
+"state": "unsure"
+},
+"736": {
+"d": 5,
+"src": "eye",
+"state": "visible",
+"x": 1063.3,
+"y": 521.3
+},
+"748": {
+"src": "eye",
+"state": "unsure"
+},
+"76": {
+"src": "eye",
+"state": "unsure"
+},
+"760": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 1113.5,
+"y": 523.8
+},
+"772": {
+"src": "eye",
+"state": "unsure"
+},
+"784": {
+"src": "eye",
+"state": "unsure"
+},
+"796": {
+"d": 7,
+"src": "eye",
+"state": "visible",
+"x": 1090.5,
+"y": 509.8
+},
+"808": {
+"d": 7,
+"src": "eye",
+"state": "visible",
+"x": 1026,
+"y": 503.8
+},
+"820": {
+"d": 7,
+"src": "eye",
+"state": "visible",
+"x": 997,
+"y": 507.8
+},
+"832": {
+"d": 6,
+"src": "eye",
+"state": "visible",
+"x": 993.5,
+"y": 512.3
+},
+"844": {
+"d": 6,
+"src": "eye",
+"state": "visible",
+"x": 994.5,
+"y": 513.3
+},
+"856": {
+"d": 6,
+"src": "eye",
+"state": "visible",
+"x": 998.5,
+"y": 515.3
+},
+"868": {
+"d": 6,
+"src": "eye",
+"state": "visible",
+"x": 1007.5,
+"y": 517.3
+},
+"88": {
+"d": 8,
+"src": "eye",
+"state": "visible",
+"x": 966.5,
+"y": 525.5
+},
+"880": {
+"d": 6,
+"src": "eye",
+"state": "visible",
+"x": 1017.5,
+"y": 517
+},
+"892": {
+"d": 6,
+"src": "eye",
+"state": "visible",
+"x": 1031.5,
+"y": 520
+},
+"904": {
+"d": 6,
+"src": "eye",
+"state": "visible",
+"x": 1044.5,
+"y": 523
+},
+"916": {
+"d": 6,
+"src": "eye",
+"state": "visible",
+"x": 1055,
+"y": 523
+},
+"928": {
+"d": 6,
+"src": "eye",
+"state": "visible",
+"x": 1060.5,
+"y": 521.5
+}
+},
+"height": 1080,
+"note": "Veo youth clip (a different match and pitch from the training match): every 12th frame 40-928, labelled by eye by Claude on 2026-11-09 from zoomed tiles. state visible: ball centre x, y (source px, ~+-3 px), d diameter; unsure: not decided (excluded from scoring). TEST ONLY: never train or tune on this video.",
+"split": "test",
+"video": "f597d73d53f7b1fd",
+"width": 1920
+}

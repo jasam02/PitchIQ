@@ -1006,7 +1006,7 @@ def segment_config(settings, synthetic=()):
     out['boundaries'] = list(settings.get('boundaries') or [])
     out['calibrations'] = sorted(list(settings.get('calibrations') or [])+[dict(k) for k in synthetic], key=lambda c: float(c['time']))
     out['continueIdentities'] = False
-    for key in ('detectBatch', 'ballScanEvery', 'nearPass'):
+    for key in ('detectBatch', 'ballScanEvery', 'nearPass', 'ballModel'):
         if key in settings:
             out[key] = settings[key]
     return out
