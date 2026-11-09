@@ -40,7 +40,8 @@ ZONE_RANK = {'inside': 0, 'unknown': 1, 'boundary': 2, 'outside': 3}
 
 REJECT_TEXT = {'outside-pitch': 'REJECTED: OUTSIDE PITCH', 'audience': 'REJECTED: AUDIENCE',
                'implausible-size': 'REJECTED: SIZE', 'low-confidence': 'REJECTED: LOW PLAYER CONFIDENCE',
-               'unconfirmed-far': 'REJECTED: FAR DETECTION NOT CONFIRMED', 'unconfirmed-crop': 'REJECTED: CROP DETECTION AWAY FROM THE PREDICTION'}
+               'unconfirmed-far': 'REJECTED: FAR DETECTION NOT CONFIRMED', 'unconfirmed-crop': 'REJECTED: CROP DETECTION AWAY FROM THE PREDICTION',
+               'overlay': 'REJECTED: ON A BURNED-IN OVERLAY'}
 FAR_CONTINUE = .05       # frame heights beyond an uncertain (not painted) far edge within which feet continuing a tracked person count as 'boundary'
 
 

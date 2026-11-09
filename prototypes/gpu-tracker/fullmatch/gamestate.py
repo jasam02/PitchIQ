@@ -470,8 +470,8 @@ def analyse(data, possession, halftime_settings, index, people=None, places=None
     ends, begins = [], []
     for i, p in enumerate(data.people):
         f = p['id']
-        if f in excluded or keeper_of.get(f) or team_of.get(f) not in ('A', 'B'):
-            continue
+        if f in excluded or p.get('anonymous') or keeper_of.get(f) or team_of.get(f) not in ('A', 'B'):
+            continue   # an anonymous player (soccer/moments/data.py) is one track: its first and last sight are not a person's
         rows = np.flatnonzero(data.pid == i)
         if not len(rows):
             continue

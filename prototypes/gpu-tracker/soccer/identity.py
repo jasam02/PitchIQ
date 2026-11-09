@@ -62,7 +62,7 @@ import numpy as np
 from .appearance import Sample, add_to_gallery, batch_similarity, compare, decode_descriptor, embedding_cosine, encode_descriptor
 from .geometry import clamp, edge_of, iou
 from .roles import RoleDecision, RoleEvidence, decide_role
-from .teams import role_label
+from .teams import EMB_CLEAR, role_label
 
 # Final re-ID score weights, re-normalized over the components known for a pair.
 REID_WEIGHTS = {'appearance': .35, 'uniform': .1, 'spatial': .3, 'movement': .15, 'temporal': .1}
@@ -995,6 +995,8 @@ class IdentityManager:
         """A kit vote clearly (not loosely: well inside that team's colour spread) for this team."""
         if vote.team != team:
             return False
+        if vote.by_appearance:   # the match kits' appearance decided it (soccer/teams.kit_vote): its lead says how clearly
+            return vote.lead >= EMB_CLEAR
         limit = min(.5, 2.5*model.team_spread(team)+.1)
         return (vote.dist_a if team == 'A' else vote.dist_b) < .8*limit
 
@@ -2852,6 +2854,8 @@ class IdentityManager:
         if len(votes) < .5*len(kits):
             return True
         team = Counter(v.team for v in votes).most_common(1)[0][0]
+        if all(v.by_appearance for v in votes):   # decided by the match kits' appearance: loose when barely
+            return float(np.mean([v.lead for v in votes if v.team == team])) < EMB_CLEAR
         limit = min(.5, 2.5*model.team_spread(team)+.1)
         mine = [v.dist_a if team == 'A' else v.dist_b for v in votes if v.team == team]
         return sum(mine)/len(mine) >= .8*limit

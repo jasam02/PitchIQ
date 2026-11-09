@@ -2,6 +2,9 @@
 
     GET  /api/match                  the open video's matches, the one being processed, the resumable one, the computer
     POST /api/match/plan             what a full match would be: periods, segments, workers, estimated time, disk, calibration
+    POST /api/match/kits/find        {start, end, halftime, settings}: the match's kits (fullmatch/kits.py), on a thread,
+                                     into runs/<video>/kits.json; GET /api/match/kits: where that is
+    POST /api/match/kits/choice      {use?, swap?}: use them for every segment of the next match / swap A and B
     POST /api/match/start            plan and start it (the processing settings and keyframes are the dock's, validated like a run)
     POST /api/match/pause            no new segments; the running ones finish and are kept
     POST /api/match/stop             cancel the running segments (they go back to pending); finished ones are kept
@@ -31,6 +34,7 @@ from pathlib import Path
 
 from flask import jsonify, request
 
+from . import kits as match_kits
 from . import manifest as mf
 from . import plan as planning
 from . import scheduler as sch
@@ -104,7 +108,11 @@ def register(app, context):
     def busy():
         s = active['scheduler']
         return s is not None and s.mode in ('running', 'pausing', 'stopping', 'assembling')
-    context['match_busy'] = busy
+    kit_jobs = {}    # video key -> {'state': 'finding' | 'error', 'progress', 'stage', 'error'}
+
+    def finding_kits():
+        return any(j.get('state') == 'finding' for j in kit_jobs.values())
+    context['match_busy'] = lambda: busy() or finding_kits()   # a Segment run would share the server's detector
 
     # A match the server left running (closed or crashed mid-run) is interrupted: resumable, not running.
     for path in runs.glob('*/matches/*/manifest.json'):
@@ -168,8 +176,122 @@ def register(app, context):
                     'disk': {'needed': needed, 'free': free, 'ok': free > 1.2*needed,
                              'neededText': system.human_bytes(needed), 'freeText': system.human_bytes(free)},
                     'calibration': calibration_status(settings, segments, float(meta['fps']), discovery),
+                    'kits': kits_answer(v, periods),
                     'video': {k: meta[k] for k in ('name', 'duration', 'fps', 'frames', 'width', 'height')}}
         return v, periods, segments, settings, plan_out
+
+    # ---------- match kits (fullmatch/kits.py): one team kit model for the whole match, found before tracking ----------
+    def kits_stored(v):
+        try:
+            return json.loads((v.directory/'kits.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+
+    def same_periods(a, b):
+        return len(a) == len(b) and all(abs(float(x[0])-float(y[0])) <= 1.0 and abs(float(x[1])-float(y[1])) <= 1.0
+                                        for x, y in zip(a, b))
+
+    def kits_answer(v, periods=None):
+        """Where the video's match kits are: none, finding (progress), ready (swatches, votes, use, swapped), refused (the
+        reason), error; with periods, whether they were found for those periods (matchesPlan)."""
+        with lock:
+            job = dict(kit_jobs.get(v.key) or {})
+        if job.get('state') == 'finding':
+            return {'state': 'finding', 'progress': job.get('progress'), 'stage': job.get('stage')}
+        stored = kits_stored(v)
+        out = {'state': 'none'}
+        if stored and isinstance(stored.get('result'), dict):
+            r = stored['result']
+            out = {'state': 'ready' if r.get('model') else 'refused', 'use': bool(stored.get('use')) and bool(r.get('model')),
+                   'swapped': bool(stored.get('swapped')), 'periods': stored.get('periods'), 'swatches': r.get('swatches'),
+                   'votes': r.get('votes'), 'refusal': r.get('refused'), 'samples': r.get('samples'),
+                   'separation': r.get('separation'), 'created': stored.get('created'), 'appearance': r.get('appearance'),
+                   'overlays': r.get('overlays') or []}
+            if periods is not None:
+                out['matchesPlan'] = same_periods(stored.get('periods') or [], periods)
+        if job.get('state') == 'error':
+            out = out | {'state': 'error', 'error': job.get('error')}
+        return out
+
+    def chosen_kits(v, periods):
+        """The kits a match started now runs with: found for these periods and chosen by the user, else None."""
+        stored = kits_stored(v)
+        if not stored or not stored.get('use') or not (stored.get('result') or {}).get('model'):
+            return None
+        if not same_periods(stored.get('periods') or [], periods):
+            return None
+        return stored['result'] | {'swapped': bool(stored.get('swapped'))}
+
+    @app.get('/api/match/kits')
+    def match_kits_get():
+        v = context['video']()
+        if v is None:
+            return jsonify(state='none')
+        return jsonify(kits_answer(v))
+
+    @app.post('/api/match/kits/find')
+    def match_kits_find():
+        body = request.get_json(silent=True) or {}
+        try:
+            v = context['video']()
+            if v is None:
+                raise ValueError('Upload or open a video first.')
+            periods = parse_periods(body, v.meta)
+            settings = clean_settings(body, v.meta)
+            with lock:
+                if busy():
+                    raise ValueError('A full match analysis is running.')
+                if context['single_busy']():
+                    raise ValueError('A segment run is processing; wait for it or stop it first.')
+                if (kit_jobs.get(v.key) or {}).get('state') == 'finding':
+                    return jsonify(kits_answer(v, periods))
+                kit_jobs[v.key] = {'state': 'finding', 'progress': 0.0, 'stage': 'Loading the detector'}
+        except (ValueError, KeyError, TypeError) as error:
+            return jsonify(error=str(error)), 400
+        key, source, folder = v.key, v.source, v.directory
+        detail = int(settings.get('imageSize', 1280))
+
+        def progress(f, text):
+            with lock:
+                kit_jobs[key] = {'state': 'finding', 'progress': round(float(f), 3), 'stage': text}
+
+        def work():
+            try:
+                import pipeline
+                from download_model import get_model
+                resources = pipeline.RESOURCES.load(get_model())
+                result = match_kits.learn(source, [{'start': a, 'end': b} for a, b in periods], resources.detector, detail,
+                                          progress=progress, embedder=resources.appearance.embed)
+                mf.write_json(folder/'kits.json', {'version': match_kits.VERSION, 'periods': [[a, b] for a, b in periods],
+                                                   'result': result, 'use': bool(result.get('model')), 'swapped': False,
+                                                   'created': mf.now()})
+                with lock:
+                    kit_jobs.pop(key, None)
+            except Exception as error:   # noqa: BLE001 - reported to the page; the match can still run without kits
+                import traceback
+                traceback.print_exc()
+                with lock:
+                    kit_jobs[key] = {'state': 'error', 'error': f'The kits could not be found: {error}'}
+        threading.Thread(target=work, name='match-kits', daemon=True).start()
+        return jsonify(kits_answer(v, periods))
+
+    @app.post('/api/match/kits/choice')
+    def match_kits_choice():
+        body = request.get_json(silent=True) or {}
+        v = context['video']()
+        if v is None:
+            return jsonify(error='Upload or open a video first.'), 400
+        with lock:
+            stored = kits_stored(v)
+            if not stored or not (stored.get('result') or {}).get('model'):
+                return jsonify(error='No match kits were found for this video yet.'), 400
+            if 'swap' in body and bool(body['swap']) != bool(stored.get('swapped')):
+                stored['result'] = match_kits.swapped(stored['result'])
+                stored['swapped'] = bool(body['swap'])
+            if 'use' in body:
+                stored['use'] = bool(body['use'])
+            mf.write_json(v.directory/'kits.json', stored)
+        return jsonify(kits_answer(v))
 
     def matches_of(v):
         out = []
@@ -583,7 +705,8 @@ def register(app, context):
                                               out['padSeconds'], out['segmentSeconds'],
                                               extra={'estimate': out['estimate'], 'calibrationStatus': out['calibration'],
                                                      'discovery': {'mode': out['calibration']['discovery']['mode'],
-                                                                   'state': 'pending' if out['calibration']['discovery']['runs'] else 'off'}})
+                                                                   'state': 'pending' if out['calibration']['discovery']['runs'] else 'off'},
+                                                     'kits': chosen_kits(v, periods)})
                 # The dock's settings become the video's saved settings, as a Segment run's do.
                 saved = dict(settings) | {'start': float(v.defaults.get('start', 0)), 'seconds': float(v.defaults.get('seconds', 60))}
                 v.saved.write_text(json.dumps(saved, indent=2), encoding='utf-8')

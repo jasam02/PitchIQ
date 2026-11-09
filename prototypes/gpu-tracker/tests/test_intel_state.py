@@ -278,6 +278,34 @@ class Substitution(unittest.TestCase):
         self.assertNotEqual(subs[0]['outPerson'], subs[0]['inPerson'])
         self.assertEqual(subs[0]['confidence'], 'low')                  # a candidate for the coach
 
+    def test_an_anonymous_track_never_makes_a_substitution(self):
+        # the same scene, the player coming on an anonymous per-track person (soccer/moments/data.py)
+        m = S.Match(seconds=200.0)
+        a = m.team('A')
+        m.team('B')
+        s = m.scene
+        S.live(m, 10, 100)
+        S.live(m, 125, 200)
+        rm = a['RM']
+        s.pos[rm][s.k(100.0):s.k(110.0)] = [55.0, 66.0]
+        s.hide(rm, 110.0, 1e9)
+        new = m.person('A', 54.0, 66.5, 114.0, 120.0)
+        s.pos[new][s.k(120.0):] = s.pos[a['RCM']][s.k(120.0):]+np.array([2.0, 15.0])
+        S.dead(m, 100, 124, 'stoppage', 'A')
+        from fullmatch import gamestate, halftime as ht
+        data, index = m.build()
+        data.people[new]['anonymous'] = True
+        auto = persons.build_from(index, data, m.galleries(data), {})
+        people = persons.resolve(auto, [])
+        settings = ht.defaults(index)
+        ht.apply_to_data(data, index, settings)
+        possession = {'deadSpells': sorted(getattr(m, 'spells', []), key=lambda s: s['t0'])}
+        r = gamestate.analyse(data, possession, settings, index, people=people, places=people['places'])
+        self.assertEqual(events(r, 'SUBSTITUTION'), [])
+        data.people[new].pop('anonymous')
+        r = gamestate.analyse(data, possession, settings, index, people=people, places=people['places'])
+        self.assertEqual(len(events(r, 'SUBSTITUTION')), 1, 'the same person, not anonymous: the substitution')
+
 
 class Camera(unittest.TestCase):
     def test_a_camera_cut_is_not_a_stoppage(self):

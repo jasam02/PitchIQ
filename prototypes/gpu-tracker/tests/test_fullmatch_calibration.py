@@ -1,7 +1,8 @@
 """Full Match Mode's calibration discovery (fullmatch/calibration.py) on synthetic cameras, without a video.
 
 camera_of recovers a pinhole camera; the consensus ignores a minority of wrong cameras; discovery refuses without a
-majority camera and without an anchor that reaches MIN_OBS; the temporal rule drops an anchor that sits at the match
+majority camera and without an anchor that reaches MIN_OBS (unless one clear camera and agreeing neighbours keep them in
+the low-observability tier, which never applies where an anchor reaches MIN_OBS); the temporal rule drops an anchor that sits at the match
 camera but that no neighbour agrees with (and one with no neighbour at all), and a wrong registration never enters a
 keyframe's fusion; the keyframes lie inside their segment's
 processed frames, at most PER_SEGMENT, MIN_GAP_S apart, carry the frame's own timestamp, and calibration.solve takes
@@ -126,11 +127,75 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(index['uncovered'], [s['index'] for s in index['segments']])
 
     def test_nothing_reaching_min_obs_is_refused(self):
-        rows, pairs, _ = match_rows(60, observability=cal.MIN_OBS-.05)
+        rows, pairs, _ = match_rows(60, observability=cal.LOW_MIN_OBS-.05)
         index = cal.discover(rows, pairs, segments_for(60), FPS, W, H)
         self.assertIn('constrained well enough', index['refused'])
         self.assertEqual(index['keyframes'], [])
         self.assertEqual(cal.keyframes_for(index, 0), [])
+        self.assertNotIn('tier', index)
+
+    def test_low_observability_without_a_clear_camera_is_refused(self):
+        # a third of the anchors from a wrong camera: the consensus (about .67) passes CONSENSUS_SHARE, not LOW_OBS_SHARE
+        rows, pairs, _ = match_rows(60, wrong=set(range(0, 60, 3)), observability=cal.MIN_OBS-.2)
+        index = cal.discover(rows, pairs, segments_for(60), FPS, W, H)
+        self.assertLess(index['camera']['share'], cal.LOW_OBS_SHARE)
+        self.assertIn('constrained well enough', index['refused'])
+        self.assertEqual(index['keyframes'], [])
+
+
+class LowObservabilityTier(unittest.TestCase):
+    """Footage whose anchors never reach MIN_OBS (a Veo): one clear camera and agreeing neighbours keep them."""
+
+    def test_one_clear_camera_keeps_low_observability_anchors(self):
+        rows, pairs, truth = match_rows(60, observability=cal.MIN_OBS-.3)
+        index = cal.discover(rows, pairs, segments_for(60), FPS, W, H)
+        self.assertIsNone(index['refused'])
+        self.assertEqual(index['tier'], 'low-observability')
+        self.assertEqual(index['rules']['lowPosTolM'], cal.LOW_POS_TOL_M)
+        self.assertGreater(index['kept'], 40)
+        self.assertTrue(index['keyframes'])
+        for kf in index['keyframes']:
+            k = kf['frame']//STEP
+            self.assertLess(registration._disagreement(np.asarray(kf['H']), truth[k], W, H), .05)
+
+    def test_the_tier_keeps_only_the_match_camera(self):
+        rows, pairs, _ = match_rows(60, wrong={5, 17, 33}, observability=cal.MIN_OBS-.3)
+        index = cal.discover(rows, pairs, segments_for(60), FPS, W, H)
+        self.assertEqual(index['tier'], 'low-observability')
+        kept = {k[0] for k in index['keptAnchors']}
+        self.assertFalse(kept & {5*STEP, 17*STEP, 33*STEP}, 'a wrong camera is never kept')
+
+    def test_the_tier_needs_an_agreeing_neighbour(self):
+        rows, _, _ = match_rows(60, observability=cal.MIN_OBS-.3)
+        index = cal.discover(rows, [], segments_for(60), FPS, W, H)
+        self.assertIsNotNone(index['refused'])
+        self.assertNotIn('tier', index)
+
+    def test_a_lone_anchor_at_the_camera_is_kept_unfused(self):
+        # frame 30's neighbours never solved (no anchors there): it is lone; its camera is the match's
+        rows, pairs, truth = match_rows(60, observability=cal.MIN_OBS-.3)
+        for r in rows:
+            if 26 <= r['index']//STEP <= 34 and r['index']//STEP != 30:
+                r.update(ok=False, H=None)
+        index = cal.discover(rows, pairs, segments_for(60), FPS, W, H)
+        kept = {k[0]: k for k in index['keptAnchors']}
+        self.assertIn(30*STEP, kept)
+        self.assertEqual(kept[30*STEP][2], 0, 'kept with no agreeing neighbour')
+        self.assertGreaterEqual(index['lone'], 1)
+        self.assertEqual(index['rules']['lonePosTolM'], cal.LONE_POS_TOL_M)
+
+    def test_an_anchor_its_neighbours_contradict_is_not_lone(self):
+        # a drifted pitch (the camera passes, the pitch is 3 degrees off) among solved neighbours: they disagree
+        rows, pairs, _ = match_rows(60, drift={30}, observability=cal.MIN_OBS-.3)
+        index = cal.discover(rows, pairs, segments_for(60), FPS, W, H)
+        self.assertNotIn(30*STEP, {k[0] for k in index['keptAnchors']})
+
+    def test_anchors_reaching_min_obs_never_use_it(self):
+        rows, pairs, _ = match_rows(60)
+        index = cal.discover(rows, pairs, segments_for(60), FPS, W, H)
+        self.assertIsNone(index['refused'])
+        self.assertNotIn('tier', index, 'an index of the normal rules is written exactly as before')
+        self.assertNotIn('lowPosTolM', index['rules'])
 
     def test_anchors_no_neighbour_confirms_are_refused(self):
         rows, _, _ = match_rows(60)

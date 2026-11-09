@@ -23,6 +23,17 @@ so a moment can be drawn over the video without reading the views again.
 People: index -> {id, display, team, role}; corrections (merged / excluded / team) are applied on load (apply_corrections),
 so the cache does not depend on them.
 
+Anonymous players (a match whose segments ran with the match kits, fullmatch/kits.py: one locked team model, so a
+track's team means the same in every segment): a team player whose identity stayed unresolved ('A-?', 'B-?') is kept
+as an anonymous person per segment track, id '<team>-?s<segment>t<track>', display '<team>-?', 'anonymous': True. On the
+user's Veo match only 12-48% of the player detections of a segment (27.5% on average) became identities, and the team
+layers saw a few players per frame; their team labels were right once the teams were told apart by appearance (hand
+labels: 97% of the white players, 78% of the blue, none of the white called blue). Measured there (4-0, every goal and
+kick-off found by eye; not held out): the match state without them found 1 of the 4 goals and 1 of the 4 kick-offs after
+a goal (16% of the match UNKNOWN), with them 3 and 3 (11.7% UNKNOWN), the right team every time, no false goal and no
+substitution (the substitution rule leaves anonymous people out: one track is not a person coming on). A match
+without the match kits is read exactly as before (its fingerprint does not change).
+
 Only seen positions are used: a person the tracker carried without seeing them (evidence in UNSEEN), without a pitch
 position, with a pitch confidence under MIN_PITCH_CONF or an uncertainty over MAX_SIGMA_M is left out at that frame. A
 position whose identity was linked offline ('connected offline', 'reidentified', ...) was seen and is kept.
@@ -162,8 +173,9 @@ def _possession_samples(t, tables, runs):
 class _Collector:
     """Accumulates owned frames (people, ball, calibration, view) and turns them into the arrays."""
 
-    def __init__(self, length, width, roster):
+    def __init__(self, length, width, roster, anonymous=False):
         self.length, self.width = float(length), float(width)
+        self.anonymous = bool(anonymous)   # keep team players without an identity as anonymous per-track people
         self.ids = {}
         self.people = []
         self.roster = roster or {}
@@ -181,6 +193,8 @@ class _Collector:
             self.people.append({'id': key, 'display': known.get('display') or person.get('display') or key,
                                 'team': known.get('team') if known.get('team') in ('A', 'B') else person.get('team'),
                                 'role': known.get('role') or person.get('role')})
+            if person.get('anonymous'):
+                self.people[-1]['anonymous'] = True
         return i
 
     def add_frame(self, f, segment):
@@ -199,6 +213,9 @@ class _Collector:
                             BALL_CODES.get(ball.get('state'), 0), float(ball.get('confidence') or 0.0),
                             float(ball.get('pitchConfidence') or 0.0)))
         for p in f.get('people') or []:
+            if p.get('id') is None and self.anonymous and p.get('team') in ('A', 'B') and p.get('role') in ('PLAYER', 'GOALKEEPER') \
+                    and p.get('track') is not None:
+                p = dict(p, id=f"{p['team']}-?s{segment}t{p['track']}", display=f"{p['team']}-?", anonymous=True)
             if p.get('id') is None or p.get('role') not in ('PLAYER', 'GOALKEEPER'):
                 continue
             self.evidence[p.get('evidence')] += 1
@@ -311,7 +328,8 @@ def build_match(folder, progress=None):
     length, width = float(size.get('length') or 105.0), float(size.get('width') or 68.0)
     roster = {r['matchId']: {'display': r.get('display'), 'team': r.get('team'), 'role': r.get('role')}
               for r in index.get('roster') or []}
-    col = _Collector(length, width, roster)
+    anonymous = match_kits(folder)
+    col = _Collector(length, width, roster, anonymous)
     for seg in index['segments']:
         view = json.loads(gzip.decompress((asm/seg['view']).read_bytes()).decode('utf-8'))
         for f in view.get('frames') or []:
@@ -333,7 +351,18 @@ def build_match(folder, progress=None):
                            'shares': possession.get('shares'), 'engines': possession.get('engines')},
             'fingerprint': source_fingerprint(folder), 'evidence': dict(col.evidence),
             'buildSeconds': round(time.perf_counter()-started, 1)}
+    if anonymous:
+        meta['anonymousPlayers'] = sum(1 for p in col.people if p.get('anonymous'))
     return MatchData(arrays, col.people, meta)
+
+
+def match_kits(folder):
+    """Did the match's segments run with the match kits (its manifest's 'kits' with a locked model)?"""
+    try:
+        manifest = json.loads((Path(folder)/'manifest.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return bool(((manifest.get('kits') or {}).get('model') or {}).get('locked'))
 
 
 def source_fingerprint(folder):
@@ -350,6 +379,8 @@ def source_fingerprint(folder):
         h.update(f"{seg['view']}|{st.st_size}|{seg['cut0']}|{seg['cut1']}".encode())
     if (asm/'possession.json').is_file():
         h.update(hashlib.sha256((asm/'possession.json').read_bytes()).digest())
+    if match_kits(folder):   # only then: the fingerprint of any other match is what it always was
+        h.update(b'anonymous-players-1')
     return h.hexdigest()
 
 

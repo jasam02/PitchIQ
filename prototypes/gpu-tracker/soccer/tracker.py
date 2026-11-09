@@ -84,6 +84,31 @@ def config_from(settings):
     return Config(field, options, settings.get('boundaries', []), settings.get('calibrations', []), bool(settings.get('debug', True)))
 
 
+def _on_overlay(box, overlays):
+    """A normalized [x, y, w, h] box on a burned-in overlay: its centre inside one, or overlapping one by IoU .3."""
+    cx, cy = box[0]+box[2]/2, box[1]+box[3]/2
+    for o in overlays:
+        if o[0] <= cx <= o[0]+o[2] and o[1] <= cy <= o[1]+o[3]:
+            return True
+        w = max(0.0, min(box[0]+box[2], o[0]+o[2])-max(box[0], o[0]))
+        h = max(0.0, min(box[1]+box[3], o[1]+o[3])-max(box[1], o[1]))
+        union = box[2]*box[3]+o[2]*o[3]-w*h
+        if union > 0 and w*h/union >= .3:
+            return True
+    return False
+
+
+def refit_kits(model, ids, current, time):
+    """The team model after an evidence tick. current: {track id: (descriptor, detector class, zone)} of this frame.
+    A locked model (one kit model for the whole match, fullmatch/kits.py) keeps its two team kits, and its referee kit
+    when the match gave one: they are never refit from a segment's few shirts. Goalkeepers are learned either way."""
+    if model.locked:
+        model_ = model if model.referee is not None else with_referee(model, ids.referee_samples(model))
+        return with_keepers(model_, ids.keeper_samples())
+    model_ = fit_team_model(ids.team_samples(current, time), model)
+    return with_keepers(with_referee(model_, ids.referee_samples(model_)), ids.keeper_samples())
+
+
 def pixel_scale(height):
     """Source pixels per pixel of the 1080p footage the pixel constants were tuned on (far band, crops, the small-person
     size tolerance), for a source under LOW_RES_HEIGHT rows: there every person is a few pixels tall while the detector
@@ -145,6 +170,8 @@ class SoccerTracker:
         self.size = None
         self.ids = IdentityManager(config.options, (saved or {}).get('registry'))
         self.model = TeamModel.from_json((saved or {}).get('teams'))
+        # Burned-in overlays of the video (fullmatch/kits.fixed_overlays: the Veo watermark): normalized [x, y, w, h]
+        self.overlays = [list(map(float, o)) for o in (saved or {}).get('overlays') or [] if isinstance(o, (list, tuple)) and len(o) == 4]
         self.fit_at = -math.inf
         self.last_tick = -math.inf
         self.last_time = None
@@ -388,6 +415,10 @@ class SoccerTracker:
             if x2-x1 < 2 or y2-y1 < 2:
                 continue
             box = [float(x1/W), float(y1/H), float((x2-x1)/W), float((y2-y1)/H)]
+            if self.overlays and _on_overlay(box, self.overlays):
+                unconfirmed.append({'box': box, 'score': float(row[4]), 'reason': 'overlay',
+                                    'detail': 'on a burned-in overlay of the video (it stays put while the camera moves)'})
+                continue
             far = kinds[i] == 1
             # The whole-frame rows at the same spot as a tiny tile row: the same person, whose boxes' IoU is under the .3 of
             # pipeline.merge_far (a few pixels decide the IoU of a 13 px box).
@@ -545,8 +576,7 @@ class SoccerTracker:
                 descriptors[local_id] = app.describe(frame, xyxy[index], boxes_px, embeddings[index], grass)
         if tick and (not self.model.ready or time-self.fit_at >= 1 or time < self.fit_at):
             current = {lid: (descriptors.get(lid), tracked[i]['cls'], tracked[i]['zone']) for lid, i in matches}
-            model_ = fit_team_model(self.ids.team_samples(current, time), self.model)
-            self.model = with_keepers(with_referee(model_, self.ids.referee_samples(model_)), self.ids.keeper_samples())
+            self.model = refit_kits(self.model, self.ids, current, time)
             self.fit_at = time
         calibrated = self.keyframes.H is not None
         samples = []
@@ -574,7 +604,7 @@ class SoccerTracker:
             if descriptor is not None:
                 sample['descriptor'] = descriptor
                 if descriptor.quality >= MIN_VOTE_QUALITY:
-                    sample['vote'] = kit_vote(self.model, descriptor.jersey, descriptor.shorts)
+                    sample['vote'] = kit_vote(self.model, descriptor.jersey, descriptor.shorts, descriptor.embedding)
             samples.append(sample)
         # Where people stand: near a goal (and which), deepest towards a goal, isolated (role evidence).
         if tick:

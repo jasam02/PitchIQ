@@ -54,7 +54,27 @@ is the decoder's own timestamp of the frame (the pipeline applies a keyframe wit
 
 Refused, with no keyframe at all, when the pinhole anchors do not agree on one camera (CONSENSUS_SHARE of them within
 the tolerances: CAN-ISL .86, the broadcast .87; a moving or a multi-camera production splits them) or no kept anchor
-reaches MIN_OBS (the amateur and Veo footage): the plain reason tells the user to add keyframes.
+reaches MIN_OBS and the low-observability tier below keeps none either: the plain reason tells the user to add keyframes.
+
+The low-observability tier (tier 'low-observability' in the index), for footage whose anchors never reach MIN_OBS at
+all (a Veo: observability .20-.58, median .29, so rule 3 refused every one of its 523 anchors): when the camera
+consensus is LOW_OBS_SHARE or more, an anchor is kept with the camera rule tightened to LOW_POS_TOL_M / LOW_HEIGHT_TOL_M,
+a neighbour that agrees (rule 2 as above) and LOW_MIN_OBS. Measured on the user's Veo match (97.5 min, 2632 sampled
+frames, consensus share .916, the anchors' cameras .87 m from it at the median) against 6 hand keyframes carried to each
+anchor's frame by SIFT registration (the method above): the 15 kept anchors within 25 s of a keyframe were .22-1.94 m
+off (median .81 m, the 90th percentile over the frame 2.77 m at worst; the keyframes themselves fit their landmarks to
+.13-.63 m rms); the 5 it refused were 1.39-7.86 m off (no agreeing neighbour; two of them with their camera 8-13 m
+out), while the run's own per-segment calibration at the 6 keyframes was 1.6-26.2 m off (median 4.2 m). It keeps 399
+of the 523 anchors and reaches 68% of the match's seconds within REACH_S. It never applies where an anchor reaches
+MIN_OBS (CAN-ISL and the broadcast keep theirs by the rules above: their results do not change).
+A lone anchor (no sampled frame next to it solved, so no neighbour can agree) is kept in this tier too when its camera
+is within LONE_POS_TOL_M / LONE_HEIGHT_TOL_M of the consensus; it is never fused, so _choose takes it only for the
+seconds no other keyframe reaches. On the Veo match the kick-off after the 4th goal (80:46) had no kept anchor at all
+(the camera looked straight down the halfway line: 'the view is symmetric about the halfway line', 'observability 0')
+but a lone one at 80:59, its camera .01 m from the consensus. The 9 lone anchors farther than REACH_S from every
+keyframe, each registered directly (SIFT, the checks above) to every user keyframe whose view overlaps it, however
+far apart in time (the camera and the stands do not move: 80:59 registered to 19:48, 0.42 px), were .26-2.04 m off
+(80:59 .29-.48 m); the two measured lone anchors 5-13 m from the consensus 2.6 and 7.9 m.
 
 Cost (one process, OpenCV single-threaded as in a GPU worker, the machine shared with other runs): .37 s per sampled
 frame with its registrations (.27 s with OpenCV's own threads, as in a light worker): CAN-ISL's 2876 frames are 18 min
@@ -82,6 +102,11 @@ HEIGHT_TOL_M = 2.5     # ... and its height (good <= 1.45 m p95)
 AGREE_M = 1.0          # a neighbour's carried anchor within this (median metres over the frame) agrees (good: .05 m median)
 MIN_OBS = .6           # midfield's observability an anchor needs (false ones .21-.40; amateur and Veo <= .58)
 CONSENSUS_SHARE = .6   # pinhole anchors within the tolerances of the consensus, at least (CAN-ISL .86, broadcast .87)
+LOW_OBS_SHARE = .85    # the low-observability tier (no anchor reaches MIN_OBS): the consensus share it needs (the Veo .916)
+LOW_POS_TOL_M, LOW_HEIGHT_TOL_M = 4.0, 1.5   # ... its camera rule, tighter than POS_TOL_M / HEIGHT_TOL_M (Veo anchors .87 m
+                       # from the consensus at the median, 2.11 m at the 75th percentile; it costs 5 of 404 there)
+LOW_MIN_OBS = .2       # ... and the observability it still needs (the Veo's lowest anchor .202)
+LONE_POS_TOL_M, LONE_HEIGHT_TOL_M = 1.0, .3   # ... and the camera rule of an anchor no neighbour agrees with
 REACH_S = 25.0         # seconds a keyframe's calibration is counted to carry each way (measured 26.7 s back, above)
 PER_SEGMENT = 6        # synthetic keyframes per segment at most (a 186 s segment needs 4 at REACH_S)
 MIN_GAP_S = 20.0       # ... at least this far apart
@@ -378,9 +403,9 @@ def consensus(anchors):
     return (float(centre[0]), float(centre[1])), height, float(inside.mean()), len(pin)
 
 
-def _camera_ok(a, centre, elevation):
+def _camera_ok(a, centre, elevation, pos_tol=POS_TOL_M, height_tol=HEIGHT_TOL_M):
     c = a.get('camera')
-    return c is not None and math.hypot(c['position'][0]-centre[0], c['position'][1]-centre[1]) <= POS_TOL_M and abs(c['height']-elevation) <= HEIGHT_TOL_M
+    return c is not None and math.hypot(c['position'][0]-centre[0], c['position'][1]-centre[1]) <= pos_tol and abs(c['height']-elevation) <= height_tol
 
 
 def _graph(pairs):
@@ -490,6 +515,7 @@ def discover(rows, pairs, segments, fps, width, height, size=None, manual=()):
            'rules': {'posTolM': POS_TOL_M, 'heightTolM': HEIGHT_TOL_M, 'agreeM': AGREE_M, 'minObs': MIN_OBS, 'consensusShare': CONSENSUS_SHARE,
                      'manualReachS': MANUAL_REACH_S, 'perSegment': PER_SEGMENT, 'minGapS': MIN_GAP_S, 'reachS': REACH_S},
            'keyframes': [], 'segments': [], 'uncovered': [], 'keptAnchors': []}
+    tier = None
     found = consensus(anchors)
     kept, G, agree = {}, {}, {}
     if found is None:
@@ -505,6 +531,24 @@ def discover(rows, pairs, segments, fps, width, height, size=None, manual=()):
             if _camera_ok(a, centre, elevation) and a['agreements'] >= 1 and a['observability'] >= MIN_OBS:
                 kept[a['index']] = a
         best = max((a['observability'] for a in anchors if _camera_ok(a, centre, elevation)), default=0.0)
+        tier = 'normal' if kept else None
+        if not kept and best < MIN_OBS and share >= LOW_OBS_SHARE:   # footage whose anchors never reach MIN_OBS (a Veo)
+            solved = [bool(r.get('ok') and r.get('H') is not None) for r in rows]
+            position = {int(r['index']): k for k, r in enumerate(rows)}
+            reach = max(GAPS)
+            for a in anchors:
+                # lone: none of the sampled frames next to it (up to max(GAPS) each way) solved, so no neighbour could agree
+                # (a neighbour that solved and disagrees, or one its registration missed, is no reason to keep it)
+                k = position[a['index']]
+                lone = not any(solved[j] for j in range(max(0, k-reach), min(len(rows), k+reach+1)) if j != k)
+                if _camera_ok(a, centre, elevation, LOW_POS_TOL_M, LOW_HEIGHT_TOL_M) and a['observability'] >= LOW_MIN_OBS and \
+                        (a['agreements'] >= 1 or (lone and _camera_ok(a, centre, elevation, LONE_POS_TOL_M, LONE_HEIGHT_TOL_M))):
+                    kept[a['index']] = a
+            if kept:
+                tier = 'low-observability'
+                out['rules'].update(lowObsShare=LOW_OBS_SHARE, lowPosTolM=LOW_POS_TOL_M, lowHeightTolM=LOW_HEIGHT_TOL_M, lowMinObs=LOW_MIN_OBS,
+                                    lonePosTolM=LONE_POS_TOL_M, loneHeightTolM=LONE_HEIGHT_TOL_M)
+                out['lone'] = sum(1 for a in kept.values() if a['agreements'] == 0)
         if share < CONSENSUS_SHARE:
             out['refused'] = (f'The automatic anchors do not agree on one camera (only {share:.0%} of them within {POS_TOL_M:.0f} m and '
                               f'{HEIGHT_TOL_M} m of the most common position): not one fixed camera, or the automatic calibration '
@@ -518,6 +562,8 @@ def discover(rows, pairs, segments, fps, width, height, size=None, manual=()):
     out['kept'] = len(kept) if out['refused'] is None else 0
     if out['refused'] is None:   # the record: [frame, observability, agreeing neighbours] of every kept anchor
         out['keptAnchors'] = [[i, round(float(kept[i]['observability']), 3), int(kept[i]['agreements'])] for i in sorted(kept)]
+        if tier == 'low-observability':   # only then: an index the rules above make is written exactly as before
+            out['tier'] = tier
     neighbours = {i: {j for j, d in agree.get(i, ()) if d <= AGREE_M} for i in kept}   # fused: the agreeing kept neighbours
     chosen = {}
     for s in segments:

@@ -82,6 +82,45 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(int(arrays['possCarrier'][np.argmin(abs(t-40.4))]), 0)
 
 
+class AnonymousPlayersTests(unittest.TestCase):
+    """A match that ran with the match kits keeps team players without an identity as anonymous per-track people."""
+
+    def frames(self):
+        out = frames(20)
+        for f in out:
+            f['people'].append({'id': None, 'team': 'B', 'role': 'PLAYER', 'track': 17, 'state': 'uncertain', 'evidence': 'observed',
+                                'pitch': [.6, .5], 'pitchConfidence': .9, 'pitchSigma': [.4, .5], 'identityConfidence': 0.0,
+                                'box': [.5, .5, .01, .03]})
+            f['people'].append({'id': None, 'team': None, 'role': 'UNKNOWN', 'track': 18, 'state': 'candidate', 'evidence': 'observed',
+                                'pitch': [.3, .5], 'pitchConfidence': .9, 'pitchSigma': [.4, .5], 'box': [.3, .5, .01, .03]})
+        return out
+
+    def test_only_with_the_match_kits(self):
+        for anonymous, expect in ((False, ['A-01']), (True, ['A-01', 'B-?s3t17'])):
+            col = md._Collector(L, W, {}, anonymous)
+            for f in self.frames():
+                col.add_frame(f, 3)
+            self.assertEqual([p['id'] for p in col.people], expect)
+        self.assertTrue(col.people[1]['anonymous'])
+        self.assertEqual((col.people[1]['display'], col.people[1]['team']), ('B-?', 'B'))
+        self.assertNotIn('anonymous', col.people[0])
+
+    def test_the_manifest_decides_and_the_fingerprint_changes_only_then(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder/'assembly').mkdir()
+            (folder/'assembly'/'match.json').write_text(json.dumps({'segments': []}), encoding='utf-8')
+            self.assertFalse(md.match_kits(folder))
+            plain = md.source_fingerprint(folder)
+            (folder/'manifest.json').write_text(json.dumps({'kits': None}), encoding='utf-8')
+            self.assertFalse(md.match_kits(folder))
+            self.assertEqual(md.source_fingerprint(folder), plain)
+            (folder/'manifest.json').write_text(json.dumps({'kits': {'model': {'locked': True}}}), encoding='utf-8')
+            self.assertTrue(md.match_kits(folder))
+            self.assertNotEqual(md.source_fingerprint(folder), plain)
+
+
 class CorrectionsAndCacheTests(unittest.TestCase):
     def scene(self):
         s = ms.Scene(30, 'A')

@@ -132,6 +132,7 @@ const st = {
   acting: null,              // the action in flight: start, resume, pause, stop, open
   message: '', messageError: false,
   calSig: null,
+  kitsLive: null, kitsTimer: 0,   // the match kits while they are being found (GET /api/match/kits), else the plan's
   labels: null,              // the range selects' own texts, while the match panels relabel them
 };
 let dockMode = 'segment';
@@ -395,7 +396,7 @@ function paintPlan() {
   const sub = (text) => mk('span', 'sub', text), warn = (text) => mk('span', 'warn', text);
   if (!p) {
     const filler = [sub(st.planning ? 'Planning…' : st.planError ? 'Correct the setup to see the plan.' : '-')];
-    for (const id of ['mpPlanText', 'mpWorkersText', 'mpCal', 'mpEta', 'mpDisk']) dd(id, id === 'mpPlanText' ? filler : [sub('-')]);
+    for (const id of ['mpPlanText', 'mpWorkersText', 'mpCal', 'mpKits', 'mpEta', 'mpDisk']) dd(id, id === 'mpPlanText' ? filler : [sub('-')]);
     return;
   }
   dd('mpPlanText', [document.createTextNode(`${plural(p.segments, 'segment')} of up to ${spanText(p.segmentSeconds)} · ${spanText(p.matchSeconds)} of match`),
@@ -415,12 +416,114 @@ function paintPlan() {
   tool.title = 'Open the calibration keyframe tool (Advanced): mark four or more landmarks on a clear frame';
   calParts.push(mk('br'), tool);
   dd('mpCal', calParts);
+  paintKits();
   const e = p.estimate || {};
   dd('mpEta', [document.createTextNode(rangeText(e)), mk('br'),
     sub(`${e.basis === 'this computer' ? 'measured on this computer' : 'from the benchmark'}${isNum(e.fps) ? ` · ${e.fps} frames/s with ${plural(w.count || 1, 'worker')}` : ''}`)]);
   const d = p.disk || {};
   dd('mpDisk', d.ok === false ? [warn(`Needs about ${d.neededText}, only ${d.freeText} free: free some space before starting.`)] :
     [document.createTextNode(`needs about ${d.neededText || '-'}`), mk('br'), sub(`${d.freeText || '-'} free`)]);
+}
+// ---------- the match kits (fullmatch/kits.py): one team kit model for the whole match ----------
+function swatch(hex, label) {
+  const box = mk('span', 'mp-kit');
+  const chip = mk('i');
+  chip.style.cssText = `display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 6px 0 0;vertical-align:-2px;border:1px solid var(--border);background:${hex || 'transparent'}`;
+  box.append(chip, document.createTextNode(label));
+  box.style.marginRight = '14px';
+  return box;
+}
+function paintKits() {
+  const el = byId('mpKits');
+  if (!el) return;
+  const k = st.kitsLive || (st.plan && st.plan.kits) || {state: 'none'};
+  const sub = (text) => mk('span', 'sub', text), warn = (text) => mk('span', 'warn', text);
+  const busyNow = matchBusy() || pageBusy();
+  const find = (label) => {
+    const b = btn(label, findKits, 'quiet');
+    b.title = 'About a minute: each period\'s kick-off line-up (each team in its own half) teaches the two teams\' look; shirts sampled every 10 s of the match periods give the colours and the referees\' kit';
+    b.disabled = busyNow || !!st.planError || !st.plan;
+    return b;
+  };
+  const parts = [];
+  if (k.state === 'finding') {
+    parts.push(document.createTextNode(`Finding the kits${isNum(k.progress) ? ` · ${Math.round(100 * k.progress)}%` : ''}`), mk('br'), sub(k.stage || ''));
+  } else if (k.state === 'ready' && k.matchesPlan !== false) {
+    const sw = k.swatches || {}, v = k.votes || {};
+    const row = mk('span');
+    row.append(swatch(sw.A, 'Team A'), swatch(sw.B, 'Team B'), swatch(sw.referee, 'referees'));
+    parts.push(row, mk('br'));
+    const n = k.samples && k.samples.players;
+    parts.push(sub(`${isNum(n) ? `${n} shirts across the match` : 'Shirts across the match'}: ${Math.round(100 * (v.A || 0))}% matched A, ${Math.round(100 * (v.B || 0))}% B, ${Math.round(100 * (v.none || 0))}% neither. Check the colours: A and B are the match's letters.`), mk('br'));
+    const ap = k.appearance;
+    if (ap && ap.used) {
+      const starts = Object.values(ap.lineups || {}).filter((ts) => ts && ts.length).map((ts) => clockText(ts[0]));
+      parts.push(sub(`Teams told apart by their look, learned from the kick-off line-ups at ${starts.join(' and ')} (${(ap.shirts || []).join(' + ')} shirts).`), mk('br'));
+    } else if (ap && ap.refused) {
+      parts.push(warn(`Teams by shirt colour only: ${ap.refused}.`), mk('br'));
+    }
+    const ov = k.overlays || [];
+    if (ov.length) {
+      const where = (o) => { const b = o.box || [0, 0, 0, 0], cx = b[0] + b[2] / 2, cy = b[1] + b[3] / 2; return `${cy < .33 ? 'top' : cy > .67 ? 'bottom' : 'middle'} ${cx < .33 ? 'left' : cx > .67 ? 'right' : 'centre'}`; };
+      parts.push(sub(`Ignored: ${ov.length === 1 ? 'a burned-in overlay' : `${ov.length} burned-in overlays`} the detector took for a person (${[...new Set(ov.map(where))].join(', ')}: a watermark that stays put while the camera moves).`), mk('br'));
+    }
+    const use = mk('label');
+    const box = mk('input');
+    box.type = 'checkbox';
+    box.checked = !!k.use;
+    box.disabled = busyNow;
+    box.addEventListener('change', () => kitsChoice({use: box.checked}));
+    use.append(box, document.createTextNode(' Use for every segment'));
+    use.title = 'Every segment starts with these kits and never re-learns them (off: each segment learns its own, as before)';
+    const swap = btn('Swap A and B', () => kitsChoice({swap: !k.swapped}), 'quiet');
+    swap.disabled = busyNow;
+    parts.push(use, document.createTextNode(' '), swap, document.createTextNode(' '), find('Find again'));
+  } else if (k.state === 'ready') {
+    parts.push(sub('The kits were found for another match range or halftime.'), mk('br'), find('Find kits for this range'));
+  } else if (k.state === 'refused') {
+    parts.push(warn(`No match kits: ${k.refusal || 'the shirts did not split into two kits'}. Each segment learns its own.`), mk('br'), find('Try again'));
+  } else if (k.state === 'error') {
+    parts.push(warn(k.error || 'The kits could not be found.'), mk('br'), find('Try again'));
+  } else {
+    parts.push(sub('Each segment learns the two kits itself.'), mk('br'), find('Find kits for the whole match'));
+  }
+  el.replaceChildren(...parts);
+}
+async function findKits() {
+  readSetup();
+  if (validate()) { schedulePlan(0); return; }
+  try {
+    st.kitsLive = await api('/api/match/kits/find', requestBody());
+    paintKits();
+    pollKits();
+  } catch (error) {
+    st.kitsLive = {state: 'error', error: error.message || String(error)};
+    paintKits();
+  }
+}
+function pollKits() {
+  clearTimeout(st.kitsTimer);
+  st.kitsTimer = setTimeout(async () => {
+    try {
+      const k = await api('/api/match/kits');
+      if (k.state === 'finding') { st.kitsLive = k; paintKits(); pollKits(); return; }
+      st.kitsLive = k.state === 'error' ? k : null;
+    } catch (error) {
+      st.kitsLive = {state: 'error', error: error.message || String(error)};
+    }
+    st.planShown = null;   // the plan is asked again: its kits are the new ones
+    schedulePlan(0);
+  }, 1500);
+}
+async function kitsChoice(body) {
+  try {
+    await api('/api/match/kits/choice', body);
+  } catch (error) {
+    st.message = error.message || String(error); st.messageError = true;
+  }
+  st.kitsLive = null;
+  st.planShown = null;
+  schedulePlan(0);
 }
 function stat(label, value, note, cls) {
   const box = mk('div', 'mp-stat' + (cls ? ' ' + cls : ''));

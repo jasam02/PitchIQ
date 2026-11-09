@@ -161,7 +161,8 @@ def digest(segment, result, snapshot, pad):
     return {'index': segment.index, 'period': segment.period, 'own0': segment.own0, 'own1': segment.own1,
             'proc0': segment.proc0, 'proc1': segment.proc1, 'entries': entries, 'owned': dict(owned), 'head': head, 'tail': tail,
             'galleries': galleries, 'together': together,
-            'kit': {'learned': bool(teams.get('learned')), 'a': teams.get('a'), 'b': teams.get('b'), 'samples': teams.get('samples', 0)},
+            'kit': {'learned': bool(teams.get('learned')), 'a': teams.get('a'), 'b': teams.get('b'), 'samples': teams.get('samples', 0),
+                    'locked': bool(teams.get('locked'))},
             'goalEnds': (result.get('tactical') or {}).get('goalEnds') or {}, 'fps': float((result.get('video') or {}).get('fps') or 25.0),
             'pitchSize': (result.get('tactical') or {}).get('pitchSize') or {'length': 105.0, 'width': 68.0}}
 
@@ -251,6 +252,11 @@ def team_mapping(digests, boundaries):
     by_index = {d['index']: d for d in digests}
     for d in digests:
         i = d['index']
+        if d['kit'].get('locked'):
+            # The segment ran with the match's kits (fullmatch/kits.py): its A and B are the match's by construction.
+            out[i] = {'swap': False, 'method': 'locked'}
+            update(d, False)
+            continue
         b = boundaries.get(i)   # the boundary with the previous segment, if they share frames
         decided = None
         if b is not None:

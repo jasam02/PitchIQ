@@ -46,6 +46,7 @@ from pathlib import Path
 
 import psutil
 
+from . import kits as match_kits
 from . import manifest as mf
 from . import system
 
@@ -386,7 +387,8 @@ class MatchScheduler:
         return {'key': entry['key'], 'index': index, 'matchId': self.manifest.data['matchId'],
                 'source': self.manifest.data['source']['path'], 'frames': int(video['frames']), 'fps': float(video['fps']),
                 'proc0': entry['proc0'], 'proc1': entry['proc1'], 'own0': entry['own0'], 'own1': entry['own1'],
-                'config': segment_config(self.manifest.data['settings'], self.synthetic_keyframes(index)), 'previous': self.seeds,
+                'config': segment_config(self.manifest.data['settings'], self.synthetic_keyframes(index)),
+                'previous': match_kits.seed(self.seeds, self.manifest.data.get('kits')),
                 'folder': str(folder), 'partial': str(partial)}
 
     # ---- calibration discovery ----------------------------------------------------------------------------------
@@ -544,6 +546,8 @@ class MatchScheduler:
             state = 'refused' if index.get('refused') else 'complete'
             summary = {'sampled': index.get('sampled'), 'anchors': index.get('anchors'), 'kept': index.get('kept'),
                        'camera': index.get('camera'), 'refused': index.get('refused'), 'keyframes': len(index.get('keyframes') or [])}
+            if index.get('tier'):   # the low-observability tier (calibration.py); absent otherwise, as before
+                summary['tier'] = index['tier']
         except Exception as error:   # noqa: BLE001 - discovery is an aid: the match goes on without it
             self._log(f'calibration discovery failed: {type(error).__name__}: {error}\n{traceback.format_exc()}')
             self.errors.append({'at': mf.now(), 'kind': 'discovery', 'error': f'calibration discovery failed: {error}'})
@@ -593,6 +597,10 @@ class MatchScheduler:
         else:
             status['note'] = (f'{sum(discovered.values())} automatic keyframes in {len(discovered)} segments; {len(both)} of {total} segments are anchored.'
                               + (f' {total-len(both)} rely on the per-segment calibration.' if total > len(both) else ''))
+            if (d.get('summary') or {}).get('tier') == 'low-observability':
+                status['note'] += (' The anchors were scored low (a Veo or a pole camera), so they were kept by the camera position and an agreeing'
+                                   ' neighbour only: about 1 m accurate near the centre circle, more towards the goals. Keyframes at the penalty'
+                                   ' boxes help most.')
         self.manifest.data['calibrationStatus'] = status
 
     def _handle(self, worker, message):
