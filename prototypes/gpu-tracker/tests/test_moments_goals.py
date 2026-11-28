@@ -28,6 +28,8 @@ Run: python -m unittest test_moments_goals        (from this directory)
 """
 import unittest
 
+import numpy as np
+
 import moments_synth as ms
 from soccer.moments import engine as en
 from soccer.moments import goals as gl
@@ -291,7 +293,9 @@ class RestartTests(unittest.TestCase):
         (g,), data = analyse(s, match_state([(51.5, 'A')], timeline, [restart]))
         self.assertEqual((g.kind, g.restart['type']), ('penalty', 'PENALTY_KICK'))
         self.assertIn('Scored from the penalty spot: the ball was still on the penalty mark before the kick.', words(g, data, 'scored'))
-        self.assertTrue(words(g, data, 'conceded')[0].startswith('Gave away a penalty.'))
+        # the play that won it: when play stopped for it (the stop before the restart; audit COA-12)
+        self.assertTrue(words(g, data, 'conceded')[0].startswith('Gave away a penalty around 00:30, when play stopped.'),
+                        words(g, data, 'conceded'))
         # the ball still on the mark at the other end (the scoring team's own penalty area): no penalty
         s, a, b = set_piece_scene()
         s.ball[s.k(45):s.k(50)] = [gl.PENALTY_MARK_M, 34.0]
@@ -360,6 +364,58 @@ class PenaltyLayoutTests(unittest.TestCase):
         self.assertEqual(conceded, [f"Gave away a penalty around 00:25: by PitchIQ's estimate of who had the ball, the attack "
                                     f"stopped there with {named(data, taker)} on the ball deep in the box. The contact itself "
                                     f"can't be seen on the tracking, so it's worth checking on the video."])
+
+    def test_the_kick_is_when_the_ball_leaves_the_mark(self):
+        # the layout stops being seen at 45 s (the striker runs into the box) but the ball stays on the mark until 47 s:
+        # the kick is when it leaves (amateur 76:38: 76:31 was said, the ball left the mark at 76:37.5; audit COA-12)
+        s, a, b = penalty_scene()
+        on = slice(s.k(40.0), s.k(47.2))
+        s.ball[on] = [105.0-gl.PENALTY_MARK_M, 34.0]
+        s.ball_state[on] = 1
+        fly = slice(s.k(47.2), s.k(47.8))
+        s.ball[fly] = np.linspace([97.0, 34.0], [104.5, 34.5], fly.stop-fly.start)
+        s.ball_state[fly] = 1
+        (g,), data = analyse(s, match_state([(47.8, 'A')]))
+        self.assertEqual((g.kind, g.restart['how']), ('penalty', 'layout'))
+        self.assertAlmostEqual(g.restart['t'], 47.0, delta=.21)
+        self.assertEqual(g.t_in, g.restart['t'])
+        self.assertEqual(g.start, 40.0, 'the players lined up from 40 s')
+        # the ball not seen on the mark: the layout's end, as before
+        s, a, b = penalty_scene()
+        (g,), data = analyse(s, match_state([(47.8, 'A')]))
+        self.assertEqual(g.restart['t'], 45.0)
+
+    def test_the_foul_is_when_play_stopped_for_it(self):
+        # play stopped at 27 s; a short spell the state calls IN_PLAY while the players line up (39-45 s) does not hide
+        # it; the scoring team's last loss 85 s earlier is not the foul (amateur: 74:06 said, play stopped at 75:31.3)
+        timeline = [{'t0': 10.0, 't1': 27.0, 'state': 'IN_PLAY'}, {'t0': 27.0, 't1': 39.0, 'state': 'POSSIBLE_STOPPAGE'},
+                    {'t0': 39.0, 't1': 45.2, 'state': 'IN_PLAY'}, {'t0': 45.2, 't1': 70.0, 'state': 'OUT_OF_PLAY'}]
+        s, a, b = penalty_scene()
+        (g,), data = analyse(s, match_state([(45.8, 'A')], timeline))
+        self.assertEqual((g.foul['t'], g.foul['how'], g.foul['who']), (27.0, 'stoppage', None))
+        self.assertIn('Won a penalty: play stopped for it around 00:27.', words(g, data, 'scored'))
+        self.assertTrue(words(g, data, 'conceded')[0].startswith('Gave away a penalty around 00:27, when play stopped.'),
+                        words(g, data, 'conceded'))
+        # a loss of the ball by the scoring team just before play stopped names the foul, as before
+        taker = s.people[a['LS']]['id']
+        record = rec2([(10, 25, 'A', taker)], [change('A', 'B', 25.0, 27.0, lost_by=taker)])
+        (g,), data = analyse(s, match_state([(45.8, 'A')], timeline), record)
+        self.assertEqual((g.foul['t'], g.foul.get('how')), (25.0, None))
+        # ... but not one long before it
+        record = rec2([(10, 12, 'A', taker)], [change('A', 'B', 12.0, 14.0, lost_by=taker)])
+        (g,), data = analyse(s, match_state([(45.8, 'A')], timeline), record)
+        self.assertEqual((g.foul['t'], g.foul['how']), (27.0, 'stoppage'))
+
+    def test_the_stoppage_reaches_back_three_minutes_at_most(self):
+        # CAN-ISL 69:40: a low-confidence 'possible stoppage' row from 65:11 over open play, then replays from 68:02 to
+        # the layout at 69:35.4 (play stopped at about 67:53): the foul is put at 68:02, not 4.4 minutes back
+        rows = [{'t0': 3800.0, 't1': 3911.0, 'state': 'IN_PLAY'}, {'t0': 3911.0, 't1': 4082.0, 'state': 'POSSIBLE_STOPPAGE'},
+                {'t0': 4082.0, 't1': 4175.4, 'state': 'UNKNOWN'}, {'t0': 4175.4, 't1': 4180.4, 'state': 'OUT_OF_PLAY'}]
+        self.assertEqual(gl.Goal._stop_before(rows, 4175.4), 4082.0)
+        self.assertEqual(gl.Goal._stop_before(rows[:2]+[{'t0': 4082.0, 't1': 4175.4, 'state': 'IN_PLAY'}], 4175.4), None,
+                         'a stoppage that ended over 20 s before')
+        self.assertEqual(gl.Goal._stop_before([{'t0': 0.0, 't1': 100.0, 'state': 'IN_PLAY'},
+                                               {'t0': 100.0, 't1': 105.0, 'state': 'OUT_OF_PLAY'}], 106.0), None, 'too short')
 
     def test_no_penalty_when_the_layout_is_short_or_a_defender_is_in_the_box(self):
         s, a, b = penalty_scene(held=(44.6, 45.0))

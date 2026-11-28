@@ -88,6 +88,12 @@ OTHERS_MIN = 4            # placed people besides the keeper and the taker for a
 PEN_SLACK_M = 1.5         # position error allowed at the penalty area's edge and at the 9.15 m
 PEN_DISTANCE_M = 9.15
 FOUL_LOOK_S = 300.0       # the play that won a penalty is looked for this far back
+SPOT_LOOK_S = 20.0        # a penalty's ball is followed on the mark this long after the players' layout ended: the kick
+                          # is when it leaves the mark (audit COA-12)
+FOUL_STOP_MIN_S = 10.0    # the stoppage a penalty's foul caused: a spell of no play this long or longer ...
+FOUL_STOP_GAP_S = 20.0    # ... ending no more than this before the players' layout (or around it) ...
+FOUL_STOP_MAX_S = 180.0   # ... and reaching back no more than this from it (a low-confidence stoppage row can run over play)
+FOUL_NEAR_S = 10.0        # the scoring team's last loss of the ball this long before that stoppage names the foul
 TURNOVER_GAP_S = 4.0      # the conceding team's possession followed this soon by the scoring team's: the ball changed hands
 UNMARKED_M = 3.0          # the last player on the ball with no defender this close was free
 NO_PRESSURE_M = 5.0       # the nearest defender to the ball this far on average: no pressure
@@ -487,10 +493,11 @@ class Goal:
         layout = self._penalty_layout(self.t-PEN_LOOK_S, self.t+3.0)
         if layout is not None:
             setup, kick = layout
+            kick = self._kick_off_the_spot(kick)
             self.kind, self.start, self.start_kind = 'penalty', setup, 'restart'
             self.restart = {'t': round(kick, 2), 'type': 'PENALTY_KICK', 'team': team, 'how': 'layout'}
             self.t_strike, self.t_in = None, kick
-            self.foul = self._foul(rec2, setup)
+            self.foul = self._penalty_foul(rec2, timeline, setup)
             return
         end = self.t_end
         self.start, self.start_kind, payload, stop_end, rev, self.extended = self.start_before(end, self.t_in)
@@ -505,7 +512,7 @@ class Goal:
             if rtype == 'PENALTY_KICK':
                 self.kind = 'penalty'
                 self.restart['how'] = 'ball'
-                self.foul = self._foul(rec2, stop_end)
+                self.foul = self._penalty_foul(rec2, timeline, stop_end)
             elif rtype in ('CORNER_KICK', 'FREE_KICK', 'THROW_IN') and self.t_in-stop_end <= SET_PIECE_S and rteam in (team, None):
                 self.kind = 'set_piece'        # the opponents' restart followed by a goal is a counter, not a set piece
             elif rtype == 'KICK_OFF':
@@ -648,13 +655,86 @@ class Goal:
             return None
         return penalty_layout(d, lo_t, hi_t, float(d.length) if direction > 0 else 0.0)
 
-    def _foul(self, rec2, before):
+    def _kick_off_the_spot(self, kick):
+        """When a penalty's ball left the mark: the last tracked sight of it on the mark (PENALTY_NEAR_M) before it was
+        first seen off it, from a second before the players' layout ended (kick) until the match state's goal time or
+        SPOT_LOOK_S later; the layout's end when it was not seen on the mark then. The layout ends as soon as one of its
+        people is not seen in place: on the amateur match the keeper went unseen on the line at 76:31.9 while the ball
+        stayed on the mark until 76:37.5, so the kick was put 7 s early (audit COA-12)."""
+        d = self.data
+        ctx = self.engine.ctx[self.team]
+        lo, hi = d.sample_at(kick-1.0), d.sample_at(min(self.t, kick+SPOT_LOOK_S))
+        if hi < lo:
+            return kick
+        ss = np.arange(lo, hi+1)
+        ss = ss[(d.ballState[ss] == 1) & np.isfinite(d.ball[ss, 0]) & (ctx.dir[ss] != 0)]
+        if not len(ss):
+            return kick
+        dep = ctx.depth(d.ball[ss, 0].astype(float), ss)
+        lat = ctx.lateral(d.ball[ss, 1].astype(float), ss)
+        on = np.hypot(dep-(float(d.length)-PENALTY_MARK_M), lat) <= PENALTY_NEAR_M
+        last = None
+        for s, o in zip(ss, on):
+            if o:
+                last = float(d.t[s])
+            elif last is not None:
+                break                                   # seen off the mark: it was kicked
+        return max(kick, last) if last is not None else kick
+
+    def _penalty_foul(self, rec2, timeline, before):
+        """The play that won a penalty: when play stopped for it (_stop_before: the start of the last spell of no play of
+        FOUL_STOP_MIN_S or more ending at most FOUL_STOP_GAP_S before `before`, the players' layout or the restart),
+        named by the scoring team's last loss of the ball to the conceding team in the FOUL_NEAR_S before that when there
+        is one; without such a stoppage the last loss in the FOUL_LOOK_S before `before` (_foul). On the amateur match the
+        last loss came 85 s before play stopped for the penalty (74:06 against 75:31.3; audit COA-12)."""
+        t0 = self._stop_before(timeline, before)
+        if t0 is None:
+            return self._foul(rec2, before)
+        named = self._foul(rec2, t0+.5, look=FOUL_NEAR_S+.5)
+        if named is not None:
+            return named
+        out = {'t': round(t0, 2), 'who': None, 'label': None, 'how': 'stoppage'}
+        s = self._ball_near(t0, 1.0)
+        if s is not None:
+            out['ball'] = self._ball_place(s)
+        return out
+
+    @staticmethod
+    def _stop_before(timeline, t):
+        """When the last spell of no play (contiguous timeline rows that are not IN_PLAY) began, among those that began
+        before t and ended no more than FOUL_STOP_GAP_S before it, FOUL_STOP_MIN_S long or more; reaching back at most
+        FOUL_STOP_MAX_S, to the start of its first row within that (CAN-ISL 69:40: a 'possible stoppage' row from 65:11
+        over open play, then replays from 68:02, play stopped at about 67:53); None without one. A short IN_PLAY spell
+        while the players line up (amateur 76:18-76:32) ends the spell before it, which still counts."""
+        spells, cur = [], None
+        for r in sorted(timeline or [], key=lambda r: float(r['t0'])):
+            a, b = float(r['t0']), float(r['t1'])
+            if a >= t:
+                break
+            if r.get('state') == 'IN_PLAY':
+                cur = None
+                continue
+            if cur is not None and a <= cur['t1']+.5:
+                cur['t1'] = max(cur['t1'], b)
+                cur['starts'].append(a)
+            else:
+                cur = {'t1': b, 'starts': [a]}
+                spells.append(cur)
+        for sp in reversed(spells):
+            if sp['t1'] < t-FOUL_STOP_GAP_S:
+                continue
+            start = next((a for a in sp['starts'] if a >= t-FOUL_STOP_MAX_S), None)
+            if start is not None and sp['t1']-start >= FOUL_STOP_MIN_S:
+                return start
+        return None
+
+    def _foul(self, rec2, before, look=FOUL_LOOK_S):
         """The play that won the penalty (or the free kick): the scoring team's last loss of the ball to the conceding
-        team (possession v2) in the FOUL_LOOK_S before `before`, and where the ball was then; None without one."""
+        team (possession v2) in the `look` seconds before `before`, and where the ball was then; None without one."""
         best = None
         for c in (rec2 or {}).get('changes') or []:
             if (c.get('from') == self.team and c.get('to') == self.conceding and c.get('supported', True) and _num(c.get('lostAt'))
-                    and before-FOUL_LOOK_S <= float(c['lostAt']) <= before and (best is None or float(c['lostAt']) > float(best['lostAt']))):
+                    and before-look <= float(c['lostAt']) <= before and (best is None or float(c['lostAt']) > float(best['lostAt']))):
                 best = c
         if best is None:
             return None
@@ -954,7 +1034,16 @@ class Goal:
                                f"Goal {secs_:.0f} s after a restart that ended a stop of "
                                + (f"{stop:.0f} s." if _num(stop) else 'unknown length.')))
                 what = 'a penalty or a direct free kick'
-            if foul:
+            if foul and foul.get('how') == 'stoppage':
+                spot = at_words(foul.get('ball'))
+                det = f"Play stopped at {clock(foul['t'])}{self._where(foul.get('ball'))} (match state)."
+                ball = f' with the ball{spot}' if spot else ''
+                scored.append((f"Won {what}: play stopped for it around {clock(foul['t'])}{ball}.", foul['t'], 'match state',
+                               'fairly sure', det))
+                conceded.append((f"Gave away {what} around {clock(foul['t'])}, when play stopped{ball}. The contact itself "
+                                 f"can't be seen on the tracking, so it's worth checking on the video.", foul['t'], 'match state',
+                                 'fairly sure', det))
+            elif foul:
                 r = self._ref(names, foul.get('who'), foul.get('label'), foul['t'])
                 spot = at_words(foul.get('ball'))
                 det = f"The attack stopped at {clock(foul['t'])}{self._where(foul.get('ball'))} (possession estimate)."
