@@ -53,7 +53,8 @@ class Anchor:
     time: float
     H: np.ndarray              # world metres -> image pixels (field convention), oriented
     observability: float       # geometric certainty, 0..1
-    source: str                # 'landmarks' (user), 'paint' (markings confirmed the model), 'auto-midfield', 'reregistered' (direct match to a keyframe view)
+    source: str                # 'landmarks' (user), 'paint' (markings confirmed the model), 'auto-midfield', 'reregistered' (direct match to a keyframe view),
+                               # 'camera' (fitted to the paint from the match camera's known place, soccer/camera_fit.py)
     details: dict = dc_field(default_factory=dict)
     root: int = -1             # frame index of the anchor that started this chain (its own index for a fresh anchor):
                                # a derived (paint) anchor is left out with its root in a hold-out test
@@ -269,7 +270,7 @@ def remap_frames(frames, timeline, width, height, size=None):
         frame['calibration'] = info
         usable = H is not None and info['confidence'] >= MIN_POSITION
         frame['calibrated'] = usable
-        frame['pitchCoordinates'] = None if not usable else ('calibration' if info['source'] in ('landmarks', 'paint', 'auto-midfield', 'reregistered') else 'predicted')
+        frame['pitchCoordinates'] = None if not usable else ('calibration' if info['source'] in ('landmarks', 'paint', 'auto-midfield', 'reregistered', 'camera') else 'predicted')
         tracks = mapped = 0
         for person in frame['people']:
             for key in ('pitch', 'pitchConfidence', 'pitchSource', 'pitchStatus', 'pitchSigma', 'pitchClipped'):
@@ -392,7 +393,7 @@ def summarize(timeline, anchors, offset=0, size=None):
     for e in timeline:
         sources[e['source']] = sources.get(e['source'], 0)+1
     keys = ('landmarks', 'lines', 'circlePoints', 'count', 'spread', 'axes', 'conditioning', 'residual', 'rmsMetres', 'rmsPixels', 'circleCoverage', 'coverage', 'score',
-            'route', 'focalPx', 'cameraHeightMetres', 'sigmaMetres', 'ellipseRatio', 'cap')
+            'route', 'focalPx', 'cameraHeightMetres', 'sigmaMetres', 'ellipseRatio', 'cap', 'precision', 'recall')
     extra = {}
     if size is not None:
         widths = [a.details['size']['width']['measured'] for a in anchors if a.source == 'auto-midfield'

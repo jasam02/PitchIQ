@@ -77,15 +77,18 @@ from pathlib import Path
 import numpy as np
 
 from . import goal_actions as ga
+from . import goal_sequence as gq
 from . import overlay as ov
 from .detectors import common as cm
 
-VERSION = '1'
+VERSION = '3'               # 3: Goal Analysis V4, attacking movement (attack_moves.py); 2: V3, the whole sequence
+                            # (goal_sequence.py); '1' was the action layer alone
 WINDOW_S = 20.0
 WINDOW_RANGE = (15.0, 20.0)
 AFTER_S = 1.5
 KICK_LEAD_S = 3.0
 KEY_MAX = 4
+BALL_IN_AFTER_S = 1.0      # the ball in the goal this long after a strike read on the frames (goal_sequence.goal_timing)
 DISTINCT_S = 1.5
 PAIR_S = 1.2               # the two sides of one event are this close in time
 PAIR_LONG_S = 2.5          # ... or this close for a known pair (a loose ball touched, then won)
@@ -166,7 +169,7 @@ POINTERS = {
                    'intermediate': 'Look for the pass between the lines as a team-mate moves into the gap.',
                    'advanced': 'Time the line-breaking pass with the movement: play it as the lane opens.'},
     'through_ball': {'development': 'Pass into the space in front of the runner.',
-                     'intermediate': 'Play the ball into the runner\u2019s path, not to his feet, as he goes beyond the last defender.',
+                     'intermediate': 'Play the ball into the runner\u2019s path, not to their feet, as they go beyond the last defender.',
                      'advanced': 'Through-ball timing: release as the runner starts, weighted into the space behind the line.'},
     'played_in': {'development': 'Get the ball into the box when team-mates arrive.',
                   'intermediate': 'Deliver into the box early when runners are arriving.',
@@ -218,26 +221,32 @@ class Review:
         self.actions = None
         self.parts, self.window, self.stoppages = [], None, []
         self.seq = None
+        self.v3, self.v3_error, self.strike_v3 = None, None, None
         if self.team is None:
             return
         self._window()
-        self._read_actions()
-        self._from_story()
-        self._from_actions()
-        self._lost_unseen()
-        self._finish()
+        self._sequence()                 # Goal Analysis V3 (goal_sequence.py): the whole sequence, judged node by node
+        if self.v3 is None:              # no views of the match (or it failed): the action layer, as in version 1
+            self._read_actions()
+            self._from_story()
+            self._from_actions()
+            self._lost_unseen()
+            self._finish()
 
     # ------------------------------------------------------------ the window
     def _end_of_play(self):
         g = self.g
         if g.kind == 'penalty' and g.foul and _num(g.foul.get('t')):
             return float(g.foul['t']), 'foul'
+        if self.strike_v3 is not None:
+            return float(self.strike_v3), 'strike'
         if g.t_strike is not None:
             return float(g.t_strike), 'strike'
         return float(g.t_in), 'goal'
 
     def _window(self):
         g, d = self.g, self.d
+        self.stoppages = []
         end, end_kind = self._end_of_play()
         t_first = float(d.t[0])
         start = max(t_first, end-self.window_s)
@@ -263,7 +272,7 @@ class Review:
             self.window = {'t0': round(start, 2), 't1': round(end+AFTER_S, 2), 'end': round(end, 2), 'endKind': end_kind,
                            'kick': {'t0': round(max(end+AFTER_S, kick-KICK_LEAD_S), 2), 't1': round(end_all, 2), 'kick': round(kick, 2)}}
         else:
-            self.window = {'t0': round(start, 2), 't1': round(float(g.t_in)+AFTER_S, 2), 'end': round(end, 2), 'endKind': end_kind,
+            self.window = {'t0': round(start, 2), 't1': round(self.ball_in()+AFTER_S, 2), 'end': round(end, 2), 'endKind': end_kind,
                            'kick': None}
         self.window['seconds'] = round(self.window['end']-self.window['t0'], 1)
         self.window['trimmed'] = trimmed
@@ -317,6 +326,64 @@ class Review:
 
     def in_sequence(self, t):
         return bool(self.seq is not None and t >= self.seq['t0']-CAUSE_AROUND_S)
+
+    def ball_in(self):
+        """When the ball went in: the goal's estimate, or BALL_IN_AFTER_S after the strike read on the frames when that
+        is earlier (the estimate can sit in the celebration)."""
+        t_in = float(self.g.t_in)
+        if self.strike_v3 is not None:
+            t_in = min(t_in, float(self.strike_v3)+BALL_IN_AFTER_S) if t_in >= self.strike_v3 else float(self.strike_v3)+BALL_IN_AFTER_S
+        return t_in
+
+    # ------------------------------------------------------------ Goal Analysis V3 (goal_sequence.py)
+    def _sequence(self):
+        """The sequence engine over the window: the goal's strike read again on the frames first (the window is placed
+        on it), then the whole sequence reconstructed and judged. Leaves self.v3 None (the action layer is used) when
+        the match has no views or the engine fails (said in the notes)."""
+        folder = getattr(self.d, 'folder', None)
+        if folder is None:
+            return
+        g = self.g
+        try:
+            F = gq.Frames(self.d, folder, float(g.t)-32.0, float(g.t)+2.5)
+            if F.source != 'views':
+                self.v3_error = 'the match has no per-frame views'
+                return
+            if g.kind != 'penalty':
+                geo = gq.Geo(self.d, float(g.t), self.team)
+                sp = gq.spells(F, gq.holders(F))
+                st = gq.goal_timing(F, sp, geo, self.team, float(g.t)-30.0, float(g.t)+2.0)
+                if st is not None:
+                    moved = abs(st-self.window['end']) > .3
+                    self.strike_v3 = st
+                    if moved:
+                        self._window()
+            w = self.window
+            seq = gq.Sequence(self.d, folder, g, w['t0'], w['end'],
+                              stoppages=[(s['t0'], s['t1']) for s in self.stoppages if s['kind'] == 'stoppage'],
+                              name=self._v3_name, team_word=self._tw, frames=F, strike=self.strike_v3,
+                              attack=self.st.attack, clock=self.clock, band=self.band, ref=self._v3_ref)
+            seq.build()
+            self.v3 = seq
+        except Exception as error:   # noqa: BLE001 - the action layer stands in; the notes say why
+            self.v3, self.v3_error = None, f'{type(error).__name__}: {error}'
+
+    def _v3_name(self, key):
+        """A person of the sequence in words (voice.py): "Team A's left back" when the positions give a confident role,
+        "Team A's Player 3" for a confirmed label, "a Team A defender" / "a Team A player" otherwise; an unconfirmed
+        label's number is never shown in the prose (it stays in the technical details and the player chips)."""
+        if key is None:
+            return 'a player'
+        return self._v3_ref(key).first()
+
+    def _v3_ref(self, key):
+        """The voice.Ref of a sequence person (a MatchData index or an anonymous track key), its role around the goal."""
+        if hasattr(self.names, 'ref'):
+            if isinstance(key, (int, np.integer)) and 0 <= int(key) < len(self.d.people):
+                return self.names.ref(int(key), float(self.g.t))
+            return self.names.ref(str(key))
+        from . import voice as vc
+        return vc.Ref(str(key)[:1] if key is not None else None)
 
     # ------------------------------------------------------------ the actions
     def _read_actions(self):
@@ -374,7 +441,8 @@ class Review:
         return self.names.person(int(i), with_role=False) if i is not None and i >= 0 else 'a player'
 
     def _tw(self, team):
-        return self.names.team_word(team)
+        """The team in running prose: 'Team A' (the kit colour is on the page's team chips)."""
+        return self.names.team_name(team) if hasattr(self.names, 'team_name') else self.names.team_word(team)
 
     def _visibility(self, t, players):
         d = self.d
@@ -1159,9 +1227,279 @@ class Review:
                 'text': c['observed'], 'players': [self._pid(i) for i in c['players'] if i is not None],
                 'confidence': c['evidence'], 'moment': moment_id, 'pointer': self._pointer(c)}
 
+    # ------------------------------------------------------------ the V3 review record
+    ROLE_OF_PHASE = {'creation': 'cause', 'decisive': 'decisive', 'finish': 'outcome', 'development': 'contributing',
+                     'initial': 'contributing'}
+    TIER_CONF = {'observed': 'high', 'inferred': 'medium', 'ambiguous': 'low'}
+
+    def _v3_spec(self, nodes, s):
+        """The overlay spec (overlay.record) of a moment's nodes: people as MatchData indices (an anonymous track that is
+        not a MatchData person is not drawn), paths and the ball from their sample."""
+        d = self.d
+        spec = {'focus': [], 'support': [], 'opponents': [], 'relations': [], 'arrows': [], 'ballPath': None}
+
+        def idx(k):
+            return int(k) if isinstance(k, (int, np.integer)) and 0 <= int(k) < len(d.people) else None
+        for n in nodes:
+            dr = n.get('draw') or {}
+            for k, tone in dr.get('focus') or []:
+                i = idx(k)
+                if i is not None and all(i != j for j, _ in spec['focus']):
+                    spec['focus'].append((i, tone))
+            for key in ('support', 'opponents'):
+                for k in dr.get(key) or []:
+                    i = idx(k)
+                    if i is not None and i not in spec[key] and all(i != j for j, _ in spec['focus']):
+                        spec[key].append(i)
+            for a, b, kind, ok in dr.get('relations') or []:
+                if idx(a) is not None and idx(b) is not None:
+                    spec['relations'].append((idx(a), idx(b), kind, ok))
+            for k, t_from in dr.get('arrowsFrom') or []:
+                i = idx(k)
+                if i is not None:
+                    spec['arrows'].append((i, d.sample_at(float(t_from))))
+            if dr.get('ballPath') is not None and spec['ballPath'] is None:
+                spec['ballPath'] = d.sample_at(float(dr['ballPath']))
+            # Goal Analysis V4 (attack_moves.py): the space attacked, the pass's line, the back line, the run's marks
+            if dr.get('space') and not spec.get('channel'):
+                spec['channel'] = [tuple(map(float, q)) for q in dr['space']]
+                spec['channelSemantic'] = 'space'
+            if dr.get('passLine') and not spec.get('passLine'):
+                spec['passLine'] = tuple(tuple(map(float, q)) for q in dr['passLine'])
+            if dr.get('defLine') and not spec.get('defLine'):
+                spec['defLine'] = [idx(k) for k in dr['defLine'] if idx(k) is not None]
+            if dr.get('runMarks') and not spec.get('runMarks'):
+                spec['runMarks'] = [(str(lab), tuple(map(float, q))) for lab, q in dr['runMarks'] if q is not None]
+                spec['videoArrows'] = True      # the run's observed path over the video as well (at 'world' only)
+        spec['focus'] = spec['focus'][:2]
+        return spec
+
+    def _v3_players(self, nodes):
+        out = []
+        for n in nodes:
+            for k, role in [(k, 'primary') for k in n['players']]+[(k, 'related') for k in n['related']]:
+                if not (isinstance(k, (int, np.integer)) and 0 <= int(k) < len(self.d.people)):
+                    continue
+                pid = self._pid(k)
+                if any(x['id'] == pid for x in out):
+                    continue
+                p = self.d.people[int(k)]
+                label = self._label(k) or pid
+                ident = 'anonymous' if label.endswith('-?') else ('uncertain' if '?' in label else 'confirmed')
+                out.append({'id': pid, 'label': label, 'team': p.get('team'), 'role': role, 'identity': ident,
+                            'name': self._v3_ref(int(k)).chip()})        # the readable chip: 'Team A - Player 3 (unconfirmed)'
+        return out
+
+    def _v3_state_at(self, t):
+        for r in self.g.timeline or []:
+            if _num(r.get('t0')) and _num(r.get('t1')) and r['t0'] <= t <= r['t1']:
+                return {'state': r.get('state'), 'confidence': r.get('confidence')}
+        return {'state': None, 'confidence': None}
+
+    def _v3_moment(self, k, grp):
+        d = self.d
+        p = grp['primary']
+        other_n = next((m for m in grp['members'] if m is not p and m['side'] != p['side']), None)
+        cat = p['category']
+        info = CATEGORIES[cat]
+        t = float(p['t'])
+        s = int(np.clip(d.sample_at(t), 0, d.samples-1))
+        if (p.get('draw') or {}).get('pauseBefore') and s > 0 and float(d.t[s]) > t+1e-6:
+            s -= 1                      # a pass's moment: the frame at or just before the release, never after the ball has gone
+        spec = self._v3_spec(grp['members'], s)
+        caption = f"{info['label']} \u00b7 {p['title']} \u00b7 {self.clock(t)}"
+        rid = f"gr-{self.g.t:.1f}-{k+1}"
+        ev = ov.record(d, p['team'] or self.team, s, spec, caption, rid, (t-2.0, t+1.0, t))
+        _semantics(ev, cat, info)
+        players = self._v3_players([p]+([other_n] if other_n else []))
+        if other_n is not None:
+            for x in players:
+                if x['role'] == 'primary' and x['id'] not in [self._pid(i) for i in p['players'] if isinstance(i, (int, np.integer))]:
+                    x['role'] = 'related'
+        other = None
+        if other_n is not None:
+            oi = CATEGORIES[other_n['category']]
+            other = {'side': other_n['side'], 'team': other_n['team'], 'classification': other_n['category'], 'label': oi['label'],
+                     'title': other_n['title'], 'text': other_n['observed'], 'polarity': oi['polarity'],
+                     'interpretation': other_n['interpretation'], 'alternative': other_n['alternative']}
+        tier = min((m['tier'] for m in grp['members']), key=gq.TIERS.index)
+        why = p['interpretation'] or (other_n['interpretation'] if other_n else None)
+        better = p['alternative'] or (other_n['alternative'] if other_n else None)
+        ptr_key = p.get('pointer') or (other_n.get('pointer') if other_n else None)
+        pointer = self._v3_pointer(ptr_key)
+        detail = [{'label': 'Observed', 'text': p['observed']}]
+        if p['interpretation']:
+            detail.append({'label': 'Interpretation', 'text': p['interpretation']})
+        if other_n is not None:
+            detail.append({'label': ('The scoring team' if other_n['side'] == 'scoring' else 'The conceding team')
+                           + f" ({CATEGORIES[other_n['category']]['label'].lower()})",
+                           'text': ' '.join(x for x in (other_n['observed'], other_n['interpretation']) if x)})
+        if better:
+            detail.append({'label': 'Coaching alternative', 'text': better})
+        if p.get('consequence'):
+            detail.append({'label': 'Consequence', 'text': p['consequence']})
+        atk = p.get('attack') or {}
+        for line in atk.get('details') or []:          # Goal Analysis V4: timing, space, defending, evidence per part
+            head, _, rest = line.partition(': ')
+            detail.append({'label': head if rest else 'Measured', 'text': rest or line})
+        if not atk.get('details'):
+            for line in (p.get('details') or [])+((other_n or {}).get('details') or []):   # the numbers behind the words
+                detail.append({'label': 'In numbers', 'text': line})
+        vis = self._visibility(t, [i for i in p['players'] if isinstance(i, (int, np.integer))])
+        detail.append({'label': 'Evidence', 'text': f"{gq.TIER_WORDS[tier]}; on screen {round(100*vis)}%; identities: "
+                                                    + (', '.join(f"{x['label']} {x['identity']}" for x in players) or 'none named')
+                                                    + '. Generated automatically from the tracking; not reviewed on video yet.'})
+        popup = {'category': info['label'], 'categoryTitle': info['title'], 'tone': info['tone'], 'title': p['title'],
+                 'time': self.clock(t), 'players': [x.get('name') or x['label'] for x in players if x['role'] == 'primary'] or [self._tw(p['team'])],
+                 'what': p['observed'], 'why': why, 'better': better, 'pointer': pointer, 'other': other['text'] if other else None}
+        if atk.get('heading') and p['side'] == 'scoring':
+            # Goal Analysis V4's popup: POSITIVE ATTACKING ACTION, what happened, why it worked, the coaching pointer
+            popup.update(category=atk['heading'], whyLabel='Why it worked.')
+            if atk.get('evidence'):
+                popup['evidence'] = atk['evidence']
+        role = self.ROLE_OF_PHASE.get(p['phase'], 'contributing')
+        audit = {'timestamp': round(t, 3), 'clock': self.clock(t), 'players': players, 'observed': p['observed'],
+                 'interpretation': p['interpretation'], 'consequence': p.get('consequence'), 'alternative': better,
+                 'ballAction': tier, 'identity': [x['identity'] for x in players], 'gameState': self._v3_state_at(t),
+                 'camera': {'onScreen': vis, 'calibrated': bool(d.calibrated[s]) and float(d.calibConf[s]) >= .5,
+                            'frames': self.v3.F.source}, 'videoReviewed': False}
+        return {'id': rid, 'index': k, 'source': 'sequence', 't': round(float(ev['time']), 3), 'frame': ev['frame'], 'seek': ev['seek'],
+                'clock': self.clock(t), 'type': p['kind'], 'classification': cat, 'categoryLabel': info['label'],
+                'title': p['title'], 'side': p['side'], 'team': p['team'], 'polarity': info['polarity'], 'role': role,
+                'roleLabel': ROLES[role], 'phase': p['phase'], 'phaseLabel': gq.PHASE_LABELS.get(p['phase'], p['phase']),
+                'primaryPlayers': [x['id'] for x in players if x['role'] == 'primary'],
+                'relatedPlayers': [x['id'] for x in players if x['role'] == 'related'], 'players': players,
+                'observed': p['observed'], 'context': None, 'interpretation': p['interpretation'], 'consequence': p.get('consequence'),
+                'alternative': better, 'components': [], 'popup': popup, 'expanded': detail, 'pointer': pointer, 'other': other,
+                'annotation': ev, 'evidenceConfidence': self.TIER_CONF[tier], 'tier': tier,
+                'interpretationConfidence': self.TIER_CONF[tier] if cat != 'UNDETERMINED' else 'uncertain',
+                'provenance': {'detector': 'goal_sequence', 'nodes': [m['id'] for m in grp['members']], 'facts': p['facts']},
+                'score': round(float(grp['value']), 3), 'visibility': vis, 'inSequence': True, 'evidence': audit}
+
+    def _v3_pointer(self, key):
+        if not key:
+            return None
+        table = gq.POINTERS.get(key) or POINTERS.get(key)
+        if not table:
+            return None
+        return table.get(self.band) or table.get('intermediate')
+
+    def _v3_finding(self, n, moment_id=None):
+        return {'type': n['kind'], 'classification': n['category'], 'label': CATEGORIES[n['category']]['label'], 'side': n['side'],
+                'team': n['team'], 'role': self.ROLE_OF_PHASE.get(n['phase'], 'contributing'), 't': round(n['t'], 2),
+                'clock': self.clock(n['t']), 'title': n['title'], 'text': n['observed'],
+                'players': [self._pid(i) for i in n['players'] if isinstance(i, (int, np.integer))],
+                'confidence': self.TIER_CONF[n['tier']], 'tier': n['tier'], 'moment': moment_id, 'pointer': self._v3_pointer(n.get('pointer')),
+                'phase': n['phase']}
+
+    def _v3_actions(self):
+        out = []
+        for e in self.v3.ev:
+            f = {k: (self._pid(v) if k in ('aimedAt', 'ranPast') and isinstance(v, (int, np.integer)) else v) for k, v in e['facts'].items()
+                 if k not in ('passed',)}
+            if 'passed' in e['facts']:
+                f['passed'] = [self._pid(x) for x in e['facts']['passed'] if isinstance(x, (int, np.integer))]
+            out.append({'type': e['kind'], 't': round(e['t'], 3), 'clock': self.clock(e['t']), 'team': e['team'],
+                        'actor': self._pid(e['actor']) if isinstance(e['actor'], (int, np.integer)) else None,
+                        'receiver': self._pid(e['receiver']) if isinstance(e['receiver'], (int, np.integer)) else None,
+                        'opponents': [self._pid(e['opponent'])] if isinstance(e['opponent'], (int, np.integer)) else [],
+                        'confidence': self.TIER_CONF[e['tier']], 'tier': e['tier'], 'inSequence': True, 'facts': f})
+        return out
+
+    def _record_v3(self):
+        seq = self.v3
+        chosen = seq.moments(KEY_MAX)
+        moments = [self._v3_moment(k, g) for k, g in enumerate(chosen)]
+        member_ids = {}
+        for g, m in zip(chosen, moments):
+            for n in g['members']:
+                member_ids[n['id']] = m['id']
+        positive, improvement, technical, tactical = [], [], [], []
+        for n in seq.nodes:
+            if n['tier'] == 'ambiguous' and n['kind'] != 'finish':
+                continue
+            f = self._v3_finding(n, member_ids.get(n['id']))
+            pol = CATEGORIES[n['category']]['polarity']
+            if pol == 'positive':
+                positive.append(f)
+            elif pol == 'negative' or (n['side'] == 'conceding' and n['category'] == 'UNDETERMINED'):
+                improvement.append(f)
+            if n['category'] in TECHNICAL:
+                technical.append(f)
+            if n['category'] in TACTICAL:
+                tactical.append(f)
+        sections = seq.sections(chosen, self.band, dict(POINTERS, **gq.POINTERS), clock=self.clock)
+        by_phase = {g['phase']: g for g in chosen}
+
+        def word(g):
+            if g is None:
+                return None
+            m = moments[chosen.index(g)]
+            return {'title': m['title'], 'classification': m['classification'], 'side': m['side'], 't': m['t'], 'clock': m['clock'],
+                    'moment': m['id']}
+        fin = next((n for n in seq.nodes if n['kind'] == 'finish'), None)
+        factors = {'primary': word(by_phase.get('creation')), 'secondary': word(by_phase.get('decisive')),
+                   'final': {'title': fin['title'] if fin else 'The finish', 'classification': fin['category'] if fin else None,
+                             'side': 'scoring', 't': round(seq.t_strike, 2), 'clock': self.clock(seq.t_strike),
+                             'moment': member_ids.get(fin['id']) if fin else None}}
+        counts = {}
+        for m in moments:
+            counts[m['classification']] = counts.get(m['classification'], 0)+1
+        cls = ', '.join(f"{CATEGORIES[k]['label'].lower()} {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))
+        summary = {'developed': sections['overview'], 'scoring': ' '.join(sections['scoringWell']),
+                   'conceding': ' '.join(sections['concedingImprove']),
+                   'classification': f"Key moments: {cls}." if cls else 'No key moment had enough evidence to pause on.',
+                   'pointers': sections['pointers'], 'scoringTeam': self._tw(self.team), 'concedingTeam': self._tw(self.opp),
+                   'sections': sections}
+        w = self.window
+        replay = {'start': w['t0'], 'end': w['t1'], 'autoPause': True, 'leadS': 2.0,
+                  'segments': [{'t0': w['t0'], 't1': w['t1'], 'label': 'The attack' if self.g.kind != 'penalty' else 'The play that won the penalty'}]
+                  + ([{'t0': w['kick']['t0'], 't1': w['kick']['t1'], 'label': 'The penalty kick'}] if w.get('kick') else []),
+                  'pauses': [{'id': m['id'], 't': m['t'], 'seek': m['seek'], 'frame': m['frame']} for m in moments],
+                  'goal': round(self.ball_in(), 2)}
+        graph = {'nodes': [{'id': n['id'], 't': round(n['t'], 3), 'clock': self.clock(n['t']), 'kind': n['kind'], 'side': n['side'],
+                            'team': n['team'], 'title': n['title'], 'category': n['category'], 'tier': n['tier'], 'phase': n['phase'],
+                            'players': [self._pid(i) for i in n['players'] if isinstance(i, (int, np.integer))],
+                            'observed': n['observed'], 'interpretation': n['interpretation'], 'consequence': n.get('consequence'),
+                            'alternative': n['alternative'], 'moment': member_ids.get(n['id'])} for n in seq.nodes],
+                 'edges': seq.edges, 'phases': seq.phases}
+        notes = self._notes(moments)
+        if self.strike_v3 is not None and abs(self.strike_v3-float(self.g.t_strike if self.g.t_strike is not None else self.g.t_in)) > .3:
+            notes.insert(0, f"The shot was placed on the frames at {self.clock(self.strike_v3)} (the earlier estimate said "
+                            f"{self.clock(self.g.t_strike if self.g.t_strike is not None else self.g.t_in)}).")
+        if seq.creation is None and self.g.kind != 'penalty':
+            notes.append('The change of possession that started the attack is not in the reviewed window (or not visible).')
+        r = seq.restart
+        if r is not None and r is seq.creation:
+            marked = any(s['t0'] <= r['t1'] and s['t1'] >= r['t0'] for s in self.stoppages)
+            notes.insert(0, f"The goal came from a dead ball read on the frames: the ball lay still for {r['facts']['stillS']:.0f} s "
+                            f"before it was played at {self.clock(r['t'])}"
+                            + ('.' if marked else '; the match state had not marked this stoppage.'))
+        return {'version': VERSION, 'engine': f"goal_sequence {gq.VERSION}", 'state': 'ready', 'goalId': f"goal-{self.g.t:.1f}",
+                'sourceGoalTimestamp': round(self.g.t, 2), 'ballInEstimate': round(self.ball_in(), 2), 'kind': self.g.kind,
+                'scoringTeam': self.team, 'concedingTeam': self.opp, 'reviewStart': w['t0'], 'reviewEnd': w['t1'], 'window': w,
+                'windowSeconds': self.window_s, 'coachingLevel': {'band': self.band, 'level': self.level}, 'parts': self.parts,
+                'stoppages': self.stoppages, 'sequence': self.seq, 'keyMoments': moments, 'technicalFindings': technical,
+                'tacticalFindings': tactical, 'positiveFindings': positive, 'improvementFindings': improvement, 'factors': factors,
+                'summary': summary, 'replayConfiguration': replay, 'reviewStatus': 'system', 'actions': self._v3_actions(),
+                'audit': gq.audit(seq), 'candidates': len(seq.nodes), 'sequenceGraph': graph, 'notes': notes,
+                'writingCheck': self._writing(moments, sections)}
+
+    def _writing(self, moments, sections):
+        """voice.audit over what the coach reads (the popups and the sections): sentences carrying a raw label, a measurement, a
+        robotic phrase or nothing specific to this goal, for the technical details and the tests."""
+        from . import voice as vc
+        prose = [m['popup'].get(k) for m in moments for k in ('what', 'why', 'better', 'other') if m['popup'].get(k)]
+        prose += [sections.get('overview') or '']+[x for k in ('howStarted', 'howDeveloped', 'decisive', 'scoringWell', 'concedingImprove')
+                                                   for x in sections.get(k) or []]
+        found = vc.audit(prose)
+        return {'checked': len(prose), 'counts': {k: len(v) for k, v in found.items()}, 'flags': {k: v[:8] for k, v in found.items() if v}}
+
     def record(self):
         if self.team is None:
             return {'version': VERSION, 'state': 'unavailable', 'notes': ['Which team scored is not known: no review.']}
+        if self.v3 is not None:
+            return self._record_v3()
         groups = self.groups()
         chosen = self.select(groups)
         moments = [self._moment(k, gr) for k, gr in enumerate(chosen)]
@@ -1205,6 +1543,9 @@ class Review:
                'positiveFindings': positive, 'improvementFindings': improvement, 'factors': factors, 'summary': summary,
                'replayConfiguration': replay, 'reviewStatus': 'system', 'actions': self.action_records(), 'audit': self.audit(),
                'candidates': len(self.cands), 'notes': self._notes(moments)}
+        if self.v3_error:
+            out['notes'].insert(0, f"The full-sequence analysis did not run ({self.v3_error}); these moments come from the "
+                                   f"simpler ball-action layer.")
         return out
 
     def _factors(self, chosen, moments, groups):
@@ -1349,7 +1690,11 @@ def _semantics(ev, cat, info):
             elif t == 'relation':
                 el['semantic'] = 'lane' if el.get('kind') == 'support' else 'pressure'
             elif t == 'channel':
-                el['semantic'] = 'exposed'
+                el['semantic'] = 'space' if el.get('semantic') == 'space' else 'exposed'   # V4: the space a run attacked
+            elif t in ('passLine', 'runMark'):
+                el['semantic'] = 'lane' if t == 'passLine' else 'observed'
+            elif t == 'defLine':
+                el['semantic'] = 'line'
             elif t in ('suggestedZone', 'moveArrow'):
                 el['semantic'] = 'suggested'
             else:
@@ -1364,7 +1709,8 @@ def _semantics(ev, cat, info):
 
 LEGEND = {'good': 'good action (green-teal ring)', 'error': 'error to review (red ring)', 'observed': 'what happened (solid line)',
           'lane': 'passing line', 'pressure': 'nearest opponent', 'exposed': 'exposed space (amber area)',
-          'suggested': 'coaching illustration (dashed)'}
+          'suggested': 'coaching illustration (dashed)', 'space': 'space the run attacked (translucent area)',
+          'line': 'defensive line at the pass (thin line)'}
 CAUTION_WORDS = {'caution': 'error to review (amber ring)', 'neutral': 'involved, not classified (amber ring)'}
 
 

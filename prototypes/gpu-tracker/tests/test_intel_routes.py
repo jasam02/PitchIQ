@@ -64,7 +64,9 @@ def app_for(video_dir):
                'validate': lambda payload, meta: payload, 'release_models': lambda: None, 'preload_models': lambda: None,
                'seeds': lambda video: None}
     routes.register(app, context)
-    return app.test_client()
+    client = app.test_client()
+    client.context = context        # the routes' functions server.py answers with (GET /api/possession2: match_possession2)
+    return client
 
 
 class Routes(unittest.TestCase):
@@ -161,6 +163,152 @@ class Routes(unittest.TestCase):
         code, r3 = self.post('/api/match/correction', {'kind': 'confirm', 'target': frag, 'slot': 11})
         self.assertEqual(code, 400)
 
+    def test_6_possession_and_its_estimate_start_by_themselves(self):
+        # a match whose state is built shows its possession without a click: the first GET starts the record and its
+        # estimate (POST /api/possession2/build is the button's way), the answer then carries the estimate. This match's
+        # views hold no frames (the state reads the cached match data), so the build is a record of a synthetic scene
+        # (tests/test_possession_estimate.py's) made where possession_match.build would make it.
+        from unittest import mock
+        from fullmatch import possession_match as pm
+        from soccer import possession_v2 as pv
+        import test_possession_estimate as tpe
+        made = {}
+
+        def build(folder, snap, progress=None, settings=None):
+            rec = pv.compute(tpe.hidden_gap_scene().result())
+            made['estimate'] = rec.pop('estimate')
+            made['record'] = dict(rec, fingerprint='synthetic')
+            return made['record']
+        patches = [mock.patch.object(pm, 'build', build), mock.patch.object(pm, 'latest', lambda folder, snap, settings=None: made.get('record')),
+                   mock.patch.object(pm, 'latest_estimate', lambda folder, rec: made.get('estimate'))]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        for _ in range(600):
+            if self.intel()['state'] == 'ready' and not any(t.name == 'match-intel' for t in threading.enumerate()):
+                break
+            if self.intel()['state'] == 'missing' and not any(t.name == 'match-intel' for t in threading.enumerate()):
+                self.post('/api/match/intel/build', {})
+            time.sleep(.2)
+        answer = self.client.context['match_possession2']      # what server.py's GET /api/possession2?match= answers
+        first = answer(MATCH)
+        self.assertIn(first['state'], ('building', 'ready'), first)
+        for _ in range(600):
+            d = answer(MATCH)
+            if d['state'] not in ('building',):
+                break
+            time.sleep(.1)
+        self.assertEqual(d['state'], 'ready', d)
+        self.assertIn('estimate', d)
+        self.assertNotIn('runs', d['estimate'], 'the per-run shares stay on the server')
+        self.assertIn('match', d['estimate'])
+        self.assertIn('runs', made['estimate'])
+        r = answer(MATCH, 20.0, 80.0)
+        self.assertIn('rangeEstimate', r)
+        self.assertEqual((r['rangeEstimate']['t0'], r['rangeEstimate']['t1']), (20.0, 80.0))
+
+    def test_5_people_the_analytics_answers_for_are_marked(self):
+        # the analytics list leaves out a person the analytics has nothing for: no numbered fragment in the samples
+        # file, or no sample the movement analysis counts (assembly/samples.npz); the mark is /api/analytics's answer
+        import numpy as np
+        from fullmatch import analytics as match_analytics, gamestate, intel
+        # test_4's corrections changed the people: their state is built on request (as the page asks for it)
+        for _ in range(600):
+            if self.intel()['state'] == 'ready' and not any(t.name == 'match-intel' for t in threading.enumerate()):
+                break
+            if self.intel()['state'] == 'missing' and not any(t.name == 'match-intel' for t in threading.enumerate()):
+                self.post('/api/match/intel/build', {})
+            time.sleep(.5)
+        snap = intel.snapshot(self.folder)
+        self.assertIsNotNone(snap and snap.get('masks'), 'the match state is built')
+        runs = [r for r in snap['masks'] if r['t1']-r['t0'] > 1.0]
+        moving = [r for r in runs if r['mask'] in gamestate.ELIGIBLE['movement']]
+        still = [r for r in runs if r['mask'] not in gamestate.ELIGIBLE['movement']]
+        self.assertTrue(moving and still, 'the synthetic match has open play and a stoppage')
+        t_live, t_dead = (moving[0]['t0']+moving[0]['t1'])/2, (still[0]['t0']+still[0]['t1'])/2
+        before = self.client.get(f'/api/match/index?id={MATCH}').get_json()
+        self.assertFalse(any('analysable' in p for p in before['roster']), 'no samples file: nothing is marked')
+        people = [p for p in before['roster'] if not p.get('excluded')]
+        self.assertGreaterEqual(len(people), 4)
+        live, unnamed, dead = people[0], people[1], people[2]           # people[3:]: no samples at all
+        frag = lambda p: p['fragments'][0]
+        named = {frag(p): {'id': frag(p), 'display': p['display'], 'team': p['team'], 'role': p['role']} for p in (live, dead)}
+        times = {frag(live): [t_live-.4, t_live, t_live+.4], frag(unnamed): [t_live, t_live+.4], frag(dead): [t_dead, t_dead+.2]}
+        arrays = {}
+        for f, t in times.items():
+            arrays.update({f'{f}|t': np.array(t), f'{f}|x': np.full(len(t), .5), f'{f}|y': np.full(len(t), .5),
+                           f'{f}|identity': np.ones(len(t), np.float32), f'{f}|quality': np.full(len(t), 2, np.float32),
+                           f'{f}|sigma': np.full(len(t), .5, np.float32)})
+        meta = {'length': 105.0, 'width': 68.0, 'fps': 25.0, 'start': 0.0, 'end': 200.0, 'people': named, 'excluded': {}}
+        samples = self.folder/'assembly'/'samples.npz'
+        np.savez_compressed(samples, __meta__=np.frombuffer(json.dumps(meta).encode('utf-8'), np.uint8), **arrays)
+        try:
+            index = self.client.get(f'/api/match/index?id={MATCH}').get_json()
+            # what the analytics itself answers (the routes' match_samples, built the same way)
+            snap = intel.snapshot(self.folder)
+            aliases, excluded, teams = intel.aliases_of(snap['people'])
+            answered = match_analytics.MatchSamples(samples, aliases=aliases, excluded_ids=excluded, teams=teams,
+                                                    keep=intel.keep_function(snap, 'movement')).people
+        finally:
+            samples.unlink()
+        marked = {p['matchId']: p['analysable'] for p in index['roster'] if not p.get('excluded')}
+        self.assertEqual(marked, {p['matchId']: p is live for p in people})
+        self.assertEqual({pid for pid, yes in marked.items() if yes}, set(answered))
+        self.assertFalse(any('analysable' in p for p in index['roster'] if p.get('excluded')))
+
+    def test_7_the_heatmap_halves_and_the_attacking_frame(self):
+        # /api/analytics over a full match (server.py answers with the routes' match_samples): split at the halftime,
+        # and with orient=attack every team laid out attacking toward x = 1 in both halves, once each half's direction
+        # is known; without directions the camera's frame, said as such.
+        import numpy as np
+        from soccer import analytics
+        context = self.client.context
+        before = self.client.get(f'/api/match/index?id={MATCH}').get_json()
+        person = next(p for p in before['roster'] if not p.get('excluded') and p.get('team') == 'A')
+        frag = person['fragments'][0]
+        # team A's player deep in his own half in both halves: physical x .3 while A attacks right (first half), .7 after
+        t = np.concatenate([np.arange(20.0, 80.0, .2), np.arange(120.0, 190.0, .2)])
+        x = np.where(t < 100, .3, .7)
+        meta = {'length': 105.0, 'width': 68.0, 'fps': 25.0, 'start': 0.0, 'end': 200.0, 'excluded': {},
+                'people': {frag: {'id': frag, 'display': person['display'], 'team': 'A', 'role': 'PLAYER'}}}
+        samples = self.folder/'assembly'/'samples.npz'
+        np.savez_compressed(samples, __meta__=np.frombuffer(json.dumps(meta).encode('utf-8'), np.uint8),
+                            **{f'{frag}|t': t, f'{frag}|x': x, f'{frag}|y': np.full(len(t), .4),
+                               f'{frag}|identity': np.ones(len(t), np.float32), f'{frag}|quality': np.full(len(t), .9, np.float32),
+                               f'{frag}|sigma': np.full(len(t), .5, np.float32)})
+        try:
+            code, _ = self.post('/api/match/halftime', {'mode': 'marker', 'firstHalfEnd': 100.0, 'teamAFirstHalf': 'right'})
+            self.assertEqual(code, 200)
+            s = context['match_samples'](MATCH, 'attack')
+            self.assertEqual(s.orient, 'attack')
+            self.assertEqual([(h['half'], h['t1'] if h['half'] == 1 else h['t0'], h['ends']) for h in s.halves],
+                             [(1, 100.0, {'left': 'A', 'right': 'B'}), (2, 100.0, {'left': 'B', 'right': 'A'})])
+            pid = next(iter(s.tracks))
+            a, b = analytics.clamp_range(s)
+            rep = analytics.report(s, pid, a, b, parts=s.halves)
+            self.assertEqual([h['label'] for h in rep['halves']], ['First half', 'Second half'])
+            for h in rep['halves']:
+                self.assertAlmostEqual(h['average'][0], .3, delta=.01, msg='his own half in both halves')
+                self.assertEqual(h['zones']['thirds']['own'], 100)
+            self.assertAlmostEqual(rep['halftimeChange']['forward'], 0.0, delta=.5)
+            team = analytics.report(s, pid, a, b, scope='A', parts=s.halves, trails=True)
+            self.assertEqual([[round(v['position'][0], 2) for v in h['averages']] for h in team['halves']], [[.3], [.3]],
+                             "the average tab's map of each half, in the team's attacking frame")
+            self.assertEqual([sorted({round(v, 2) for seg in h['trail']['segments'] for v in seg['x']}) for h in team['halves']],
+                             [[.3], [.3]], "the trail tab's path of each half, in the team's attacking frame")
+            plain = context['match_samples'](MATCH)
+            self.assertIsNone(plain.orient)
+            rep = analytics.report(plain, pid, a, b, parts=plain.halves)
+            self.assertEqual([round(h['average'][0], 2) for h in rep['halves']], [.3, .7], 'the camera\'s frame')
+            # back to the plan: one period, no halftime, so one map
+            code, _ = self.post('/api/match/halftime/reset', {})
+            self.assertEqual(code, 200)
+            back = context['match_samples'](MATCH, 'attack')
+            self.assertEqual(back.halves, [])
+            self.assertNotIn('halves', analytics.report(back, pid, a, b, parts=back.halves))
+        finally:
+            samples.unlink()
+            self.post('/api/match/halftime/reset', {})
 
 if __name__ == '__main__':
     unittest.main()

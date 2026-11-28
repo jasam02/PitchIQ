@@ -370,6 +370,18 @@ function summary(s) {
     tables: kids(E.tables).map((t) => t.tagName === 'TABLE' ? {team: t.dataset.team, caption: t.children[0].textContent,
                                                                   rows: kids(t.children[1]).map((tr) => kids(tr).map((c) => c.textContent))} : {text: t.textContent}),
     how: E.howBody.textContent,
+    estimate: {hidden: E.estCard.hidden, pcts: [E.ea.pct.textContent, E.en.pct.textContent, E.eb.pct.textContent],
+               names: [E.ea.label.textContent, E.en.label.textContent, E.eb.label.textContent],
+               level: {hidden: E.estLevel.hidden, text: E.estLevel.textContent, data: E.estLevel.dataset.level || null},
+               range: E.estRange.textContent, sub: E.estSub.textContent, none: {hidden: E.estNone.hidden, text: E.estNone.textContent},
+               segs: [E.eSegA, E.eSegN, E.eSegB].map((n) => ({hidden: n.hidden, flex: n.style.flex || null, background: n.style.background || null})),
+               mainTitle: E.mainTitle.textContent,
+               periods: {hidden: E.periods.hidden, items: kids(E.periodList).map((c) => c.textContent)},
+               zones: {hidden: E.zones.hidden, text: E.zoneBody.textContent,
+                       bars: find(E.zoneBody, (n) => has(n, 'ps-zone-bar')).map((b) => kids(b).map((c) => ({zone: c.dataset.zone, flex: c.style.flex || null, hidden: c.hidden})))},
+               turn: {hidden: E.turn.hidden, tables: kids(E.turnBody).map((t) => ({team: t.dataset.team, rows: kids(t.children[1]).map((tr) => kids(tr).map((c) => c.textContent))}))},
+               spells: {hidden: E.spells.hidden, text: E.spellBody.textContent, buttons: find(E.spellBody, (n) => n.tagName === 'BUTTON').map((b) => b.textContent)},
+               extraHidden: E.extra.hidden},
     options: kids(s.range).map((o) => [o.value, o.textContent]), rangeValue: s.range.value, customHidden: s.custom.hidden, inputs: [s.t0.value, s.t1.value],
     selected: v.selected, filter: v.filter, shown: v.shown ? {lo: v.shown.lo, hi: v.shown.hi, kind: v.shown.kind} : null,
     asked: s.asked.slice(), posted: copy(s.posted), seeks: s.seeks.slice(), keys: s.keys.slice(), nodes: all(s.root).length, rootText: s.root.textContent,
@@ -393,6 +405,7 @@ async function act(s, step, job) {
   else if (step.do === 'load') v.load(step.result === undefined ? job.result : step.result, INFO);
   else if (step.do === 'release') { hold = step.hold !== false; for (const f of held.splice(0)) if (f) f(); }
   else if (step.do === 'answers') s.answers = copy(step.answers);
+  else if (step.do === 'spell') find(v.el.spellBody, (n) => n.tagName === 'BUTTON')[step.k].click();
   else throw new Error('unknown step ' + step.do);
 }
 async function scenario(job) {
@@ -1114,6 +1127,131 @@ process.stdout.write(JSON.stringify(out));
             with open(JS, 'rb') as handle:
                 self.assertEqual(r.data, handle.read())
             self.assertEqual(r.headers['Cache-Control'], 'no-store')
+
+
+# ---------- the estimate (answer.estimate: soccer/possession_v2.estimate) ----------
+def est_shares(a, n, b, level='solid', live=600.0, resolved=.8):
+    return {'live': live, 'seconds': {'A': live*a/100, 'B': live*b/100, 'neither': live*n/100}, 'percent': {'A': a, 'B': b, 'neither': n},
+            'whole': {'A': a, 'B': b, 'neither': n}, 'resolved': resolved, 'level': level, 'insufficient': False}
+
+
+def est_block(a, n, b, **kw):
+    return {'shares': est_shares(a, n, b, **kw),
+            'territory': {'A': {'share': {'defensive': .47, 'middle': .37, 'attacking': .16}, 'placed': 900.0, 'total': 920.0},
+                          'B': {'share': {'defensive': .23, 'middle': .5, 'attacking': .27}, 'placed': 1500.0, 'total': 1520.0},
+                          'tilt': {'A': .233, 'B': .767}},
+            'turnovers': {'won': {'A': {'defensive': 46, 'middle': 24, 'attacking': 11, 'unknown': 0, 'total': 81, 'high': 20},
+                                  'B': {'defensive': 39, 'middle': 26, 'attacking': 12, 'unknown': 0, 'total': 77, 'high': 19}},
+                          'lost': {'A': {'defensive': 23, 'middle': 18, 'attacking': 36, 'unknown': 0, 'total': 77},
+                                   'B': {'defensive': 12, 'middle': 27, 'attacking': 42, 'unknown': 0, 'total': 81}}},
+            'spells': {'A': {'count': 141, 'sustained': 22, 'meanSeconds': 8.2, 'longest': [{'t0': 3302.74, 't1': 3344.82, 'seconds': 42.1}]},
+                       'B': {'count': 158, 'sustained': 50, 'meanSeconds': 14.3,
+                             'longest': [{'t0': 1806.62, 't1': 1898.14, 'seconds': 91.5}, {'t0': 4681.46, 't1': 4755.14, 'seconds': 73.7}]}}}
+
+
+H0, H1 = REC['halves']
+NOT_ENOUGH = dict(est_shares(0, 0, 0), insufficient=True, whole=None, percent=None, level=None)
+ESTIMATE = {'version': 1, 'method': 'METHOD', 'directions': True, 'rules': {'minLive': 30.0}, 'notes': [],
+            'match': est_block(33, 6, 61), 'halves': [dict(H0, **est_block(35, 5, 60)), dict(H1, **est_block(32, 7, 61, level='rough', resolved=.5))],
+            'periods': [{'half': 0, 'from': 0, 'to': 15, 'plus': False, 't0': H0['t0'], 't1': H0['t0']+900, 'shares': est_shares(35, 5, 60)},
+                        {'half': 0, 'from': 15, 'to': 30, 'plus': False, 't0': H0['t0']+900, 't1': H0['t0']+1800, 'shares': est_shares(36, 4, 60)},
+                        {'half': 0, 'from': 30, 'to': 45, 'plus': True, 't0': H0['t0']+1800, 't1': H0['t1'], 'shares': est_shares(33, 5, 62)},
+                        {'half': 1, 'from': 45, 'to': 60, 'plus': False, 't0': H1['t0'], 't1': H1['t0']+900,
+                         'shares': est_shares(27, 6, 67, level='very rough', resolved=.3)},
+                        {'half': 1, 'from': 60, 'to': 75, 'plus': False, 't0': H1['t0']+900, 't1': H1['t0']+1800, 'shares': NOT_ENOUGH},
+                        {'half': 1, 'from': 75, 'to': 90, 'plus': True, 't0': H1['t0']+1800, 't1': H1['t1'], 'shares': est_shares(31, 8, 61)}]}
+WITH_ESTIMATE = {'@base': 'match', 'set': [[['estimate'], ESTIMATE]]}
+RANGE_ESTIMATE = {'@base': 'match', 'set': [[['estimate'], ESTIMATE],
+                                            [['rangeEstimate'], dict(est_shares(36, 5, 59, level='solid', live=635.0), t0=900, t1=1800)]]}
+PERIOD_NAME = lambda a, b, plus='': f"{a}'{NDASH}{b}'{plus}"
+
+
+@unittest.skipUnless(NODE, 'needs node to run the page scripts')
+class Estimate(unittest.TestCase):
+    """The estimate card ahead of the dashboard: A / contested / B of every second of in-play time, with how firm it is,
+    the 15-minute periods, the thirds and field tilt, the turnovers by third and the spells; per half and per range."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.out = run({'answers': [WITH_ESTIMATE],
+                       'steps': [{'do': 'spell', 'k': 1, 'name': 'spell'}, {'do': 'filter', 'value': 'half:1', 'name': 'half'},
+                                 {'do': 'answers', 'answers': [RANGE_ESTIMATE]}, {'do': 'filter', 'value': 'custom'},
+                                 {'do': 'type', 't0': '15:00', 't1': '30:00', 'name': 'custom'}]},
+                      {})
+        cls.o = cls.out[0]['first']['estimate']
+
+    def test_the_three_figures_lead(self):
+        e = self.o
+        self.assertFalse(e['hidden'])
+        self.assertEqual(e['pcts'], ['33%', '6%', '61%'])
+        self.assertEqual(e['names'], [TEAMS['A'], 'Contested', TEAMS['B']])
+        self.assertEqual([g['flex'] for g in e['segs']], ['33 1 0px', '6 1 0px', '61 1 0px'])
+        self.assertEqual([g['background'] for g in e['segs']], [A, '#97a3ad', B])
+        self.assertEqual((e['level']['text'], e['level']['data'], e['level']['hidden']), ('Solid estimate', 'solid', False))
+        self.assertTrue(e['range'].startswith(f'Full match {DOT} '))
+        self.assertIn('10:00', e['sub'], 'the in-play time it covers')
+        self.assertIn('resolved 80%', e['sub'])
+        self.assertTrue(e['none']['hidden'])
+        self.assertEqual(e['mainTitle'], 'Resolved time only', 'the resolved shares below it say what they are')
+
+    def test_the_periods_thirds_turnovers_and_spells(self):
+        e = self.o
+        self.assertFalse(e['periods']['hidden'])
+        items = e['periods']['items']
+        self.assertEqual(len(items), 6)
+        self.assertTrue(items[0].startswith(PERIOD_NAME(0, 15)))
+        self.assertTrue(items[2].startswith(PERIOD_NAME(30, 45, '+')))
+        self.assertIn(f'35 {DOT} 5 {DOT} 60', items[0])
+        self.assertIn('very rough estimate', items[3])
+        self.assertIn('Not enough play', items[4])
+        z = e['zones']['text']
+        self.assertIn('Own third 47%', z)
+        self.assertIn('Attacking third 27%', z)
+        self.assertIn(f"{TEAMS['A']} 23%", z)
+        self.assertIn(f"{TEAMS['B']} 77%", z)
+        self.assertEqual([[x['zone'] for x in bar] for bar in e['zones']['bars']], [['defensive', 'middle', 'attacking']]*2)
+        rows = dict(map(tuple, e['turn']['tables'][0]['rows']))
+        self.assertEqual(rows['Ball won'], '81')
+        self.assertEqual(rows[f'{DOT} in its attacking third'], '11')
+        self.assertEqual(e['turn']['tables'][1]['rows'][-1], [f'{DOT} further up the pitch', '69'])
+        self.assertEqual(e['spells']['buttons'], [f'55:03 {DOT} 42.1 s', f'30:07 {DOT} 1:32', f'78:01 {DOT} 1:14'])
+        self.assertIn('Of 15 s or more', e['spells']['text'])
+
+    def test_a_spell_moves_playback_to_its_start(self):
+        seeks = self.out[0]['spell']['seeks']
+        self.assertEqual(len(seeks), 1)
+        self.assertAlmostEqual(seeks[0][0], 1806.62+.2/FPS, places=6)
+        self.assertTrue(seeks[0][1], 'paused')
+
+    def test_a_half_shows_its_own_estimate(self):
+        e = self.out[0]['half']['estimate']
+        self.assertEqual(e['pcts'], ['32%', '7%', '61%'])
+        self.assertEqual(e['level']['text'], 'Rough estimate')
+        self.assertEqual(len(e['periods']['items']), 3, "the half's own periods")
+        self.assertTrue(e['periods']['items'][0].startswith(PERIOD_NAME(45, 60)))
+        self.assertFalse(e['zones']['hidden'])
+
+    def test_a_custom_range_shows_its_shares_only(self):
+        o = self.out[0]['custom']
+        e = o['estimate']
+        self.assertIn('t0=900&t1=1800', o['asked'][-1])
+        self.assertEqual(e['pcts'], ['36%', '5%', '59%'])
+        self.assertTrue(e['range'].startswith('Custom range'))
+        self.assertTrue(e['periods']['hidden'] and e['zones']['hidden'] and e['turn']['hidden'] and e['spells']['hidden'] and e['extraHidden'])
+
+    def test_without_an_estimate_the_dashboard_is_as_before(self):
+        e = self.out[1]['first']['estimate']
+        self.assertTrue(e['hidden'])
+        self.assertEqual(e['mainTitle'], 'Controlled in-play possession')
+        self.assertTrue(e['periods']['hidden'] and e['zones']['hidden'] and e['spells']['hidden'])
+
+    def test_an_estimate_without_enough_play(self):
+        thin = dict(ESTIMATE, match=dict(est_block(0, 0, 0), shares=dict(NOT_ENOUGH, live=12.0)))
+        e = run({'answers': [{'@base': 'match', 'set': [[['estimate'], thin]]}]})[0]['first']['estimate']
+        self.assertEqual(e['pcts'], [NDASH]*3)
+        self.assertFalse(e['none']['hidden'])
+        self.assertTrue(e['level']['hidden'])
+        self.assertIn('needs at least 0:30', e['sub'])
 
 
 if __name__ == '__main__':

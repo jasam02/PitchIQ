@@ -17,6 +17,7 @@ into the middle frame's pixels, RGB in [0, 1], stacked as 3*FRAMES channels. Out
 ball is a peak (sigmoid of the logit = how sure it is that the ball is visible there).
 Plain PyTorch, no compiled engines (portable to cloud GPUs)."""
 import math
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -146,10 +147,80 @@ def stack(frames, transforms, size=None):
     return np.ascontiguousarray(x.transpose(2, 0, 1))
 
 
-def load(path, device='cuda'):
-    """A trained BallNet from a checkpoint (tools/ballnet_train.py), in eval mode."""
-    ck = torch.load(path, map_location='cpu', weights_only=False)
+def fuse_peaks(lists, px=4.0, floor=.02, k=10):
+    """Several models' peaks of one frame fused: the union of their places (a place within `px` of one already taken is
+    the same), each scored by the MEAN of the models' scores there (a model with no peak within `px` counts `floor`, the
+    lowest score a peak is kept at) and placed at the mean of the models' peaks there; best first, at most k.
+    Validated against single models on the by-eye validation sets (2026-11-10): v3 + v5a fused this way showed the ball
+    on 325 of 358 visible frames, 22 elsewhere; v5a alone 313 / 40, v3 alone 288 / 25."""
+    pts = []
+    for pk in lists:
+        for x, y, p in pk:
+            if not any(math.hypot(x-q[0], y-q[1]) <= px for q in pts):
+                pts.append((x, y))
+    out = []
+    for x, y in pts:
+        scores, xs, ys = [], [], []
+        for pk in lists:
+            near = [q for q in pk if math.hypot(q[0]-x, q[1]-y) <= px]
+            if near:
+                best = max(near, key=lambda q: q[2])
+                scores.append(best[2])
+                xs.append(best[0])
+                ys.append(best[1])
+            else:
+                scores.append(floor)
+        out.append((sum(xs)/len(xs), sum(ys)/len(ys), sum(scores)/len(scores)))
+    out.sort(key=lambda q: -q[2])
+    return out[:k]
+
+
+class BallEnsemble(nn.Module):
+    """Several trained BallNets that see the same input; `each(x)` gives every member's logits (the runner fuses their
+    peaks with fuse_peaks), forward(x) the logit of the members' mean probability (for tools that want one map)."""
+
+    def __init__(self, members, fusion=None):
+        super().__init__()
+        self.members = nn.ModuleList(members)
+        self.fusion = dict(fusion or {})
+        self.frames = members[0].frames
+
+    def each(self, x):
+        return [m(x) for m in self.members]
+
+    def forward(self, x):
+        p = torch.stack([torch.sigmoid(m(x).float()) for m in self.members]).mean(0).clamp(1e-6, 1-1e-6)
+        return torch.log(p/(1-p))
+
+
+def _one(ck):
     net = BallNet(frames=len(ck['offsets']), widths=tuple(ck['widths']))
     net.load_state_dict(ck['model'])
     net.offsets = tuple(ck['offsets'])
-    return net.to(device).eval()
+    net.version = ck.get('version')            # the name it was trained under (tools/ballnet_train.py --out .../<name>)
+    return net
+
+
+def save_ensemble(paths, out, version=None, fusion=None):
+    """One checkpoint holding the BallNets of `paths` (same frame offsets), fused at run time (fuse_peaks)."""
+    cks = [torch.load(p, map_location='cpu', weights_only=False) for p in paths]
+    if len({tuple(c['offsets']) for c in cks}) != 1:
+        raise ValueError('the members must see the same frames (offsets)')
+    names = [c.get('version') or Path(p).parent.name for c, p in zip(cks, paths)]
+    for c, name in zip(cks, names):
+        c['version'] = name
+    data = {'members': cks, 'offsets': cks[0]['offsets'], 'fusion': dict(fusion or {'rule': 'peak-mean', 'px': 4.0}),
+            'version': version or '+'.join(names)}
+    torch.save(data, out)
+    return data['version']
+
+
+def load(path, device='cuda'):
+    """A trained BallNet (or an ensemble of them, save_ensemble) from a checkpoint (tools/ballnet_train.py), in eval mode."""
+    ck = torch.load(path, map_location='cpu', weights_only=False)
+    if 'members' in ck:
+        net = BallEnsemble([_one(c) for c in ck['members']], ck.get('fusion'))
+        net.offsets = tuple(ck['offsets'])
+        net.version = ck.get('version')
+        return net.to(device).eval()
+    return _one(ck).to(device).eval()

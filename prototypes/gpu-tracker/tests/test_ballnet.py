@@ -3,6 +3,7 @@
 bridge, leave out and never invent."""
 import math
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -64,6 +65,38 @@ class Network(unittest.TestCase):
         x = ballnet.stack(f, [T, None, None])
         self.assertEqual(x.shape, (9, 32, 48))
         self.assertGreater(x[0, 10, 17], .9)               # carried into the middle frame's pixels
+
+    def test_an_ensemble_fuses_its_members_peaks_by_the_mean_score(self):
+        a = [(100.0, 50.0, .8), (300.0, 90.0, .6)]
+        b = [(101.0, 51.0, .4), (500.0, 20.0, .9)]
+        fused = ballnet.fuse_peaks([a, b], px=4.0, floor=.02, k=10)
+        by = {(round(x), round(y)): sc for x, y, sc in fused}
+        self.assertAlmostEqual(by[(100, 50)], .6)            # seen by both: (.8 + .4) / 2, placed between them
+        self.assertAlmostEqual(by[(500, 20)], (.9+.02)/2)    # seen by one: the other counts the floor
+        self.assertAlmostEqual(by[(300, 90)], (.6+.02)/2)
+        self.assertEqual([round(sc, 3) for _, _, sc in fused], sorted([round(sc, 3) for _, _, sc in fused], reverse=True))
+
+    def test_an_ensemble_checkpoint_loads_and_gives_one_map_per_member(self):
+        import os
+        import tempfile
+        nets = [ballnet.BallNet(), ballnet.BallNet()]
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            for k, net in enumerate(nets):
+                path = os.path.join(d, f'm{k}.pt')
+                torch.save({'model': net.state_dict(), 'offsets': list(ballnet.OFFSETS), 'widths': list(ballnet.WIDTHS), 'version': f'm{k}'}, path)
+                paths.append(path)
+            out = os.path.join(d, 'ens.pt')
+            self.assertEqual(ballnet.save_ensemble(paths, out), 'm0+m1')
+            ens = ballnet.load(out, 'cpu')
+        self.assertEqual(ens.version, 'm0+m1')
+        self.assertEqual(ens.offsets, tuple(ballnet.OFFSETS))
+        x = torch.zeros(1, 15, 32, 48)
+        with torch.no_grad():
+            maps = ens.each(x)
+            mean = ens(x)
+        self.assertEqual(len(maps), 2)
+        self.assertEqual(tuple(mean.shape), (1, 1, 16, 24))
 
 
 @unittest.skipUnless(CUDA, 'needs a CUDA GPU')
@@ -158,6 +191,141 @@ class Tracker(unittest.TestCase):
         self.assertEqual(sum(f['ball']['state'] == 'TRACKED' for f in fr), 20)
         self.assertTrue(all(fr[i]['ball']['origin'] != 'INTERPOLATION' for i in range(20)))
 
+    def test_a_person_without_a_track_id_attends_the_ball(self):
+        # people of a light run (tools/ballnet_motion.py) are detections without track ids: standing at the ball they
+        # make it the match ball all the same
+        peaks = [[(700.0, 400.0, .7)] for _ in range(40)]
+        fr = self.decode(peaks, people=[{'box': person(1, 712, 404)['box']}])
+        self.assertTrue(all(f['ball']['state'] == 'TRACKED' for f in fr))
+
+    def pan(self, n, px=3.0):
+        return [(np.array([[1, 0, -px], [0, 1, 0], [0, 0, 1.0]]).tolist(), True, False)]*n
+
+    def test_a_logo_fixed_on_the_picture_while_the_camera_pans_is_left_out(self):
+        # a sure peak on the same pixels for 10 s while the camera pans 75 px a second: against the ground it "moves"
+        # like a rolling ball, but it is a burned-in logo
+        n = 250
+        peaks = [[(1100.0, 80.0, .8)] for _ in range(n)]
+        fr = frames(n)
+        report = ball_track.finalize(fr, peaks, self.pan(n), W, H)
+        self.assertTrue(all(f['ball']['state'] == 'UNKNOWN' for f in fr))
+        self.assertEqual(report['peaksOnOverlays'], n)
+
+    def test_a_ball_at_rest_under_a_camera_at_rest_is_not_an_overlay(self):
+        n = 250
+        peaks = [[(700.0, 400.0, .7)] for _ in range(n)]
+        fr = frames(n, [person(1, 712, 404)])
+        report = ball_track.finalize(fr, peaks, still(n), W, H)
+        self.assertEqual(report['peaksOnOverlays'], 0)
+        self.assertTrue(all(f['ball']['state'] == 'TRACKED' for f in fr))
+
+    def test_a_ball_the_camera_follows_for_a_moment_is_not_an_overlay(self):
+        # in a 30 s stretch the camera pans with a rolling ball for 1.5 s: the ball stays on one place of the picture
+        n = 750
+        peaks = [[] for _ in range(n)]
+        for i in range(100, 200):
+            x = 640.0 if 130 <= i < 168 else (640.0-4*(130-i) if i < 130 else 640.0+4*(i-167))
+            peaks[i] = [(x, 400.0, .9)]
+        fr = frames(n, [person(1, 600, 404)])
+        report = ball_track.finalize(fr, peaks, self.pan(n), W, H)
+        self.assertEqual(report['peaksOnOverlays'], 0)
+        self.assertTrue(all(fr[i]['ball']['state'] == 'TRACKED' for i in range(100, 200)))
+
+
+class HeldByAPlayer(unittest.TestCase):
+    """The ball hidden at a player: shown at that player while it is out of sight (soccer/ball_track.held)."""
+
+    def run_it(self, peaks, walker):
+        fr = [{'frame': i, 'time': i/FPS, 'people': [person(7, *walker(i))]} for i in range(len(peaks))]
+        report = ball_track.finalize(fr, peaks, still(len(peaks)), W, H)
+        return fr, report
+
+    def test_a_ball_that_goes_out_of_sight_at_a_player_and_comes_back_there_stays_with_the_player(self):
+        # a player walks right 2 px a frame with the ball at her feet; the ball is not seen for 60 frames (2.4 s)
+        walker = lambda i: (400+2*i, 500)
+        peaks = [[(walker(i)[0]+6, 496.0, .9)] if i < 10 or i >= 70 else [] for i in range(90)]
+        fr, report = self.run_it(peaks, walker)
+        self.assertEqual(report['heldFrames'], 60)
+        for i in range(10, 70):
+            b = fr[i]['ball']
+            self.assertEqual((b['state'], b['origin']), ('MISSING', 'HELD'), i)
+            self.assertEqual(b['heldBy'], 7)
+            self.assertAlmostEqual(b['center'][0]*W, walker(i)[0]+6, delta=3.0, msg=i)   # at her feet all the way
+            self.assertAlmostEqual(b['center'][1]*H, 496.0, delta=3.0, msg=i)
+
+    def test_a_ball_that_never_comes_back_is_shown_with_the_player_only_briefly(self):
+        walker = lambda i: (400+2*i, 500)
+        peaks = [[(walker(i)[0]+6, 496.0, .9)] if i < 10 else [] for i in range(90)]
+        fr, report = self.run_it(peaks, walker)
+        shown = [i for i in range(10, 90) if fr[i]['ball']['state'] != 'UNKNOWN']
+        self.assertTrue(shown)
+        self.assertLessEqual(max(shown)-9, int(ball_track.HELD_TAIL_S*FPS)+1)
+        self.assertTrue(all(fr[i]['ball']['origin'] == 'HELD' for i in shown))
+
+    def test_a_ball_that_comes_back_somewhere_else_was_not_with_the_player_all_along(self):
+        walker = lambda i: (400+2*i, 500)
+        peaks = [[(walker(i)[0]+6, 496.0, .9)] if i < 10 else ([(1000.0+3*i, 300.0, .9)] if i >= 70 else []) for i in range(90)]
+        fr, report = self.run_it(peaks, walker)
+        held = [i for i in range(10, 70) if fr[i]['ball'].get('origin') == 'HELD']
+        self.assertLessEqual(len(held), int(ball_track.HELD_TAIL_S*FPS)+1)
+        self.assertEqual(fr[40]['ball']['state'], 'UNKNOWN')
+
+    def test_a_ball_lost_in_open_grass_is_not_given_to_anyone(self):
+        walker = lambda i: (200, 650)                          # the only player is far away
+        peaks = [[(700.0+5*i, 300.0, .9)] if i < 10 or i >= 70 else [] for i in range(90)]
+        fr, report = self.run_it(peaks, walker)
+        self.assertEqual(report['heldFrames'], 0)
+        self.assertEqual(fr[40]['ball']['state'], 'UNKNOWN')
+
+
+class WhichBall(unittest.TestCase):
+    """Several ball-like things in view: which one is the match ball (soccer/ball_track.py: NOT_PLAYING, still things)."""
+
+    def test_a_spectator_at_a_still_ball_does_not_make_it_the_match_ball(self):
+        peaks = [[(700.0, 400.0, .7)] for _ in range(40)]
+        for state, shown in (('candidate', False), ('nontarget', False), ('confirmed', True), ('uncertain', True)):
+            fr = frames(40, [dict(person(1, 712, 404), state=state, role='PLAYER' if shown else 'UNKNOWN')])
+            ball_track.finalize(fr, peaks, still(40), W, H)
+            self.assertEqual(all(f['ball']['state'] == 'TRACKED' for f in fr), shown, state)
+            self.assertEqual(all(f['ball']['state'] == 'UNKNOWN' for f in fr), not shown, state)
+
+    def test_a_thing_lying_still_while_the_ball_is_played_elsewhere_is_never_shown(self):
+        # two players pass the ball (free of both for most of its way, hidden for 20 frames); a sharper still thing lies
+        # 250 px below, with a third player at it for the first 20 frames only (so it is not "never attended")
+        n = 150
+        ball = lambda i: 420.0+8*(i-10)
+        peaks, ppl = [], []
+        for i in range(n):
+            pk = [(700.0, 650.0, .9)]
+            if 10 <= i <= 80 and not 40 <= i < 60:
+                pk.append((ball(i), 400.0, .7))
+            peaks.append(pk)
+            here = [person(1, 400, 404), person(2, 1000, 404)]
+            if i < 20:
+                here.append(person(3, 712, 654))
+            ppl.append(here)
+        fr = [{'frame': i, 'time': i/FPS, 'people': ppl[i]} for i in range(n)]
+        report = ball_track.finalize(fr, peaks, still(n), W, H)
+        self.assertGreaterEqual(report['spareThings'], 1)
+        for i in range(n):
+            b = fr[i]['ball']
+            if b['state'] != 'UNKNOWN':
+                self.assertLess(abs(b['center'][1]*H-400), 40, (i, b['state'], b['origin']))   # never at the still thing
+        for i in list(range(10, 40))+list(range(60, 81)):
+            self.assertEqual(fr[i]['ball']['state'], 'TRACKED', i)
+            self.assertAlmostEqual(fr[i]['ball']['center'][0]*W, ball(i), delta=2.0, msg=i)
+        self.assertEqual(fr[50]['ball']['origin'], 'INTERPOLATION')        # the hide is bridged, not spent on the thing
+
+    def test_a_ball_at_rest_with_nothing_played_elsewhere_stays_the_match_ball(self):
+        # the same still thing, its taker at it and then three metres back, and no other ball in sight: a free kick
+        # waiting to be taken
+        n = 150
+        peaks = [[(700.0, 650.0, .9)] for _ in range(n)]
+        fr = [{'frame': i, 'time': i/FPS, 'people': [person(1, 400, 404), person(3, 712 if i < 20 else 820, 654)]} for i in range(n)]
+        report = ball_track.finalize(fr, peaks, still(n), W, H)
+        self.assertEqual(report['spareThings'], 0)
+        self.assertTrue(all(f['ball']['state'] == 'TRACKED' for f in fr))
+
 
 class WhereItIsGoing(unittest.TestCase):
     def test_velocity_heading_and_rolling_forecast(self):
@@ -189,6 +357,73 @@ class WhereItIsGoing(unittest.TestCase):
         ball_track.velocities(fr)
         self.assertNotIn('forecast', fr[10]['ball'])
         self.assertEqual(fr[10]['ball']['pitchVelocity'], [0.0, 0.0])
+
+
+class EyeDensify(unittest.TestCase):
+    """tools/ballnet_eye.densify: the frames between two by-eye marks become training labels where a bright blob lies on
+    the straight line between the marks; `shift` leaves out a frame whose blob is off that line (a boot, a shirt patch)."""
+
+    def run_densify(self, **kw):
+        import cv2
+        from tools import ballnet_eye as eye
+        places = {f: (100+2*f, 100) for f in range(7)}
+        places[3] = (106, 103)          # the ball is covered; a boot shows 3 px below the ball's line
+
+        def read(video, frames):
+            out = {}
+            for f in frames:
+                img = np.zeros((200, 220, 3), np.uint8)
+                img[:] = (40, 120, 40)
+                cv2.circle(img, places[f], 2, (255, 255, 255), -1)
+                out[f] = img
+            return out
+        motion = mock.Mock()
+        motion.to_frame.return_value = np.eye(3)
+        labels = {'run': 'run', 'videoPath': 'video', 'windows': [[0, 6]], 'step': 6,
+                  'frames': {'0': {'state': 'visible', 'x': 100.0, 'y': 100.0, 'd': 5.0}, '6': {'state': 'visible', 'x': 112.0, 'y': 100.0, 'd': 5.0}}}
+        with mock.patch.object(eye.bl, '_segments', return_value=[]), mock.patch.object(eye.bf, 'StoredMotion', return_value=motion),                 mock.patch.object(eye.bf, 'read_frames', side_effect=read):
+            return eye.densify(labels, **kw)
+
+    def test_without_a_shift_limit_a_blob_near_the_line_is_taken(self):
+        out, count = self.run_densify()
+        self.assertEqual(sorted(out), [0, 1, 2, 3, 4, 5, 6])
+        self.assertAlmostEqual(out[3]['y'], 103.0, delta=.5)
+        self.assertEqual(count['betweenShifted'], 0)
+
+    def test_a_blob_off_the_line_by_more_than_the_shift_is_left_out(self):
+        out, count = self.run_densify(shift=2.0)
+        self.assertEqual(sorted(out), [0, 1, 2, 4, 5, 6])
+        self.assertEqual((count['between'], count['betweenShifted']), (4, 1))
+        self.assertAlmostEqual(out[4]['x'], 108.0, delta=.5)
+
+
+class WhichModelFile(unittest.TestCase):
+    """pipeline.ballnet_file / ballnet_path: the setting ballModel names the file a run uses; a relative name (the
+    footage switch's broadcast model, footage.BROADCAST_BALL_MODEL) is read from the app folder, whatever the working
+    folder (these tests run from tests/)."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import pipeline
+        except ImportError as e:   # pragma: no cover
+            raise unittest.SkipTest(f'pipeline cannot be imported: {e}')
+        cls.pipeline = pipeline
+
+    def test_true_is_the_general_model(self):
+        p = self.pipeline
+        self.assertIsNone(p.ballnet_file({}))
+        self.assertIsNone(p.ballnet_file({'ballModel': False}))
+        self.assertEqual(p.ballnet_file({'ballModel': True}), p.BALLNET_MODEL)
+        self.assertEqual(p.ballnet_file({'ballModel': 'on'}), p.BALLNET_MODEL)
+
+    def test_a_relative_name_is_read_from_the_app_folder(self):
+        import footage
+        p = self.pipeline
+        self.assertEqual(p.ballnet_file({'ballModel': footage.BROADCAST_BALL_MODEL}), p.ROOT/'models'/'ballnet_broadcast.pt')
+        with mock.patch.object(p.torch.cuda, 'is_available', return_value=True):
+            self.assertEqual(p.ballnet_path({'ballModel': 'footage.py'}), p.ROOT/'footage.py')   # not in tests/
+            self.assertIsNone(p.ballnet_path({'ballModel': 'models/no_such_model.pt'}))
 
 
 if __name__ == '__main__':

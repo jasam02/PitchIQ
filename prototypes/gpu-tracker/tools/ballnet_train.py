@@ -7,12 +7,16 @@ and the camera transforms that carry each neighbour into it. Samples whose frame
 choosing the epoch (never the test windows: those are never read here).
 
 Each epoch draws, per ball label, one crop with the ball somewhere inside (not always the centre) and one crop at a
-random place of the same frame (the whole crop is supervised: the label is the only ball there); per hard negative (a
-place verified NOT to be the ball) one crop around it, supervised only within MASK_R of the place (the ball may be
-visible elsewhere in that frame). Augmentation: zoom .65-1.5x (the follow-cam zooms), horizontal flip, the same colour
-jitter for all input frames, +-1 px jitter of each neighbour's alignment (the stored camera motion is not exact), noise.
-Validation: whole frames, as the pipeline will run it: is the top peak on the ball (within 4 / 8 px), and how many
-peaks above .5 sit elsewhere."""
+random place of the same frame (the whole crop is supervised: the label is the frame's ball; places marked `ignore`,
+another real ball or a confident peak nobody reviewed, are left out); per hard negative (a place verified NOT to be a
+ball) one crop around it, supervised only within NEG_R of the place (the ball may be visible elsewhere in that frame);
+per ball known only at its place (`balls`: a weak or off-path peak a reviewer confirmed) one crop around it, supervised
+within LOCAL_R. Augmentation: zoom (--zoom; the follow-cam zooms), horizontal flip, the same colour
+jitter for all input frames, +-1 px jitter of each neighbour's alignment (the stored camera motion is not exact) and,
+with --drift, a pan error of up to 1 px a frame on the whole stack, noise.
+Validation: whole frames, as the pipeline will run it: is the top peak on the ball (within 4 / 8 px), is the ball found
+with a score above .5 (sure@8), and how many peaks above .5 sit elsewhere; per validation folder (perSet: top1@8 / sure@8 /
+false per frame) and the mean over the folders, which chooses the best epoch."""
 import argparse
 import json
 import math
@@ -31,7 +35,10 @@ sys.path.insert(0, str(ROOT))
 from soccer import ballnet as bn   # noqa: E402
 
 CROP = 384
-MASK_R = 28          # px (input): the supervised disk around a hard negative's place
+MASK_R = 28          # px (input): the supervised disk around a pasted ball
+NEG_R = 12           # ... around a place verified NOT to be a ball (the reviewer saw 13 px each side of it: a ball next to it stays unjudged)
+LOCAL_R = 16         # ... around a ball known only at its place (a weak or off-path peak a reviewer confirmed)
+IGNORE_R = 16        # the disk left out of the loss around another real ball or an unreviewed confident peak
 
 
 def load_samples(dirs):
@@ -76,17 +83,21 @@ def sprite_bank(samples, limit=600, min_d=5.0):
 
 
 class Crops(Dataset):
-    def __init__(self, samples, offsets, epoch_len=None, seed=0, sprites=None, paste=0.0):
+    def __init__(self, samples, offsets, epoch_len=None, seed=0, sprites=None, paste=0.0, zoom=(.65, 1.5), drift=0.0):
         self.samples = samples
         self.offsets = tuple(offsets)
         self.sprites = sprites or []
         self.paste = paste
+        self.zoom = zoom
+        self.drift = drift
         self.items = []
         for i, s in enumerate(samples):
             if s['state'] == 'visible':
                 self.items += [(i, 'ball'), (i, 'random')]
             if s.get('notball'):
                 self.items += [(i, 'neg')]
+            if s.get('balls'):
+                self.items += [(i, 'pos')]
         self.seed = seed
 
     def __len__(self):
@@ -150,16 +161,16 @@ class Crops(Dataset):
         s = self.samples[i]
         imgs = self._read(s)
         H, W = imgs[0].shape[:2]
-        scale = math.exp(rng.uniform(math.log(.65), math.log(1.5)))
+        scale = math.exp(rng.uniform(math.log(self.zoom[0]), math.log(self.zoom[1])))
         win = CROP/scale                              # source pixels the crop covers
         if kind == 'ball':
             m = .1*win
             x0 = s['x']-rng.uniform(m, win-m)
             y0 = s['y']-rng.uniform(m, win-m)
-        elif kind == 'neg':
-            px, py = rng.choice(s['notball'])
-            x0 = px-win/2+rng.uniform(-.2, .2)*win
-            y0 = py-win/2+rng.uniform(-.2, .2)*win
+        elif kind in ('neg', 'pos'):
+            px, py = rng.choice(s['notball'] if kind == 'neg' else s['balls'])[:2]
+            x0 = px-win/2+rng.uniform(-.3, .3)*win
+            y0 = py-win/2+rng.uniform(-.3, .3)*win
         else:
             x0 = rng.uniform(0, max(1.0, W-win))
             y0 = rng.uniform(H*.25, max(H*.25+1, H-win))   # the pitch, mostly (the top quarter is sky and stands)
@@ -168,10 +179,16 @@ class Crops(Dataset):
         if flip:
             A = np.array([[-1, 0, CROP-1], [0, 1, 0], [0, 0, 1]], np.float64) @ A
         chans = []
+        # the stored camera motion is not exact: each neighbour is off by up to a pixel, and on a fast pan of a
+        # wide-angle camera the whole stack drifts (measured: over 4 frames 14-24% of ground patches are off by more
+        # than 2 px on Veo footage). With `drift`, some crops get such a pan error: every neighbour shifted in
+        # proportion to its offset, so a painted mark slides through the stack exactly as the grass around it does,
+        # while a rolling ball still moves against it.
+        dvx, dvy = (rng.uniform(-1, 1), rng.uniform(-1, 1)) if rng.random() < self.drift else (0.0, 0.0)
         for o, img in zip(self.offsets, imgs):
             M = A if o == 0 else A @ np.asarray(s['T'][str(o)], np.float64)
             if o != 0:
-                M = np.array([[1, 0, rng.uniform(-1, 1)], [0, 1, rng.uniform(-1, 1)], [0, 0, 1]]) @ M
+                M = np.array([[1, 0, rng.uniform(-1, 1)+dvx*o], [0, 1, rng.uniform(-1, 1)+dvy*o], [0, 0, 1]]) @ M
             chans.append(cv2.warpPerspective(img, M, (CROP, CROP), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE))
         pasted = []
         if self.sprites and rng.random() < self.paste:
@@ -193,19 +210,30 @@ class Crops(Dataset):
             p = A @ np.array([s['x'], s['y'], 1.0])
             if -4 <= p[0] < CROP+4 and -4 <= p[1] < CROP+4:
                 points.append((p[0], p[1], s.get('d', 8)*scale))
+        for bx, by, bd in s.get('balls') or []:   # balls known at their place (a frame may have a label and such a ball)
+            p = A @ np.array([bx, by, 1.0])
+            if -4 <= p[0] < CROP+4 and -4 <= p[1] < CROP+4:
+                points.append((p[0], p[1], bd*scale))
         points += pasted
         target = bn.gaussian_target(hs, hs, points)
-        if kind == 'neg' and not points:
-            mask = np.zeros((hs, hs), np.float32)
-            for px, py in s['notball']:
-                q = A @ np.array([px, py, 1.0])
-                yy, xx = np.mgrid[0:hs, 0:hs]
-                r = MASK_R*scale/bn.STRIDE
-                mask[((xx+.5)*bn.STRIDE-q[0])**2+((yy+.5)*bn.STRIDE-q[1])**2 <= (r*bn.STRIDE)**2] = 1.0
+        yy, xx = np.mgrid[0:hs, 0:hs]
+
+        def disk(px, py, r):
+            q = A @ np.array([px, py, 1.0])
+            return ((xx+.5)*bn.STRIDE-q[0])**2+((yy+.5)*bn.STRIDE-q[1])**2 <= (r*scale)**2
+        if s['state'] == 'visible':
+            mask = np.ones((hs, hs), np.float32)   # the frame's ball is labelled: the whole crop is known ...
+            for px, py in s.get('ignore') or []:   # ... but for another real ball or a confident peak nobody reviewed
+                mask[disk(px, py, IGNORE_R)] = 0.0
+            for bx, by, bd in s.get('balls') or []:
+                mask[disk(bx, by, LOCAL_R)] = 1.0
         else:
-            mask = np.ones((hs, hs), np.float32)
+            mask = np.zeros((hs, hs), np.float32)  # only the reviewed places are known
+            for px, py in s.get('notball') or []:
+                mask[disk(px, py, NEG_R)] = 1.0
+            for bx, by, bd in s.get('balls') or []:
+                mask[disk(bx, by, LOCAL_R)] = 1.0
         for px, py, pd in pasted:   # a pasted ball is known wherever the crop's loss is masked
-            yy, xx = np.mgrid[0:hs, 0:hs]
             mask[((xx+.5)*bn.STRIDE-px)**2+((yy+.5)*bn.STRIDE-py)**2 <= (MASK_R*bn.STRIDE/2)**2] = 1.0
         return torch.from_numpy(np.ascontiguousarray(x, dtype=np.float32)), torch.from_numpy(target)[None], torch.from_numpy(mask)[None]
 
@@ -218,9 +246,12 @@ def full_input(s, offsets):
 
 @torch.no_grad()
 def validate(net, samples, offsets, device):
+    """Whole frames, as the pipeline runs it. Per validation folder (one per video or labelled set) and for all of them:
+    the top peak on the ball within 4 / 8 px, the ball among the top 3, peaks above .5 elsewhere per frame. 'score' is
+    the mean over the folders of top1@8 - .05 falseAbove.5PerFrame, so a small set of another venue counts as much as a
+    large one of the venue most of the training comes from."""
     net.eval()
-    hits4 = hits8 = top3 = n = 0
-    others = 0
+    groups = {}
     for s in samples:
         if s['state'] != 'visible':
             continue
@@ -228,14 +259,24 @@ def validate(net, samples, offsets, device):
         with torch.autocast('cuda', dtype=torch.bfloat16):
             out = net(x.to(memory_format=torch.channels_last))
         pk = bn.peaks(out[0, 0].float(), k=10, floor=.05)
-        n += 1
         d = [math.hypot(px-s['x'], py-s['y']) for px, py, sc in pk]
-        hits4 += bool(d) and d[0] <= 4
-        hits8 += bool(d) and d[0] <= 8
-        top3 += any(v <= 8 for v in d[:3])
-        others += sum(1 for (px, py, sc), v in zip(pk, d) if sc >= .5 and v > 8)
+        g = groups.setdefault(s['root'], {'n': 0, 'top1@4': 0, 'top1@8': 0, 'top3@8': 0, 'false': 0, 'sure@8': 0})
+        g['n'] += 1
+        g['top1@4'] += bool(d) and d[0] <= 4
+        g['top1@8'] += bool(d) and d[0] <= 8
+        g['top3@8'] += any(v <= 8 for v in d[:3])
+        g['sure@8'] += any(v <= 8 and sc >= .5 for (px, py, sc), v in zip(pk, d))
+        g['false'] += sum(1 for (px, py, sc), v in zip(pk, d) if sc >= .5 and v > 8)
     net.train()
-    return {'n': n, 'top1@4': hits4/max(1, n), 'top1@8': hits8/max(1, n), 'top3@8': top3/max(1, n), 'falseAbove.5PerFrame': others/max(1, n)}
+    n = sum(g['n'] for g in groups.values())
+    out = {'n': n}
+    for k in ('top1@4', 'top1@8', 'top3@8', 'sure@8'):
+        out[k] = sum(g[k] for g in groups.values())/max(1, n)
+    out['falseAbove.5PerFrame'] = sum(g['false'] for g in groups.values())/max(1, n)
+    per = {Path(root).parent.name+'/'+Path(root).name[:6]: (g['top1@8']/g['n'], g['sure@8']/g['n'], g['false']/g['n'], g['n']) for root, g in groups.items()}
+    out['score'] = sum(t-.05*f for t, _, f, _ in per.values())/max(1, len(per))
+    out['perSet'] = ' '.join(f'{k}:{t:.2f}/{c:.2f}/{f:.2f}' for k, (t, c, f, _) in per.items())
+    return out
 
 
 def main(argv=None):
@@ -251,6 +292,8 @@ def main(argv=None):
     ap.add_argument('--val-every', type=int, default=5)
     ap.add_argument('--init', help='start from this checkpoint')
     ap.add_argument('--paste', type=float, default=0.0, help='share of crops that get one real ball pasted in (still or rolling)')
+    ap.add_argument('--drift', type=float, default=0.0, help='share of crops whose neighbours get a pan error (up to 1 px a frame)')
+    ap.add_argument('--zoom', default='.65,1.5', help='range of the random zoom of the crops (a wider one for footage whose ball is bigger or smaller)')
     args = ap.parse_args(argv)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -281,7 +324,7 @@ def main(argv=None):
     sprites = sprite_bank(train) if args.paste > 0 else []
     if sprites:
         say(f'copy-paste: {len(sprites)} ball sprites, pasted into {args.paste:.0%} of the crops')
-    data = Crops(train, offsets, sprites=sprites, paste=args.paste)
+    data = Crops(train, offsets, sprites=sprites, paste=args.paste, zoom=tuple(float(v) for v in args.zoom.split(',')), drift=args.drift)
     loader = DataLoader(data, batch_size=args.batch, shuffle=True, num_workers=args.workers, drop_last=True,
                         persistent_workers=True, pin_memory=True, prefetch_factor=4)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
@@ -306,11 +349,11 @@ def main(argv=None):
             nb += 1
             step += 1
         msg = f'epoch {epoch} loss {total/max(1, nb):.4f} lr {sched.get_last_lr()[0]:.2e} {time.time()-t0:.0f}s'
-        ck = {'model': net.state_dict(), 'offsets': list(offsets), 'widths': list(bn.WIDTHS), 'epoch': epoch, 'args': vars(args)}
+        ck = {'model': net.state_dict(), 'offsets': list(offsets), 'widths': list(bn.WIDTHS), 'epoch': epoch, 'args': vars(args), 'version': out.name}
         if val and (epoch % args.val_every == 0 or epoch == args.epochs):
             m = validate(net, val, offsets, device)
             msg += ' | val ' + ' '.join(f'{k} {v:.3f}' if isinstance(v, float) else f'{k} {v}' for k, v in m.items())
-            score = m['top1@8']-.05*m['falseAbove.5PerFrame']
+            score = m['score']
             if score > best:
                 best = score
                 ck['val'] = m

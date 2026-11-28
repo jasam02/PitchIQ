@@ -527,6 +527,7 @@ def apply_corrections(data, aliases=None, excluded=None, teams=None):
     data.index_of = {p['id']: i for i, p in enumerate(people)}
     data.team_of = np.array([TEAM_CODES.get(p.get('team'), 0) for p in people], dtype=np.int8)
     data.is_keeper = np.array([p.get('role') == 'GOALKEEPER' for p in people], dtype=bool)
+    data.aliases, data.excluded_ids = dict(aliases), set(excluded)   # for readers of the views' own ids (goal_sequence.py)
     return data
 
 

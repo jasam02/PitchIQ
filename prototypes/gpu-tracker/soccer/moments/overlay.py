@@ -106,7 +106,15 @@ def record(data, team, s, spec, caption, rid, window):
         arrows      [(person index, s0)]                            the person's observed path from s0 to s (solid)
         ballPath    s0 or None                                      the ball's placed path from s0 to s (solid)
         channel     pitch polygon (metres) or None                  an observed space (a gap, a channel)
+        channelSemantic  'space' or None                            the channel is the space a run attacked (Goal Analysis V4)
         suggestion  {'zone': polygon, 'from': (x, y), 'point': (x, y), 'label'} or None (dashed: a reachable area)
+        videoArrows True to draw the arrows over the video too (at 'world')
+        passLine    ((x, y), (x, y)) metres or None                 an observed pass: the release to the reception (solid)
+        defLine     [person index]                                  the defenders of the back line at the moment (a polyline)
+        runMarks    [(label, (x, y))] metres                        a run's start, where it was at the pass, the reception
+    The run arrows, the pass line and the marks are drawn over the video only at 'world' (projected through the frame's
+    registration: a past or later position is then still in its place); the back line also at 'pinned' (through the
+    defenders' own feet on the frame).
     window: (t0, t1, key) for the moment player."""
     names = {i: data.people[i]['id'] for i in range(len(data.people))}
     focus = [(names[i], tone) for i, tone in spec.get('focus') or [] if i is not None][:2]
@@ -140,14 +148,33 @@ def record(data, team, s, spec, caption, rid, window):
     rel = [{'type': 'relation', 'a': names[a], 'b': names[b], 'kind': kind, 'ok': bool(ok)}
            for a, b, kind, ok in spec.get('relations') or [] if a is not None and b is not None and names[a] in pos and names[b] in pos][:3]
     diagram.extend(rel)
+    sem = {'semantic': spec['channelSemantic']} if spec.get('channelSemantic') else {}
     if spec.get('channel'):
-        diagram.append({'type': 'channel', 'polygon': [norm(data, x, y) for x, y in spec['channel']]})
+        diagram.append(dict({'type': 'channel', 'polygon': [norm(data, x, y) for x, y in spec['channel']]}, **sem))
+    trails = []
     for i, s0 in (spec.get('arrows') or [])[:3]:
         if i is None:
             continue
         tr = trail(data, i, s, s0=s0)
         if tr:
+            trails.append((names[i], tr))
             diagram.append({'type': 'arrow', 'id': names[i], 'points': [norm(data, x, y) for x, y in tr]})
+    line_ids = [names[i] for i in spec.get('defLine') or [] if i is not None]
+    line_pts = []
+    for pid in line_ids:
+        q = cm.where(data, s, data.index_of.get(pid)) if data.index_of.get(pid) is not None else None
+        if q:
+            line_pts.append((pid, (q[0], q[1])))
+    line_pts.sort(key=lambda kv: kv[1][1])
+    if len(line_pts) >= 2:
+        diagram.append({'type': 'defLine', 'ids': [k for k, _ in line_pts], 'points': [norm(data, *q) for _, q in line_pts]})
+    pl = spec.get('passLine')
+    if pl:
+        diagram.append({'type': 'passLine', 'from': norm(data, *pl[0]), 'to': norm(data, *pl[1])})
+    marks = [(str(lab), q) for lab, q in spec.get('runMarks') or [] if q is not None][:3]
+    for lab, q in marks:
+        x, y = norm(data, *q)
+        diagram.append({'type': 'runMark', 'x': x, 'y': y, 'label': lab})
     bp = ball_path(data, spec['ballPath'], s) if spec.get('ballPath') is not None else None
     if bp:
         diagram.append({'type': 'ballPath', 'points': [norm(data, x, y) for x, y in bp]})
@@ -178,10 +205,28 @@ def record(data, team, s, spec, caption, rid, window):
                             'kind': 'O', 'emphasis': True})
     if tr_ in ('world', 'pinned'):
         overlay.extend(x for x in rel if x['a'] in people and x['b'] in people)
+        if len(line_pts) >= 2:
+            # the back line through the defenders' own feet on the frame (no projection needed)
+            _, _, feet = frame_facts(data, s, {k for k, _ in line_pts})
+            pts = [feet[k][1] for k, _ in line_pts if k in feet]
+            if len(pts) >= 2:
+                overlay.append({'type': 'defLine', 'ids': [k for k, _ in line_pts if k in feet], 'points': [_rnd(a) for a in pts]})
     if tr_ == 'world':
+        for pid, tr in trails if spec.get('videoArrows') else ():     # opt-in: the other records are drawn as before
+            q = project(H, tr)
+            if q is not None:
+                overlay.append({'type': 'arrow', 'id': pid, 'points': [_rnd(a) for a in q]})
+        if pl:
+            q = project(H, [pl[0], pl[1]])
+            if q is not None:
+                overlay.append({'type': 'passLine', 'from': _rnd(q[0]), 'to': _rnd(q[1])})
+        for lab, q0 in marks:
+            q = project(H, [q0])
+            if q is not None:
+                overlay.append({'type': 'runMark', 'x': round(float(q[0][0]), 1), 'y': round(float(q[0][1]), 1), 'label': lab})
         polys = []
         if spec.get('channel'):
-            polys.append(('channel', spec['channel'], {}))
+            polys.append(('channel', spec['channel'], sem))
         if sug:
             polys.append(('suggestedZone', sug['zone'], {'kind': 'zone', 'label': sug.get('label') or 'suggested area'}))
         for kind, poly, extra in polys:

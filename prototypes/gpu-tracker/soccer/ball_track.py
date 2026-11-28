@@ -17,10 +17,14 @@ What it shows per frame (the result's `ball`, the same fields as ball_path.py so
   TRACKED  (observed) a peak on the path: where the ball was seen;
   MISSING  (bridged)  inside a link: the ball hidden on its way, interpolated between the two sightings with the camera
                       motion; its uncertainty grows with the time to the nearest sighting (`uncertaintyPx`);
+  MISSING  (held)     hidden at a player: the path stopped with the ball at a person and came back at the same person
+                      (or, when it did not, for HELD_TAIL_S): shown at that person, origin HELD, `heldBy` the track;
   MISSING  (extrapolated) just after a stretch ends: carried on at its last velocity for at most EXTRAPOLATE_S, slowing;
   UNKNOWN  otherwise: no position is invented.
-A stretch of the path that never moves, never has a player within reach and does not begin at the picture's edge is left
-out (APPEAR_RULE: the match ball appears from a player or at the edge, not in open grass).
+A thing that lies still while the path follows a moving ball elsewhere is not the match ball, and neither is one that
+never moves, never has a player within reach and did not come into the picture at its edge (APPEAR_RULE: the match ball
+appears from a player or at the edge, not in open grass): their peaks are taken out and the path decoded again. Peaks on a burned-in
+overlay (the same pixels for many seconds while the camera moves: a logo, a clock) are left out before decoding.
 Where it is going (every shown frame with pitch positions around it): `pitchVelocity` (m/s along the pitch's length and
 width, a least-squares fit over +-VELOCITY_S of the shown path), `heading` (degrees, 0 = towards the right goal) and,
 for a moving ball, `forecast`: where it will be FORECAST_S later if it rolls on, slowing by ROLL_DECEL (a ball in the air
@@ -30,7 +34,7 @@ import math
 
 import numpy as np
 
-from .ball_path import _chain, _pixels_per_metre, lower_body, within_reach
+from .ball_path import _chain, _pixels_per_metre, lower_body
 
 NODE_FLOOR = .15        # peaks below this are not on any path
 VISIBLE_PRIOR = 1.0     # log-odds bonus for "the ball is visible" (it usually is): a linked peak above p ~.27 is worth showing
@@ -64,6 +68,75 @@ FAR_FREE_M, FAR_FULL_M, FAR_COST = 6.0, 12.0, 4.0
 STILL_M = 1.0
 APPEAR_REACH_M = 2.5
 EDGE_PX = 40
+# Who can be "at" the ball. A run knows more than boxes: a person may be a sideline official or a referee (state
+# 'nontarget'), a track too young to have a role ('candidate': half of them are spectators and substitutes at the
+# touchline), or outside the field ('rejected'). None of them makes a still ball the match ball, holds it for the HELD
+# state or counts as the player a peak is near: a ball lying by the spectators' bags with a spectator standing at it was
+# shown as the match ball otherwise (validation, Veo match, second half). The people's size still gives the scale.
+NOT_PLAYING = ('rejected', 'nontarget', 'candidate')
+# Still things. Peaks that stay at one place of the ground (within STILL_M of where they began, seen for STILL_THING_S
+# or longer with gaps up to STILL_GAP_S) are one thing: a ball at rest, a spare ball, a bag, a painted mark the model
+# took for a ball. Two rules decide whether it can be the match ball, both over the thing's whole life (a path stretch
+# on it may be cut by a missed frame):
+#   - while it lay still, mostly alone (a player within APPEAR_REACH_M for less than half its life), the path followed
+#     a ball in play somewhere else (SPARE_SIGHTINGS sightings at least SPARE_APART_M away): there is one match ball and
+#     it is the one being played, so the still thing is not it. "In
+#     play" must be beyond doubt, because what moves is not always a ball (a white shoe moves with its player, and a
+#     first version that took any moving stretch for the ball threw the match ball at rest out, validation): the
+#     stretch is sure on average (FREE_SCORE), was at a player at some time (a kick-about of substitutes behind the
+#     touchline is not the match), and has FREE_SIGHTINGS sightings that are fast (FREE_SPEED, measured over +-FREE_SPAN_S)
+#     and clear of every person, outside the boxes and FREE_M from the feet, which a shoe, a head or a hand never is;
+#   - it never moves, no player ever comes within APPEAR_REACH_M of it and it did not come into the picture at its edge
+#     (APPEAR_RULE above).
+# Such a thing is not just left out of what is shown: its peaks are taken out of the candidates and the path is decoded
+# again (up to PEEL_ROUNDS times), so that the match ball, seen less surely at the same time, is followed instead of
+# the thing or of nothing.
+STILL_THING_S = 1.0
+STILL_GAP_S = 1.0
+SPARE_SIGHTINGS = 5
+SPARE_APART_M = 3.0
+FREE_SCORE = .5
+FREE_SIGHTINGS = 8
+FREE_M = 1.5
+FREE_SPEED = 3.0        # m/s
+FREE_SPAN_S = .25
+# Chained camera motion drifts over many seconds (a thing at rest seems to creep, by metres in a 30 s stretch): whether a
+# stretch moves is therefore measured between sightings at most MOVE_SPAN_S apart.
+MOVE_SPAN_S = 2.0
+PEEL_ROUNDS = 3
+# Burned-in overlays (a broadcaster's logo, the colon of a clock, a watermark) stay on the same pixels while the camera
+# moves, so against the ground they look like something moving: the opposite of a painted mark, and nothing the stillness
+# rule sees. A place of the picture (OVERLAY_CELL px) is such an overlay when, in at least OVERLAY_SECONDS different
+# seconds and OVERLAY_SHARE of the decoded stretch's seconds, it has a peak that was on the same pixels (within
+# OVERLAY_FIXED_PX) about a second earlier although the ground under it moved by OVERLAY_PAN_PX or more meanwhile (the
+# camera was panning and the thing did not go with the ground). Its peaks are left out before the path is decoded. The pan is measured over one second at a time
+# because chained camera motion drifts over many seconds (with a camera at rest a ball at rest must not look like an
+# overlay); a ball the camera follows may stay on one place of the picture for a second or two, not in a sixth of a
+# segment's seconds; with a camera that never moves the rule does nothing (the overlay is then as still as a painted
+# mark and the stillness rule covers it).
+# The ball hidden at a player (the research's explicit "held by player j" state: Maksai et al. 2016, Vorobev et al. 2025).
+# When the path stops with the ball at a person (inside the person's box widened by HELD_BOX: at the feet, in the hands)
+# and starts again at the same person within HELD_MAX_S, the ball was with that person all along: the frames between are
+# shown at the person, at the ball's place in the person's box (sliding from where it went out of sight to where it came
+# back), origin HELD. When it does not come back there, it is shown with the person for HELD_TAIL_S only (it may have
+# been played on unseen). The person is followed from frame to frame by the track id when there is one, else by
+# overlapping boxes (HELD_IOU).
+# Both sightings must be worth believing: each the end of a stretch of HELD_SIGHTINGS sightings or more that is sure on
+# average (HELD_SCORE). A white shoe the model takes for the ball is "at a person" by nature: a doubtful peak at a
+# player before and after would otherwise put the ball at that player's feet for seconds (validation).
+HELD = True
+HELD_BOX = .2
+HELD_MAX_S = 5.0
+HELD_TAIL_S = .4
+HELD_IOU = .2
+HELD_SIGHTINGS = 5
+HELD_SCORE = .5
+OVERLAY_CELL = 4
+OVERLAY_SECONDS = 4
+OVERLAY_SHARE = .15
+OVERLAY_PAN_PX = 8.0
+OVERLAY_FIXED_PX = 2.0
+OVERLAY_SPAN_S = (.5, 1.5)
 
 
 def _apply(A, x, y):
@@ -71,9 +144,10 @@ def _apply(A, x, y):
     return p[0]/p[2], p[1]/p[2]
 
 
-def decode(peaks, times, motions, people, W, H):
+def decode(peaks, times, motions, people, W, H, players=None):
     """peaks[i]: [(x, y, p)] of frame i (source px); times[i] seconds; motions[i] = (M, reliable, cut) as the pipeline
-    logs them; people[i]: the frame's people (boxes normalized) for the pixels-per-metre estimate. Returns per frame
+    logs them; people[i]: the frame's people (boxes normalized) for the pixels-per-metre estimate; players[i]: those of
+    them the ball can be near (default: all of them). Returns per frame
     None (not on the path) or (node index, link) with link = {'from': h, 'speed': m/s, 'skipped': frames} or None."""
     n = len(peaks)
     T, breaks, unreliable = _chain(motions)
@@ -84,7 +158,7 @@ def decode(peaks, times, motions, people, W, H):
     if FAR_COST:
         for i, nd in enumerate(nodes):
             for j, (x, y, p) in enumerate(nd):
-                d = nearest_player_m(people[i] or [], x, y, W, H, pxm[i][j])
+                d = nearest_player_m((players or people)[i] or [], x, y, W, H, pxm[i][j])
                 if d is not None and d > FAR_FREE_M:
                     emit[i][j] += FAR_COST*min(1.0, (d-FAR_FREE_M)/(FAR_FULL_M-FAR_FREE_M))
     fps = (n-1)/max(1e-6, times[-1]-times[0]) if n > 1 else 30.0
@@ -180,6 +254,137 @@ def decode(peaks, times, motions, people, W, H):
     return path, T, Tinv
 
 
+def burned_in(peaks, times, T, Tinv):
+    """The cells (x // OVERLAY_CELL, y // OVERLAY_CELL) of the picture that hold a burned-in overlay: see OVERLAY_CELL."""
+    seen = {}
+    for i, pk in enumerate(peaks):
+        for x, y, p in pk:
+            if p >= NODE_FLOOR:
+                seen.setdefault((int(x//OVERLAY_CELL), int(y//OVERLAY_CELL)), []).append((i, x, y))
+    if not seen:
+        return set()
+    need = max(OVERLAY_SECONDS, OVERLAY_SHARE*(times[-1]-times[0]))
+    lo, hi = OVERLAY_SPAN_S
+    blocked = set()
+    for (cx, cy), own in seen.items():
+        if len({int(times[i]) for i, _, _ in own}) < need:
+            continue
+        near = sorted(q for dx in (-1, 0, 1) for dy in (-1, 0, 1) for q in seen.get((cx+dx, cy+dy), ()))
+        panned = set()
+        k = 0
+        for j, xj, yj in own:               # a sighting here and one about a second earlier on the same pixels ...
+            if int(times[j]) in panned:
+                continue
+            while k < len(near) and times[j]-times[near[k][0]] > hi:
+                k += 1
+            for i, xi, yi in near[k:]:
+                if times[j]-times[i] < lo:
+                    break
+                if math.hypot(xi-xj, yi-yj) > OVERLAY_FIXED_PX:
+                    continue
+                qx, qy = _apply(T[j] @ Tinv[i], xi, yi)   # ... while the ground under them moved on
+                if math.hypot(qx-xi, qy-yi) >= OVERLAY_PAN_PX:
+                    panned.add(int(times[j]))
+                    break
+        if len(panned) >= need:
+            blocked.add((cx, cy))
+    return blocked
+
+
+def _holder(persons, x, y, W, H):
+    """The person the point is at: inside the box widened by HELD_BOX, the one whose feet are nearest (in box heights)."""
+    best = None
+    for p in persons:
+        bx, by, bw, bh = p['box']
+        if bw <= 0 or bh <= 0:
+            continue
+        if not ((bx-HELD_BOX*bw)*W <= x <= (bx+bw+HELD_BOX*bw)*W and (by-HELD_BOX*bh)*H <= y <= (by+bh+HELD_BOX*bh)*H):
+            continue
+        d = math.hypot(x-(bx+bw/2)*W, y-(by+bh)*H)/max(1e-6, bh*H)
+        if best is None or d < best[0]:
+            best = (d, p)
+    return best[1] if best else None
+
+
+def _follow(person, persons):
+    """The same person among the next frame's people: the same track id, else the most overlapping box."""
+    track = person.get('track')
+    if track is not None:
+        for p in persons:
+            if p.get('track') == track:
+                return p
+    ax, ay, aw, ah = person['box']
+    best = None
+    for p in persons:
+        bx, by, bw, bh = p['box']
+        iw, ih = min(ax+aw, bx+bw)-max(ax, bx), min(ay+ah, by+bh)-max(ay, by)
+        if iw <= 0 or ih <= 0:
+            continue
+        iou = iw*ih/(aw*ah+bw*bh-iw*ih)
+        if iou >= HELD_IOU and (best is None or iou > best[0]):
+            best = (iou, p)
+    return best[1] if best else None
+
+
+def held(out, people, times, W, H):
+    """Fill the hides of `out` (finalize's per-frame entries) where the ball is with a person: see HELD. Returns the
+    number of frames filled."""
+    n = len(out)
+    seen = [i for i in range(n) if out[i] is not None and out[i]['observed']]
+    # how sure the stretch of shown frames around each sighting is: (sightings, mean score) of its run of sightings and bridges
+    sure = {}
+    run = []
+    for i in range(n+1):
+        if i < n and out[i] is not None and (out[i]['observed'] or out[i]['origin'] == 'INTERPOLATION'):
+            run.append(i)
+            continue
+        obs = [k for k in run if out[k]['observed']]
+        ok = len(obs) >= HELD_SIGHTINGS and sum(out[k]['score'] for k in obs)/len(obs) >= HELD_SCORE
+        for k in obs:
+            sure[k] = ok
+        run = []
+    filled = 0
+    for a, b in zip(seen, seen[1:]+[None]):
+        if a+1 >= n or (b is not None and b == a+1) or not sure.get(a):
+            continue
+        nxt = out[a+1]
+        if nxt is not None and nxt['origin'] == 'INTERPOLATION':
+            continue                                   # a short hide the path bridged itself
+        person = _holder(people[a], out[a]['x'], out[a]['y'], W, H)
+        if person is None:
+            continue
+        bx, by, bw, bh = person['box']
+        rel0 = ((out[a]['x']-bx*W)/(bw*W), (out[a]['y']-by*H)/(bh*H))
+        end = b if b is not None else n
+        boxes = {}
+        cur = person
+        for i in range(a+1, end):
+            cur = _follow(cur, people[i])
+            if cur is None or times[i]-times[a] > HELD_MAX_S:
+                break
+            boxes[i] = cur
+        back = None
+        if b is not None and sure.get(b) and (b-1 in boxes or b == a+1) and times[b]-times[a] <= HELD_MAX_S:
+            at_b = _follow(boxes[b-1], people[b])
+            if at_b is not None and _holder([at_b], out[b]['x'], out[b]['y'], W, H) is not None:
+                cx, cy, cw, ch = at_b['box']
+                back = ((out[b]['x']-cx*W)/(cw*W), (out[b]['y']-cy*H)/(ch*H))
+        for i in range(a+1, end):
+            if i not in boxes:
+                break
+            since = times[i]-times[a]
+            if back is None and since > HELD_TAIL_S:
+                break
+            u = since/max(1e-6, times[b]-times[a]) if back is not None else 0.0
+            rx, ry = (rel0[0]+u*(back[0]-rel0[0]), rel0[1]+u*(back[1]-rel0[1])) if back is not None else rel0
+            cx, cy, cw, ch = boxes[i]['box']
+            hidden = min(since, times[b]-times[i]) if back is not None else since
+            out[i] = {'state': 'MISSING', 'observed': False, 'origin': 'HELD', 'x': (cx+rx*cw)*W, 'y': (cy+ry*ch)*H, 'score': None, 'speed': None,
+                      'hidden': hidden, 'missingFor': since, 'heldBy': boxes[i].get('track'), 'spread': .5*ch*H, 'sure': back is not None}
+            filled += 1
+    return filled
+
+
 def velocities(frames, size=(105.0, 68.0), min_confidence=None):
     """Add pitchVelocity, heading and forecast to the shown balls of `frames` (their 'pitch' positions, normalized),
     within each continuous stretch of shown frames whose pitch positions are trusted (min_confidence: the ball's
@@ -231,8 +436,33 @@ def finalize(frames, peaks, motions, W, H, to_pitch=None):
     n = len(frames)
     times = [f['time'] for f in frames]
     people = [[p for p in f.get('people', []) if p.get('state') != 'rejected'] for f in frames]
-    path, T, Tinv = decode(peaks, times, motions, people, W, H)
-    dropped = still_unattended(path, T, Tinv, people, W, H) if APPEAR_RULE else []
+    players = [[p for p in ppl if p.get('state') not in NOT_PLAYING] for ppl in people]
+    T0 = _chain(motions)[0]
+    overlay = burned_in(peaks, times, T0, [np.linalg.inv(t) for t in T0]) if n else set()
+    on_overlay = 0
+    if overlay:
+        kept = [[q for q in pk if (int(q[0]//OVERLAY_CELL), int(q[1]//OVERLAY_CELL)) not in overlay] for pk in peaks]
+        on_overlay = sum(len(a)-len(b) for a, b in zip(peaks, kept))
+        peaks = kept
+    peeled = spares = 0
+    Tinv0 = [np.linalg.inv(t) for t in T0]
+    for attempt in range(PEEL_ROUNDS+1):
+        path, T, Tinv = decode(peaks, times, motions, people, W, H, players)
+        things = still_things(peaks, times, T0, Tinv0, people, H)
+        spare = spare_things(things, path, T, Tinv, people, players, times, W, H)
+        dropped, gone = still_unattended(path, T, Tinv, people, W, H, players, things, times) if APPEAR_RULE else ([], [])
+        if not (dropped or spare) or attempt == PEEL_ROUNDS:
+            break
+        out_of = {}                             # the peaks to take out of the candidates: (frame index, x, y)
+        for c in spare+gone:
+            for i, (x, y) in c['at'].items():
+                out_of.setdefault(i, []).append((x, y))
+        for i in dropped:
+            out_of.setdefault(i, []).append(path[i][0][:2])
+        peaks = [[q for q in pk if not any(abs(q[0]-x) < 1e-6 and abs(q[1]-y) < 1e-6 for x, y in out_of[i])] if i in out_of else pk
+                 for i, pk in enumerate(peaks)]
+        peeled += len(dropped)
+        spares += len(spare)
     for i in dropped:
         path[i] = None
     out = [None]*n
@@ -275,6 +505,7 @@ def finalize(frames, peaks, motions, W, H, to_pitch=None):
             out[m] = {'state': 'MISSING', 'observed': False, 'origin': 'EXTRAPOLATION', 'x': ex, 'y': ey, 'score': None,
                       'speed': None, 'hidden': tau, 'missingFor': tau}
             m += 1
+    held_frames = held(out, players, times, W, H) if HELD else 0
     counts = {'TRACKED': 0, 'MISSING': 0, 'UNKNOWN': 0}
     for i, f in enumerate(frames):
         o = out[i]
@@ -287,6 +518,9 @@ def finalize(frames, peaks, motions, W, H, to_pitch=None):
             if o['observed']:
                 unc = SIGHTING_PX
                 conf = round(min(.99, o['score']), 3)
+            elif o['origin'] == 'HELD':
+                unc = SIGHTING_PX+o['spread']             # somewhere at that person
+                conf = .5 if o['sure'] else .3
             else:
                 unc = SIGHTING_PX+HIDDEN_GROWTH*pxm*o['hidden']
                 conf = round(max(.05, .8*math.exp(-o['hidden']/.6)), 3)
@@ -300,7 +534,9 @@ def finalize(frames, peaks, motions, W, H, to_pitch=None):
                 ball['visual'] = round(o['score'], 3)
             else:
                 ball['missingFor'] = round(o['missingFor'], 2)
-            lower = lower_body(people[i], o['x'], o['y'], W, H)
+                if o['origin'] == 'HELD' and o.get('heldBy') is not None:
+                    ball['heldBy'] = o['heldBy']
+            lower = lower_body(players[i], o['x'], o['y'], W, H)
             if lower and lower[0] is not None:
                 ball['nearTrack'] = lower[0]
             if to_pitch is not None:
@@ -311,7 +547,8 @@ def finalize(frames, peaks, motions, W, H, to_pitch=None):
             ball['previous'] = {k: prev[k] for k in ('state', 'center', 'origin') if k in prev}
         counts[ball['state']] += 1
         f['ball'] = ball
-    return {'states': {k: round(v/max(1, n), 3) for k, v in counts.items()}, 'frames': n, 'droppedStillUnattended': len(dropped)}
+    return {'states': {k: round(v/max(1, n), 3) for k, v in counts.items()}, 'frames': n, 'droppedStillUnattended': peeled+len(dropped), 'spareThings': spares,
+            'peaksOnOverlays': on_overlay, 'overlayCells': len(overlay), 'heldFrames': held_frames}
 
 
 def nearest_player_m(people, x, y, W, H, pxm):
@@ -328,44 +565,191 @@ def nearest_player_m(people, x, y, W, H, pxm):
     return best
 
 
-def still_unattended(path, T, Tinv, people, W, H):
-    """Frames of the stretches of `path` (runs of linked sightings) that never move more than STILL_M (camera-
-    compensated, at the first sighting's depth), never have a player's feet within APPEAR_REACH_M and do not begin
-    within EDGE_PX of the picture's edge."""
-    n = len(path)
-    stretches, cur = [], []
-    for i in range(n):
+def _stretches(path):
+    """The path's runs of linked sightings: [[frame index, ...], ...]."""
+    out, cur = [], []
+    for i in range(len(path)):
         if path[i] is None:
             continue
         link = path[i][1]
         if link is None or not cur or link['from'] != cur[-1]:
             if cur:
-                stretches.append(cur)
+                out.append(cur)
             cur = []
         cur.append(i)
     if cur:
-        stretches.append(cur)
-    out = []
-    for st in stretches:
-        i0 = st[0]
-        (x0, y0, _), _ = path[i0]
-        pxm0 = _pixels_per_metre(people[i0] or [], y0, H)
-        far = 0.0
+        out.append(cur)
+    return out
+
+
+def _moves(path, st, T, Tinv, people, H, times=None, span=None):
+    """Metres the stretch `st` of the path moves (camera-compensated, at the first sighting's depth): the farthest it
+    gets from its first sighting or, with `times`, between any two sightings at most `span` seconds apart (MOVE_SPAN_S:
+    what the camera's drift cannot fake)."""
+    i0 = st[0]
+    (x0, y0, _), _ = path[i0]
+    pxm0 = max(_pixels_per_metre(people[i0] or [], y0, H), 1e-3)
+    far = 0.0
+    if times is None:
         for j in st[1:]:
             (x, y, _), _ = path[j]
             qx, qy = _apply(T[i0] @ Tinv[j], x, y)
-            far = max(far, math.hypot(qx-x0, qy-y0)/max(pxm0, 1e-3))
-        if far >= STILL_M:
+            far = max(far, math.hypot(qx-x0, qy-y0)/pxm0)
+        return far
+    span = MOVE_SPAN_S if span is None else span
+    k = 0
+    step = max(1, len(st)//200)                      # a long stretch: every few sightings are enough
+    for n in range(0, len(st), step):
+        j = st[n]
+        while times[j]-times[st[k]] > span:
+            k += 1
+        i = st[k]
+        if i == j:
             continue
-        if min(x0, y0, W-1-x0, H-1-y0) <= EDGE_PX:
+        (xa, ya, _), _ = path[i]
+        (xb, yb, _), _ = path[j]
+        qx, qy = _apply(T[i] @ Tinv[j], xb, yb)
+        far = max(far, math.hypot(qx-xa, qy-ya)/pxm0)
+        if far >= 2*STILL_M:
+            break
+    return far
+
+
+def still_things(peaks, times, T, Tinv, people, H):
+    """Things that lie still: peaks (from NODE_FLOOR) chained from frame to frame at one place of the ground.
+    [{'at': {frame index: (x, y)}, 'first': (i, x, y), 'last': (i, x, y), 'pxm'}], see STILL_THING_S."""
+    chains, active = [], []
+    for i, pk in enumerate(peaks):
+        active = [c for c in active if times[i]-times[c['last'][0]] <= STILL_GAP_S]
+        for x, y, p in pk:
+            if p < NODE_FLOOR:
+                continue
+            best = None
+            for c in active:
+                j, cx, cy = c['last']
+                if j == i:
+                    continue
+                qx, qy = _apply(T[i] @ Tinv[j], cx, cy)
+                d = math.hypot(qx-x, qy-y)
+                if d <= c['reach'] and (best is None or d < best[0]):
+                    best = (d, c)
+            if best is not None:
+                c = best[1]
+                f0, x0, y0 = c['first']
+                qx, qy = _apply(T[f0] @ Tinv[i], x, y)
+                if math.hypot(qx-x0, qy-y0) <= STILL_M*c['pxm']:
+                    c['last'] = (i, x, y)
+                    c['at'][i] = (x, y)
+                    continue
+            pxm = _pixels_per_metre(people[i] or [], y, H)
+            c = {'first': (i, x, y), 'last': (i, x, y), 'at': {i: (x, y)}, 'reach': max(3.0, .3*pxm), 'pxm': pxm}
+            chains.append(c)
+            active.append(c)
+    return [c for c in chains if times[c['last'][0]]-times[c['first'][0]] >= STILL_THING_S and len(c['at']) >= 8]
+
+
+def _thing_at(c, i, T, Tinv):
+    """Where the still thing is in frame i (its sighting there, else its nearest sighting carried by the camera)."""
+    if i in c['at']:
+        return c['at'][i]
+    j = min(c['at'], key=lambda k: abs(k-i))
+    return _apply(T[i] @ Tinv[j], *c['at'][j])
+
+
+def _in_play(path, st, T, Tinv, people, players, times, W, H):
+    """A stretch of the path that is a ball in play beyond doubt: see FREE_SCORE."""
+    if len(st) < FREE_SIGHTINGS or sum(path[i][0][2] for i in st)/len(st) < FREE_SCORE:
+        return False
+    free, played = 0, False
+    lo = hi = 0
+    for n, i in enumerate(st):
+        x, y, _ = path[i][0]
+        ppl = people[i] or []
+        pxm = _pixels_per_metre(ppl, y, H)
+        if not played:
+            d = nearest_player_m(players[i] or [], x, y, W, H, pxm)
+            played = d is not None and d <= APPEAR_REACH_M
+        if any(q['box'][0]*W <= x <= (q['box'][0]+q['box'][2])*W and q['box'][1]*H <= y <= (q['box'][1]+q['box'][3])*H for q in ppl):
+            continue
+        d = nearest_player_m(ppl, x, y, W, H, pxm)
+        if d is not None and d < FREE_M:
+            continue
+        while times[i]-times[st[lo]] > FREE_SPAN_S:      # the sightings FREE_SPAN_S before and after this one
+            lo += 1
+        hi = max(hi, n)
+        while hi+1 < len(st) and times[st[hi+1]]-times[i] <= FREE_SPAN_S:
+            hi += 1
+        a, b = st[lo], st[hi]
+        if a == b:
+            continue
+        qx, qy = _apply(T[a] @ Tinv[b], path[b][0][0], path[b][0][1])
+        if math.hypot(qx-path[a][0][0], qy-path[a][0][1])/max(pxm, 1e-3)/max(1e-6, times[b]-times[a]) >= FREE_SPEED:
+            free += 1
+    return played and free >= FREE_SIGHTINGS
+
+
+def spare_things(things, path, T, Tinv, people, players, times, W, H):
+    """The still things that lay there while the path followed a ball in play elsewhere: not the match ball."""
+    moving = set()
+    for st in _stretches(path):
+        if _in_play(path, st, T, Tinv, people, players, times, W, H):
+            moving.update(st)
+    out = []
+    for c in things:
+        own = c['at']
+        at_player = 0
+        for i, (x, y) in own.items():
+            d = nearest_player_m(players[i] or [], x, y, W, H, c['pxm'])
+            at_player += d is not None and d <= APPEAR_REACH_M
+        if at_player >= .5*len(own):
+            continue                             # a player stays at it (a ball dribbled slowly, a ball at a taker's feet): not a spare thing
+        elsewhere = 0
+        for i in range(c['first'][0], c['last'][0]+1):
+            if i not in moving:
+                continue
+            x, y = path[i][0][:2]
+            if i in own and abs(own[i][0]-x) < 1e-6 and abs(own[i][1]-y) < 1e-6:
+                continue                         # the path is on the thing itself (a ball that rolled there and stopped)
+            tx, ty = _thing_at(c, i, T, Tinv)
+            if math.hypot(tx-x, ty-y) > SPARE_APART_M*c['pxm']:
+                elsewhere += 1
+                if elsewhere >= SPARE_SIGHTINGS:
+                    out.append(c)
+                    break
+    return out
+
+
+def still_unattended(path, T, Tinv, people, W, H, players=None, things=(), times=None):
+    """(frames, things): the frames of the stretches of `path` (runs of linked sightings) that never move more than
+    STILL_M (camera-compensated, at the first sighting's depth; with `times`: within any MOVE_SPAN_S), never have a
+    player's feet within APPEAR_REACH_M
+    (players: the people who count, default all) and do not begin within EDGE_PX of the picture's edge; where the stretch
+    lies on a still thing (still_things), the thing's whole life is looked at instead of the stretch, and the thing is
+    returned too."""
+    who = players or people
+    index = {}
+    for c in things:
+        for i, (x, y) in c['at'].items():
+            index[(i, round(x, 3), round(y, 3))] = c
+    out, gone = [], []
+    for st in _stretches(path):
+        if _moves(path, st, T, Tinv, people, H, times) >= STILL_M:
+            continue
+        i0 = st[0]
+        (x0, y0, _), _ = path[i0]
+        thing = index.get((i0, round(x0, 3), round(y0, 3)))
+        places = sorted(thing['at'].items()) if thing is not None else [(j, path[j][0][:2]) for j in st]
+        fx, fy = places[0][1]
+        if min(fx, fy, W-1-fx, H-1-fy) <= EDGE_PX:
             continue
         attended = False
-        for j in st:
-            (x, y, _), _ = path[j]
-            ppl = people[j] or []
-            if within_reach(ppl, x, y, W, H, _pixels_per_metre(ppl, y, H), reach=APPEAR_REACH_M) is not None:
+        for j, (x, y) in places:
+            d = nearest_player_m(who[j] or [], x, y, W, H, _pixels_per_metre(people[j] or [], y, H))   # by distance alone: a person without a track id attends too
+            if d is not None and d <= APPEAR_REACH_M:
                 attended = True
                 break
         if not attended:
             out += st
-    return out
+            if thing is not None and not any(thing is g for g in gone):
+                gone.append(thing)
+    return out, gone

@@ -387,7 +387,7 @@ class MatchScheduler:
         return {'key': entry['key'], 'index': index, 'matchId': self.manifest.data['matchId'],
                 'source': self.manifest.data['source']['path'], 'frames': int(video['frames']), 'fps': float(video['fps']),
                 'proc0': entry['proc0'], 'proc1': entry['proc1'], 'own0': entry['own0'], 'own1': entry['own1'],
-                'config': segment_config(self.manifest.data['settings'], self.synthetic_keyframes(index)),
+                'config': segment_config(self.manifest.data['settings'], self.synthetic_keyframes(index), self.match_camera()),
                 'previous': match_kits.seed(self.seeds, self.manifest.data.get('kits')),
                 'folder': str(folder), 'partial': str(partial)}
 
@@ -542,10 +542,21 @@ class MatchScheduler:
             from soccer import field
             index = calibration.discover(rows, pairs, self.manifest.segments(), self.fps, int(video['width']), int(video['height']),
                                          size=field.PitchSize.from_json(d.get('size')), manual=self.manifest.data['settings'].get('calibrations') or [])
+            if not index.get('refused'):
+                # Where the camera stands, refined on the kept anchors' paint: every segment fits each evidence tick to
+                # its own paint from it (soccer/camera_fit.py). A failure here only leaves the segments without it.
+                try:
+                    index['matchCamera'] = calibration.match_camera(index, rows, self.manifest.data['source']['path'], int(video['width']),
+                                                                    int(video['height']), field.PitchSize.from_json(d.get('size')))
+                except Exception as error:   # noqa: BLE001 - an aid like the discovery itself
+                    index['matchCamera'], index['matchCameraNote'] = None, f'{type(error).__name__}: {error}'
+                    self._log(f'match camera failed: {type(error).__name__}: {error}\n{traceback.format_exc()}')
             mf.write_json(self._index_path(), index)
             state = 'refused' if index.get('refused') else 'complete'
             summary = {'sampled': index.get('sampled'), 'anchors': index.get('anchors'), 'kept': index.get('kept'),
                        'camera': index.get('camera'), 'refused': index.get('refused'), 'keyframes': len(index.get('keyframes') or [])}
+            if index.get('matchCamera'):
+                summary['matchCamera'] = index['matchCamera']
             if index.get('tier'):   # the low-observability tier (calibration.py); absent otherwise, as before
                 summary['tier'] = index['tier']
         except Exception as error:   # noqa: BLE001 - discovery is an aid: the match goes on without it
@@ -568,9 +579,20 @@ class MatchScheduler:
                     w.shutdown()
         self._log(f"calibration discovery {state} in {spent} s: " + ', '.join(f'{k} {v}' for k, v in summary.items() if k != 'camera'))
 
+    def match_camera(self):
+        """Where the match's camera stands ({'position', 'height'}) from the calibration index, or None (discovery off,
+        refused, failed, the low-observability tier, or a match discovered before the camera was placed)."""
+        index = self.calibration_index
+        if not index or index.get('refused') or not isinstance(index.get('matchCamera'), dict):
+            return None
+        return {k: index['matchCamera'][k] for k in ('position', 'height')}
+
     def synthetic_keyframes(self, index):
-        """The discovered keyframes of segment `index` (none when discovery is off, refused or failed)."""
-        if not self.calibration_index or self.calibration_index.get('refused'):
+        """The discovered keyframes of segment `index` (none when discovery is off, refused or failed, and none when the
+        camera's place is known: every tick is then fitted to its paint, and a fused midfield anchor is the less precise
+        of the two (BAR-RMA segment 24: paint precision .47 at its 4 keyframes, .72 elsewhere) while the display pins a
+        keyframe exactly)."""
+        if not self.calibration_index or self.calibration_index.get('refused') or self.match_camera() is not None:
             return []
         from . import calibration
         return list(calibration.keyframes_for(self.calibration_index, self.manifest.segments()[index]))
@@ -594,6 +616,11 @@ class MatchScheduler:
             status['note'] = f"Automatic calibration found no safe anchors: {(d.get('summary') or {}).get('refused')}. {total-len(both)} of {total} segments rely on the per-segment calibration; add keyframes in the stretches that matter."
         elif d.get('state') == 'failed':
             status['note'] = f'Automatic calibration failed ({(d.get("summary") or {}).get("error")}); the segments calibrate on their own.'
+        elif self.match_camera() is not None:
+            camera = self.calibration_index['matchCamera']
+            status.update(cameraPlaced=True, uncovered=[], automatic=0, covered=total)
+            status['note'] = (f"The camera's place was found ({camera['position'][0]:.1f}, {camera['position'][1]:.1f} m, {camera['height']:.1f} m high): "
+                              'every segment fits each frame to its painted lines from it.')
         else:
             status['note'] = (f'{sum(discovered.values())} automatic keyframes in {len(discovered)} segments; {len(both)} of {total} segments are anchored.'
                               + (f' {total-len(both)} rely on the per-segment calibration.' if total > len(both) else ''))
@@ -996,17 +1023,21 @@ class MatchScheduler:
             pass
 
 
-def segment_config(settings, synthetic=()):
+def segment_config(settings, synthetic=(), camera=None):
     """The pipeline config of every segment job (start and seconds are the worker's): the page's processing settings,
     every calibration and boundary keyframe of the match (each is applied only at its own time; all calibrations
     together set the pitch size, so every segment shares one pitch), the segment's own discovered keyframes
-    (calibration.py; solved with that pitch size, so they leave it as it is), no identity continuation (segments run
-    in parallel; the stitching links them)."""
+    (calibration.py; solved with that pitch size, so they leave it as it is), where the match's camera stands (camera:
+    calibration.match_camera; the segment then fits every evidence tick to its paint, soccer/camera_fit.py), no
+    identity continuation (segments run in parallel; the stitching links them)."""
     out = {k: settings[k] for k in ('imageSize', 'ballTiles', 'fieldFilter', 'touchlineMargin', 'maxPerTeam', 'debug') if k in settings}
     out['boundaries'] = list(settings.get('boundaries') or [])
     out['calibrations'] = sorted(list(settings.get('calibrations') or [])+[dict(k) for k in synthetic], key=lambda c: float(c['time']))
+    # Always present, None without one: a segment of a match never looks for its own camera (pipeline.run does for a
+    # single run, whose config has no such key).
+    out['matchCamera'] = dict(camera) if camera else None
     out['continueIdentities'] = False
-    for key in ('detectBatch', 'ballScanEvery', 'nearPass', 'ballModel'):
+    for key in ('detectBatch', 'ballScanEvery', 'nearPass', 'ballModel', 'playerModel'):
         if key in settings:
             out[key] = settings[key]
     return out

@@ -25,7 +25,7 @@ from .ball import BallTracker
 from .camera import RELAY_BELOW, RELAY_OVERLAP, AnchorViews, CameraMotion, CameraState, Keyframes
 from .geometry import foot_point, iou
 from .identity import PLAYER_HEIGHT, IdentityManager, Options, Stab
-from . import lens, midfield, visibility
+from . import camera_fit, lens, midfield, visibility
 from .local import HIGH as LOCAL_HIGH, NEW_TRACK as LOCAL_NEW_TRACK
 from .pitch import (FieldFilter, PitchDetector, assess_confidence, calibrated_model, find_circle, halfway_candidate, line_samples, nearest_boundary,
                     suggest_landmarks, warp_model)
@@ -53,6 +53,13 @@ CROP_ISOLATION_IOU = .1   # a crop detection overlapping another detected person
 CROP_NEIGHBOUR = .5       # no crop for a lost player whose prediction, widened by this fraction of its size, touches another tracked person
 CROPS_PER_FRAME = 4
 REGISTER_EVERY = 1.0      # seconds between direct registrations of the pitch model to a remembered keyframe view
+CAMERA_MISSES = 3         # evidence ticks in a row whose paint refused the snap from the carried model before a search is tried
+CAMERA_SEARCH_EVERY = 1.0 # seconds between searches while no fit holds (soccer/camera_fit.py: .1-.3 s each)
+CAMERA_CHALLENGE_EVERY = 2.0  # seconds between searches (line pairs only) that challenge the view a chain of snaps holds ...
+CAMERA_WEAK = .6              # ... and, while the held view explains the paint (precision x recall) under this share of
+CAMERA_WEAK_WINDOW = 150      # ... the median of the last fits (30 s of ticks; at least 25 of them), ...
+CAMERA_WEAK_EVERY = 1.0       # ... full searches (one-line too) this often (camera_fit.challenger_wins). Relative: right
+                              # fits score .26-.44 (p1, median) on BAR-RMA's paint but .15-.19 on the Veo's.
 # The small-scene gate (SoccerTracker.small_scene): every amateur-only behaviour is behind it, and broadcast footage never
 # opens it (its far band fired on 1 of 1800 frames of broadcast 0-60 s; amateur 3 at 118-182 s: 1191 of 1915 frames).
 SMALL_SCENE_WINDOW = 2.0  # seconds of far-band history the gate looks at ...
@@ -204,6 +211,13 @@ class SoccerTracker:
         self.far_history = deque()   # (time, far band active) over the last SMALL_SCENE_WINDOW seconds
         self.buffered_ids = set()    # local tracks BoT-SORT holds by a buffered box (_buffered); empty outside a small scene
         self.auto_landmarks = False  # set by pipeline.run: no calibration keyframe within the segment +- ROLL_SECONDS
+        self.match_camera = None     # set by pipeline.run: where the match's camera stands (soccer/camera_fit.MatchCamera), or None
+        self.camera_misses = 0       # evidence ticks in a row without a camera fit
+        self.camera_search_at = -math.inf
+        self.camera_challenge_at = -math.inf
+        self.camera_scores = deque(maxlen=CAMERA_WEAK_WINDOW)   # precision x recall of the last camera fits
+        self.camera_root = None      # frame index of the search that started the current chain of camera fits
+        self.camera_stats = Counter()
 
     def _scale(self, boxes):
         """Expected person height (normalized) at a foot row: the perspective size model, else the median
@@ -493,7 +507,12 @@ class SoccerTracker:
             samples = line_samples(self.analysed.markings, self.pitch_detector.masks)
             if samples:
                 self.lens_samples.append(lens.estimate_k([np.asarray(s)*[W, H] for s in samples], W, H))
-            if model.H is not None:
+            camera_took = False
+            if self.match_camera is not None:
+                # The match camera's place is known (fullmatch/calibration.py): the frame's own paint fixes the view
+                # (soccer/camera_fit.py), in place of the paint refinement and the midfield anchor.
+                camera_took = self._camera_fit(model, time, mask_boxes, [foot_point(b) for b in live])
+            elif model.H is not None:
                 circle_px = [(x*W, y*H) for x, y in self.circle['points']] if self.circle else None
                 model.refine(self.analysed.markings, time, [foot_point(b) for b in live], circle_px)
                 if model.state == 'refined' and model.refinement is not None and model.refinement['own'] >= MIN_ANCHOR:
@@ -506,7 +525,7 @@ class SoccerTracker:
                 # No model to carry and no confident playable region from the paint: the centre circle, the
                 # halfway line and a touchline can anchor one.
                 self._midfield_anchor(model, circle_line, time, mask_boxes)
-            if model.H is not None and self.views.views and time-self.last_register >= REGISTER_EVERY-1e-6:
+            if model.H is not None and self.views.views and not camera_took and time-self.last_register >= REGISTER_EVERY-1e-6:
                 self._reregister(model, time, mask_boxes)
             pitch = self.analysed
         else:
@@ -695,6 +714,64 @@ class SoccerTracker:
     def emitted_log(self):
         """The frame log of the emitted frames alone (the segment, without the pre-roll and post-roll)."""
         return self.frame_log[self.offset:self.offset+self.emitted]
+
+    def _camera_fit(self, model, time, boxes, people):
+        """The view fitted to this tick's paint from the match camera's known place (soccer/camera_fit.py): a snap from
+        the model carried by the camera motion, or, while there is no model or the snaps keep failing (CAMERA_MISSES), a
+        search at most every CAMERA_SEARCH_EVERY seconds. While snaps hold, a search every CAMERA_CHALLENGE_EVERY seconds
+        (every CAMERA_WEAK_EVERY with the one-line search too while the held view explains the paint far worse than the
+        last fits did) challenges
+        the held view and replaces it when it fits the paint clearly better (a new chain). A fit anchors the
+        model and the offline registration (source 'camera'); the people check and the overlay's evidence still run.
+        Pitch events are logged when a search starts a chain and when a chain is lost, not on every snap. Returns
+        whether a fit anchored the model."""
+        ev = camera_fit.Evidence(self.pitch_detector.masks, self.width, self.height, boxes)
+        fit = None
+        if model.H is not None:
+            fit = camera_fit.snap(self.match_camera, ev, model.H)
+            self.camera_stats['snapped' if fit is not None else 'refused'] += 1
+        weak = False
+        if fit is not None:
+            score = fit.quality['precision']*fit.quality['recall']
+            weak = len(self.camera_scores) >= 25 and score < CAMERA_WEAK*float(np.median(self.camera_scores))
+            self.camera_scores.append(score)
+        if fit is not None and time-self.camera_challenge_at >= (CAMERA_WEAK_EVERY if weak else CAMERA_CHALLENGE_EVERY)-1e-6:
+            self.camera_challenge_at = time
+            self.camera_stats['challenges'] += 1
+            self.camera_stats['weakChallenges'] += weak
+            other = camera_fit.search(self.match_camera, ev, level=weak)
+            if camera_fit.challenger_wins(self.match_camera, other, fit):
+                self.camera_stats['replaced'] += 1
+                held, found = (q['precision']*q['recall'] for q in (fit.quality, other.quality))
+                model.events.append((time, 'camera', f'a search fits the paint better than the view the snaps held (precision x recall '
+                                                     f'{found:.2f} against {held:.2f}): a new chain starts from it'))
+                fit = other
+        if fit is None:
+            self.camera_misses += 1
+            if self.camera_misses == CAMERA_MISSES and model.H is not None:
+                model.events.append((time, 'camera', f'the paint stopped confirming the view ({CAMERA_MISSES} ticks); carried by the camera motion, searching'))
+            if (model.H is None or self.camera_misses >= CAMERA_MISSES) and time-self.camera_search_at >= CAMERA_SEARCH_EVERY-1e-6:
+                self.camera_search_at = time
+                self.camera_stats['searches'] += 1
+                fit = camera_fit.search(self.match_camera, ev)
+                if fit is not None:
+                    self.camera_stats['found'] += 1
+        took = False
+        if fit is not None:
+            self.camera_misses = 0
+            if fit.how == 'search':
+                self.camera_challenge_at = time   # a fresh view: the next challenge in CAMERA_CHALLENGE_EVERY
+            if fit.how == 'search' or self.camera_root is None:
+                self.camera_root = self.frame_index
+            details = fit.details()
+            took = model.anchor(np.linalg.inv(fit.H), time, note='camera fit to the paint', observability=fit.observability, details=details,
+                                source='camera', index=self.camera_root, log=fit.how == 'search')
+            if took:
+                self.anchors.append(Anchor(self.frame_index, time, model.H.copy(), model.observability, 'camera', details, root=self.camera_root))
+            else:
+                self.camera_stats['unconstrained'] += 1
+        model.refine([], time, people, None)   # no paint refinement (the fit was it): the people check and the evidence text
+        return took
 
     def _reregister(self, model, time, boxes):
         """Register this frame directly to a remembered keyframe view (camera.AnchorViews) and re-tie the model

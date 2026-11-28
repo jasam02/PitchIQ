@@ -9,13 +9,19 @@ row shapes) and the scan on a synthetic scene (moments_synth.Scene).
 - too few situations: NOT ENOUGH DATA, no number (never a default 50); a few more: low confidence;
 - the same measurements and settings give the same result; a level change re-rates the same scan;
 - goals are examples only: they never change a score;
-- the scan counts the players behind the ball of a synthetic attack, and situations group consecutive seconds.
+- the scan counts the players behind the ball of a synthetic attack, and situations group consecutive seconds;
+- the words (WordsTests): the narrative reads like a coach, with no count, distance, share or raw player label at any
+  level; how consistently in words, said of the kind of situation it is about; tentative for a low-confidence rating,
+  plainly "too few" for none; positive and negative tones; each category its own sentences and one practical thing to
+  work on; goal findings in words with players named as voice.Ref names them; the numbers kept in whyDetail,
+  examples[].detail and overview.detail.
 
 Run:  python -m unittest test_match_analysis        (from this directory)
 """
 import copy
 import json
 import os
+import re
 import sys
 import unittest
 
@@ -27,6 +33,7 @@ from soccer.moments import context as cx  # noqa: E402
 from soccer.moments import engine as en  # noqa: E402
 from soccer.moments import language as lg  # noqa: E402
 from soccer.moments import performance as pf  # noqa: E402
+from soccer.moments import voice as vc  # noqa: E402
 
 
 def scene_engine(seconds=600):
@@ -55,9 +62,26 @@ def rows(n, make, gap=20.0, length=3):
     return out
 
 
-def section(cols, level=7, goals=None, team='A'):
+def mixed(parts, length=3, gap=20.0):
+    """Situations of several kinds spread through the match in turn: parts [(n, make(t, s))], each situation `length`
+    consecutive seconds, `gap` seconds apart."""
+    queues = [[make]*n for n, make in parts]
+    seq = []
+    while any(queues):
+        for q in queues:
+            if q:
+                seq.append(q.pop())
+    out = []
+    for k, make in enumerate(seq):
+        for j in range(length):
+            t = ms.T0+5+k*gap+j
+            out.append(make(round(t, 2), DATA.sample_at(t)))
+    return out
+
+
+def section(cols, level=7, goals=None, team='A', eps=()):
     prof = {'level': level, 'band': lg.band(level)}
-    return pf.analyse(ENGINE, {'version': pf.SCAN_VERSION, 'teams': {team: cols}}, team, prof, (), goals,
+    return pf.analyse(ENGINE, {'version': pf.SCAN_VERSION, 'teams': {team: cols}}, team, prof, eps, goals,
                       lg.Names(DATA, team, {'A': 'white', 'B': 'red'}, {}), lg.clock)
 
 
@@ -167,7 +191,9 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(without['score'], with_goal['score'])
         self.assertEqual(with_goal['goals'], [{'goal': 'goal-100.0', 't': 100.0, 'group': 'conceded',
                                                'text': 'Few players behind the ball.', 'at': 95.0}])
-        self.assertTrue(any(line.startswith('Conceded goal at 01:40') for line in with_goal['concerns']))
+        # the concern says it in words, by the finding's type; the breakdown's own text stays in 'goals'
+        self.assertIn("When Team A lost the ball before Team B's goal at 01:40, too few of their players were behind it.",
+                      with_goal['concerns'])
 
     def test_situations_join_consecutive_seconds_and_cap_their_length(self):
         samples = [(float(t), None, 1, 1.0, None) for t in range(0, 25)] + [(40.0, None, -1, 1.0, None)]
@@ -181,7 +207,146 @@ class EvidenceTests(unittest.TestCase):
         sec = section(empty_cols())
         self.assertEqual(sec['overview']['strengths'], [])
         self.assertEqual(sec['overview']['priorities'], [])
-        self.assertIn('0 of 8 categories', sec['overview']['text'])
+        self.assertEqual(sec['overview']['text'], 'Over about 50 minutes of live play there were too few clear moments to '
+                                                  "rate any part of Team A (white)'s game.")
+        self.assertIn('0 of 8 categories', sec['overview']['detail'])      # the numbers, for whoever wants them
+
+
+def rich():
+    """Measurements with something to praise and something to fix in most categories (the scan's own row shapes)."""
+    c = empty_cols()
+    c['shape'] = mixed([(18, lambda t, s: [t, s, cx.OPP, 30.0, 40.0, 10.0, 10]),       # compact without the ball
+                        (5, lambda t, s: [t, s, cx.OWN, 40.0, 20.0, None, 10])])      # narrow with it
+    c['defence'] = mixed([(16, lambda t, s: [t, s, 7, 3, 30.0, 10]), (6, lambda t, s: [t, s, 1, 0, 30.0, 10])])
+    c['balance'] = mixed([(10, lambda t, s: [t, s, 3, 1, 2, 70.0, 10]), (24, lambda t, s: [t, s, 0, 0, 3, 75.0, 10])])
+    c['support'] = mixed([(32, lambda t, s: [t, s, 3, 1, 0, 60.0, 10])])                # enough for a firm rating
+    c['press'] = mixed([(10, lambda t, s: [t, s, 'press_and_cover', 40.0, 10]), (10, lambda t, s: [t, s, 'press_no_cover', 40.0, 10])])
+    c['coord'] = mixed([(18, lambda t, s: [t, s, 'line', 5.0, 10.0, 10]), (1, lambda t, s: [t, s, 'line', 16.0, 10.0, 10]),
+                        (12, lambda t, s: [t, s, 'crowd', 6, 3.0, 10])])
+    c['spells'] = ([[10.0+20*k, 22.0+20*k, 12.0, 30.0, 20.0, 'stop', 50.0] for k in range(20)]
+                   + [[420.0+20*k, 422.0+20*k, 2.0, 30.0, 2.0, 'lost', 32.0] for k in range(6)])
+    c['transitions'] = ([['loss', 30.0+30*k, {'g0': 3, 'g5': 6, 'advance': 5.0, 'press': k % 2 == 0, 'n': 10, 'depth': 40.0}]
+                         for k in range(12)]
+                        + [['gain', 400.0+30*k, {'progress': 0.0, 'kept': False, 'movers': 0, 'n': 10, 'depth': 30.0}]
+                           for k in range(4)])
+    return c
+
+
+def narrative(sec):
+    """Every narrative text of a section (not the details, the rubric or the goals' own texts)."""
+    ov = sec['overview']
+    out = [ov['text']] + [x[k] for side in ('strengths', 'priorities') for x in ov[side] for k in ('text', 'pointer') if x.get(k)]
+    for c in sec['categories']:
+        out += [c['summary'], c['why']] + c['positives'] + c['concerns'] + c['pointers'] + [e['text'] for e in c['examples']]
+    return out
+
+
+class WordsTests(unittest.TestCase):
+    """The narrative reads like a coach reviewing the video (soccer/moments/voice.py), the numbers stay in the details."""
+
+    def test_no_count_distance_share_or_label_at_any_level(self):
+        for level in (2, 5, 7):
+            sec = section(rich(), level)
+            texts = narrative(sec)
+            found = vc.audit(texts)
+            self.assertEqual((found['labels'], found['measures'], found['robotic']), ([], [], []), level)
+            for text in texts:      # only clock times, 'about N minutes' and a confirmed player's number
+                self.assertNotRegex(re.sub(r'\b\d{1,2}:\d{2}\b|about \d+ minutes?|Player \d+', '', text), r'\d', text)
+
+    def test_the_numbers_are_kept_in_the_details(self):
+        sec = section(rich(), 5)
+        shape = cat(sec, 'team_shape')
+        self.assertIn('positive and', shape['whyDetail'])
+        self.assertIn('Rule: Without the ball', shape['whyDetail'])
+        self.assertIn('of 8 categories', sec['overview']['detail'])
+        for c in sec['categories']:
+            self.assertIsInstance(c['whyDetail'], str)
+            self.assertTrue(all(isinstance(e['detail'], str) and e['detail'] for e in c['examples']))
+        ex = shape['examples'][0]
+        self.assertEqual(ex['text'], 'Compact without the ball, the back line close behind the midfield.')
+        self.assertEqual(ex['detail'], 'Compact without the ball: 30 m from back to front, back line to midfield 10 m.')
+        self.assertEqual(ex['evidence']['diagram']['title'], ex['text'])      # the caption is the words too
+
+    def test_how_consistently_is_said_in_words_about_the_kind_of_situation(self):
+        p = cat(section(rich(), 5), 'positional_coordination')
+        self.assertEqual(p['summary'], 'Team A moved together as a unit more often than not, but crowded around the ball '
+                                       'some of the time.')
+        # the back line was level in almost every line situation; the misses were crowding, a different kind
+        self.assertTrue(p['why'].startswith('Team A almost always kept the back line level. Some of the time, though, '
+                                            'they crowded around the ball, as at '), p['why'])
+        self.assertIn('about half the time', cat(section(rich(), 5), 'pressing_cover')['summary'])
+
+    def test_positive_and_negative_tones_differ(self):
+        sec = section(rich(), 5)
+        good, bad = cat(sec, 'attacking_support'), cat(sec, 'team_balance')
+        self.assertEqual(good['summary'], 'Team A almost always supported the player on the ball.')
+        self.assertIn('No clear moment stood out where the player on the ball was left without a pass.', good['why'])
+        self.assertLess(bad['score'], 40)
+        self.assertEqual(bad['summary'], 'Team A left too few players behind the ball more often than not.')
+        first, second = vc.sentences(bad['why'])[:2]
+        self.assertTrue(first.startswith('More often than not, Team A left too few players behind the ball'), first)
+        self.assertTrue(second.startswith('Some of the time, though, they kept cover behind the attack'), second)
+
+    def test_each_category_has_its_own_words_and_one_practical_thing(self):
+        for level in (2, 5, 7):
+            sec = section(rich(), level)
+            band = lg.band(level)
+            rated = [c for c in sec['categories'] if c['score'] is not None]
+            whys = [s for c in sec['categories'] for s in vc.sentences(c['why'])]
+            self.assertEqual(len(whys), len(set(whys)), level)
+            self.assertEqual(len({c['summary'] for c in sec['categories']}), len(sec['categories']), level)
+            for c in rated:
+                w = pf.WORDS[c['id']]
+                practical = [pf._fmt(r['fix'][band], 'Team A', 'Team B') for r in w['reasons'].values() if 'fix' in r]
+                practical.append(pf._fmt(w['keep'][band], 'Team A', 'Team B'))
+                self.assertTrue(any(c['why'].endswith(x) for x in practical), (level, c['id'], c['why']))
+
+    def test_thin_evidence_is_said_plainly_and_tentatively(self):
+        c = empty_cols()
+        c['balance'] = rows(25, lambda t, s: [t, s, 3, 1, 2, 70.0, 10])          # low confidence (BalanceTests)
+        c['press'] = rows(5, lambda t, s: [t, s, 'press_and_cover', 40.0, 10])    # not enough data
+        sec = section(c, 5)
+        low, none = cat(sec, 'team_balance'), cat(sec, 'pressing_cover')
+        self.assertEqual(low['status'], 'low_confidence')
+        self.assertTrue(low['summary'].startswith('From the little we could see, Team A'), low['summary'])
+        self.assertTrue(low['why'].startswith('From the little we could see, Team A'), low['why'])
+        self.assertEqual(none['summary'], 'There were too few clear moments of Team A pressing the ball to judge the cover '
+                                          'behind the presser.')
+        self.assertIn("That is too little to rate Team A's pressing and cover, so no rating is given.", none['why'])
+        self.assertTrue(all(x.startswith('In the few clear moments, ') for x in none['positives']))
+
+    def test_goal_findings_are_told_in_words_with_players_named_as_the_report_names_them(self):
+        c = empty_cols()
+        c['support'] = rows(20, lambda t, s: [t, s, 3, 1, 0, 60.0, 10])
+        goals = {'scored': [{'id': 'goal-200.0', 't': 200.0, 'breakdown': {'positives': [
+                    {'type': 'run_beyond', 'category': 'attacking_support', 't': 196.0, 'sure': 'measured', 'players': ['A-02'],
+                     'text': "A-02's run: about 18 m towards goal at 7 m/s, ending beyond the last outfield defender."},
+                    {'type': 'episode', 'category': 'pressing_cover', 't': 190.0, 'sure': 'clear', 'players': ['A-03'],
+                     'moment': 'mo-1', 'text': 'A-03: pressed the ball with cover behind (key moment at 03:10).'}]}}],
+                 'conceded': [{'id': 'goal-400.0', 't': 400.0, 'breakdown': {'improvements': [
+                     {'type': 'untracked_run', 'category': 'defensive_organisation', 't': 396.0, 'sure': 'measured',
+                      'players': ['B-05'], 'text': "B-05's run was not followed: when it ended no Team A player was within 6 m."},
+                     {'type': 'a_new_kind', 'category': 'team_shape', 't': 395.0, 'players': ['A-04'],
+                      'text': 'A-04 was 30 m away.'}]}}]}
+        sec = section(c, 5, goals, eps=[{'id': 'mo-1', 'kind': 'press_and_cover', 'team': 'A'}])
+        self.assertIn("Team A's Player 2 made a forward run at 03:16, in the build-up to their goal at 03:20.",
+                      cat(sec, 'attacking_support')['positives'])
+        self.assertIn("Team A's Player 3 pressed the ball with a team-mate covering behind at 03:10, in the build-up to their "
+                      "goal at 03:20.", cat(sec, 'pressing_cover')['positives'])
+        self.assertIn("A run by Team B's Player 5 was not followed at 06:36, before Team B's goal at 06:40.",
+                      cat(sec, 'defensive_organisation')['concerns'])
+        self.assertIn("Team B's goal at 06:40 is another example of this; its breakdown has the details.",
+                      cat(sec, 'team_shape')['concerns'])
+        found = vc.audit(narrative(sec))
+        self.assertEqual((found['labels'], found['measures']), ([], []))
+        self.assertEqual(cat(sec, 'team_shape')['goals'][0]['text'], 'A-04 was 30 m away.')   # the breakdown's own words kept
+
+    def test_possession_share_is_a_fact_in_words(self):
+        c = empty_cols()
+        c['possession'] = {'share': .3, 'namedOfLive': .6}
+        c['spells'] = [[10.0+30*k, 14.0+30*k, 4.0, 40.0, 25.0, 'lost', 80.0] for k in range(35)]
+        b = cat(section(c, 5), 'ball_control')
+        self.assertIn('Team A had less of the ball than Team B, which is a fact rather than part of this rating.', b['why'])
 
 
 class ScanTests(unittest.TestCase):

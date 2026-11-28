@@ -6,6 +6,11 @@
                  whole match with the game state's stoppages (fullmatch/gamestate.py) and the halftime; intervals,
                  stats for the match and both halves: assembly/intel/possession2-<fp>.json, keyed by the table, the
                  people, the state and the halftime (seconds)
+    3. estimate  the possession estimate of that record (soccer/possession_v2.estimate: every second of in-play time
+                 to a team or to neither, by halves and 15-minute periods, thirds, turnovers, spells):
+                 assembly/intel/possession2-estimate-<fp>.json beside it, made with the record (or for a record stored
+                 before it existed) and never changing the record itself, so nothing keyed by the record's
+                 fingerprint (the coaching report) is made again
 Segment boundaries are not breaks: the views' owned frames join at the cuts, so a possession runs across them. Confirmed
 stoppages (OUT_OF_PLAY, RESTART_PREPARATION), HALFTIME and NON_MATCH_FOOTAGE break the sequence and are left out of the
 shares; POSSIBLE_STOPPAGE is decoded (play may be live) but shown apart and left out of the shares; IN_PLAY and the
@@ -148,8 +153,10 @@ def halves(periods):
     return out
 
 
-def decode_match(T, people=None, state=None, periods=None, ends=None, settings=None, params=None):
-    """The record of a raw table: people applied, decoded with the state's stoppages, intervals and stats."""
+def decode_match(T, people=None, state=None, periods=None, ends=None, settings=None, params=None, estimate=False):
+    """The record of a raw table: people applied, decoded with the state's stoppages, intervals and stats. estimate:
+    the record also carries its possession estimate (rec['estimate'], the periods' attacking directions for the
+    thirds), which build() stores apart."""
     t0 = time.perf_counter()
     person_of, team_of, excluded, names = people_maps(people)
     R = pv.resolve(T, person_of=person_of, team_of=team_of, excluded=excluded, ends=ends, S=settings)
@@ -162,6 +169,9 @@ def decode_match(T, people=None, state=None, periods=None, ends=None, settings=N
     out = pv.label(R, post, path, M, aux, codes, settings)
     bst, bconf, bprov = pv.ball_states(R)
     rec = pv.record(R, out, post, path, M, bst, halves=halves(periods), names=names, settings=settings)
+    if estimate:
+        post_est = pv.estimate_posterior(R, M, decode_live, starts=starts, settings=settings, params=params)
+        rec['estimate'] = pv.estimate(R, out, pv.estimate_frames(out, post_est), rec, attack=pv.attack_sign(R, periods=periods))
     rec['seconds'] = round(time.perf_counter()-t0, 2)
     return rec, R, out, post
 
@@ -183,9 +193,38 @@ def cached_record(folder, fp):
         return None
 
 
+ESTIMATE_PREFIX = 'possession2-estimate-'
+
+
+def cached_estimate(folder, fp):
+    """The stored estimate of the record `fp`, or None (none stored, unreadable, or made by another estimate version)."""
+    path = Path(folder)/'assembly'/'intel'/f'{ESTIMATE_PREFIX}{fp}.json'
+    if not path.exists():
+        return None
+    try:
+        est = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return est if isinstance(est, dict) and est.get('version') == pv.ESTIMATE_VERSION and est.get('record') == fp else None
+
+
+def _save_estimate(folder, fp, est):
+    path = _intel_dir(folder)/f'{ESTIMATE_PREFIX}{fp}.json'
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(dict(est, record=fp), separators=(',', ':'), allow_nan=False), encoding='utf-8')
+    tmp.replace(path)
+    for old in path.parent.glob(f'{ESTIMATE_PREFIX}*.json'):
+        if old != path:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+
 def build(folder, snap, progress=None, settings=None):
     """The match's possession v2 record (cached): the frame table (read once), then the decode under the snapshot's
-    people, state and halftime."""
+    people, state and halftime, and the record's estimate beside it. A stored record without its estimate keeps its
+    file: the decode is done again (deterministic, the same timeline) for the estimate alone."""
     from . import halftime as ht, intel
     folder = Path(folder)
     say = progress or (lambda f, text: None)
@@ -199,11 +238,19 @@ def build(folder, snap, progress=None, settings=None):
     hfp = ht.fingerprint(snap['halftime']) if snap else 'none'
     fp = record_fingerprint(tfp, pfp, state, hfp, settings)
     hit = cached_record(folder, fp)
-    if hit is not None:
+    if hit is not None and cached_estimate(folder, fp) is not None:
         return hit
-    say(.85, 'Working out possession over the whole match')
+    say(.85, 'Working out possession over the whole match' if hit is None else 'Estimating possession over the whole match')
     periods = snap['directionPeriods'] if snap else index.get('periods')
-    rec, R, out, post = decode_match(T, people=people, state=state, periods=periods, settings=settings)
+    rec, R, out, post = decode_match(T, people=people, state=state, periods=periods, settings=settings, estimate=True)
+    est = rec.pop('estimate')
+    if hit is not None and (hit.get('timeline') or {}).get('t0') == rec['timeline']['t0'] \
+            and (hit.get('timeline') or {}).get('state') == rec['timeline']['state']:
+        _save_estimate(folder, fp, est)
+        say(1.0, 'Ready')
+        return hit
+    # (a stored record whose timeline differs from this decode's, which the same inputs should never give, is replaced:
+    # an estimate always describes the record stored beside it)
     rec['fingerprint'] = fp
     rec['tableSeconds'] = round(table_s, 2)
     rec['source'] = {'kind': 'match', 'segments': len(index.get('segments') or []),
@@ -217,11 +264,12 @@ def build(folder, snap, progress=None, settings=None):
     tmp.write_text(json.dumps(rec, separators=(',', ':'), allow_nan=False), encoding='utf-8')
     tmp.replace(path)
     for old in path.parent.glob('possession2-*.json'):
-        if old != path and not old.name.startswith('possession2-table'):
+        if old != path and not old.name.startswith(('possession2-table', ESTIMATE_PREFIX)):
             try:
                 old.unlink()
             except OSError:
                 pass
+    _save_estimate(folder, fp, est)
     say(1.0, 'Ready')
     return rec
 
@@ -237,3 +285,27 @@ def latest(folder, snap, settings=None):
     pfp = intel.people_fingerprint(snap['auto'], snap['items']) if snap else 'none'
     hfp = ht.fingerprint(snap['halftime']) if snap else 'none'
     return cached_record(folder, record_fingerprint(tfp, pfp, snap['state'] if snap else None, hfp, settings))
+
+
+def latest_estimate(folder, rec):
+    """The stored estimate of a record (latest()'s), or None: build() makes it."""
+    fp = (rec or {}).get('fingerprint')
+    return cached_estimate(folder, fp) if fp else None
+
+
+def phase_possession(rec, est):
+    """The possession the team shape splits its phases by (soccer/team_shape.phase_formations): per run of the record's
+    timeline its start and end, whether it is in play, and the shares of A and of B (named runs whole, unresolved ones
+    the estimate's), or None without both."""
+    if not rec or not est or not isinstance(est.get('runs'), dict):
+        return None
+    c = rec['timeline']
+    a, b = est['runs'].get('a') or [], est['runs'].get('b') or []
+    if len(a) != len(c['t0']) or len(b) != len(c['t0']):
+        return None
+    import numpy as np
+    st = np.asarray(c['state'])
+    live = np.isin(st, pv.LIVE_CODES) & (np.asarray(a) >= 0)
+    return {'t0': np.asarray(c['t0'], float), 't1': np.asarray(c['t1'], float), 'live': live,
+            'A': np.where(live, np.asarray(a, float)/100.0, 0.0), 'B': np.where(live, np.asarray(b, float)/100.0, 0.0),
+            'fingerprint': rec.get('fingerprint')}

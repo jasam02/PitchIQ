@@ -12,6 +12,13 @@
    (fewer than settings.minResolved resolved seconds) none is shown and the bar stays empty, never 50/50. Contested, free
    and unresolved time are shown beside the shares, never handed to a team.
 
+   The estimate (answer.estimate, soccer/possession_v2.estimate) leads the dashboard: every second of in-play time given
+   to a team or to neither (a duel or a loose ball), the "45 / 15 / 40" of a broadcast, with how firm it is (the share
+   of in-play time the tracking resolved); then possession by 15-minute period, where each team had the ball (thirds,
+   field tilt), where it won and lost it, and its possession spells (the longest seek the playback). A half shows that
+   half's estimate; a custom range its shares only (answer.rangeEstimate). Without an estimate (an older server) the
+   dashboard is as before. The resolved shares stay below it, unchanged.
+
    Loading is lazy: load() (a new run, a correction, a full match opened or corrected) only drops what was shown; the
    server is asked when the category is active (setActive), and an answer of an older load is dropped.
 
@@ -54,6 +61,10 @@ const STATE_TITLE = {contested: 'Contested ball', free: 'Free ball', unknown: 'U
                      stoppage: 'Confirmed stoppage', halftime: 'Half-time', non_match: 'Not match footage'};
 const LEFT_OUT = ['possible_stoppage', 'stoppage', 'halftime', 'non_match'];
 const ESTIMATE_NOTE = 'More of the controlled time is inferred than directly observed: the shares are an estimate.';
+const LEVEL_TEXT = {solid: 'Solid estimate', rough: 'Rough estimate', 'very rough': 'Very rough estimate'};
+const ZONE_TEXT = {defensive: 'Own third', middle: 'Middle third', attacking: 'Attacking third'};
+const ZONE_SHADE = {defensive: .38, middle: .66, attacking: 1};   // the team colour's strength per third (a ramp toward goal)
+const NEUTRAL = '#97a3ad';      // neither team (the free-ball neutral)
 const HINT = 'Hover the timeline to read an interval; click one (or focus the strip and use ← →) to select it and move playback to its start.';
 const EMPTY = 'Ball possession appears here after a run.';
 
@@ -204,6 +215,7 @@ class PossessionStatsView {
     this.gen = 0; this.seq = 0; this.timer = null; this.loading = false; this.posting = false; this.stale = true;
     this.state = 'off'; this.stateInfo = {}; this.teams = null; this.definition = null;
     this.record = null; this.cols = null; this.kinds = null; this.changes = []; this.ranges = new Map();
+    this.estimate = null; this.rangeEst = new Map();
     this.filter = 'full'; this.choice = 'full'; this.notice = ''; this.rangeError = ''; this.shown = null; this.drawn = false;
     this.selected = -1; this.movedTo = null; this.hatch = null; this.howKey = null; this.stateKey = null;
     this.build();
@@ -226,11 +238,47 @@ class PossessionStatsView {
     E.state = el('div', 'ps-state');
     E.state.setAttribute('role', 'status');
     E.body = el('div', 'ps-body');
+    // the estimate: A / neither / B of all in-play time
+    E.estCard = el('section', 'ps-card ps-estimate');
+    E.estCard.setAttribute('aria-label', 'Possession estimate');
+    const estHead = el('div', 'ps-head'), estTitle = el('h3', null, 'Possession');
+    E.estLevel = el('span', 'ps-level');
+    estTitle.append(E.estLevel);
+    E.estRange = el('span', 'ps-range');
+    estHead.append(estTitle, E.estRange);
+    const third = (cls) => { const box = el('div', 'ps-side ' + cls), name = el('span', 'ps-name'), sw = el('i'), label = el('span'), pct = el('b', 'ps-pct', '–'); name.append(sw, label); box.append(name, pct); return {box, sw, label, pct}; };
+    E.ea = third('a'); E.en = third('n'); E.eb = third('b');
+    E.en.label.textContent = 'Contested'; E.en.sw.style.background = NEUTRAL;
+    E.en.box.title = 'Neither team in control: duels and loose balls (clearances, deflections, passes cut out before the other team controls the ball)';
+    E.eBar = el('div', 'ps-bar ps-bar3'); E.eBar.setAttribute('aria-hidden', 'true');
+    E.eSegA = el('i'); E.eSegN = el('i'); E.eSegB = el('i');
+    E.eSegN.style.background = NEUTRAL;
+    E.eBar.append(E.eSegA, E.eSegN, E.eSegB);
+    const estHero = el('div', 'ps-hero3');
+    estHero.append(E.ea.box, E.en.box, E.eb.box);
+    E.estNone = el('p', 'ps-none'); E.estSub = el('p', 'ps-sub');
+    E.estCard.append(estHead, estHero, E.eBar, E.estNone, E.estSub);
+    // the estimate's details: periods, thirds, turnovers, spells
+    E.periods = el('section', 'ps-card ps-periods-card');
+    E.periodList = el('div', 'ps-periods');
+    E.periods.append(el('h3', null, 'Possession by period'), E.periodList);
+    E.zones = el('section', 'ps-card ps-zones-card');
+    E.zoneBody = el('div', 'ps-zones');
+    E.zones.append(el('h3', null, 'Where each team had the ball'), E.zoneBody);
+    E.turn = el('section', 'ps-card ps-turn-card');
+    E.turnBody = el('div', 'ps-tables');
+    E.turn.append(el('h3', null, 'Winning and losing the ball'), E.turnBody);
+    E.spells = el('section', 'ps-card ps-spells-card');
+    E.spellBody = el('div', 'ps-spells');
+    E.spells.append(el('h3', null, 'Possession spells'), E.spellBody);
+    E.extra = el('div', 'ps-row ps-extra');
+    E.extra.append(E.zones, E.turn);
     // the share of possession
     const main = el('section', 'ps-card ps-main'), head = el('div', 'ps-head');
     main.setAttribute('aria-label', 'Possession share');
     E.range = el('span', 'ps-range');
-    head.append(el('h3', null, 'Controlled in-play possession'), E.range);
+    E.mainTitle = el('h3', null, 'Controlled in-play possession');
+    head.append(E.mainTitle, E.range);
     const side = (team) => {
       const box = el('div', `ps-side ${team.toLowerCase()}`), name = el('span', 'ps-name'), sw = el('i'), label = el('span'), pct = el('b', 'ps-pct', '–');
       box.dataset.team = team;
@@ -289,7 +337,7 @@ class PossessionStatsView {
     E.how = el('details', 'ps-how');
     E.howBody = el('div', 'ps-how-body');
     E.how.append(el('summary', null, 'How this is counted'), E.howBody);
-    E.body.append(main, E.row, tl, br, E.how);
+    E.body.append(E.estCard, E.periods, E.extra, E.spells, main, E.row, tl, br, E.how);
     if (this.root) this.root.replaceChildren(E.state, E.body);
   }
 
@@ -300,6 +348,7 @@ class PossessionStatsView {
     this.gen++; this.stopPoll();
     this.result = result || null; this.info = info || null;
     this.record = null; this.cols = null; this.kinds = null; this.changes = []; this.ranges.clear();
+    this.estimate = null; this.rangeEst.clear();
     this.teams = null; this.definition = null; this.loading = false; this.posting = false;
     this.state = this.result ? 'idle' : 'off'; this.stateInfo = {}; this.notice = ''; this.rangeError = '';
     this.selected = -1; this.movedTo = null; this.shown = null; this.drawn = false; this.howKey = null; this.stale = true;
@@ -372,9 +421,11 @@ class PossessionStatsView {
       case 'ready':
         if (!this.adopt(a.record)) { this.state = 'error'; this.stateInfo = {error: 'Possession is not shown. The server sent a record this page cannot read.'}; return; }
         this.state = 'ready'; this.stateInfo = {};
+        this.estimate = a.estimate && typeof a.estimate === 'object' && a.estimate.match ? a.estimate : this.estimate;
         if (range) {
           if (a.range && typeof a.range === 'object') this.ranges.set(range.key, a.range);
           else this.rangeError = 'The server did not send the stats of this range.';
+          if (a.rangeEstimate && typeof a.rangeEstimate === 'object') this.rangeEst.set(range.key, a.rangeEstimate);
         }
         return;
       case 'building': this.state = 'building'; this.stateInfo = {progress: a.progress, stage: a.stage}; return;
@@ -392,7 +443,7 @@ class PossessionStatsView {
     if (!cols) return false;
     this.record = record; this.cols = cols; this.kinds = kindsOf(cols, record.codes);
     this.changes = (Array.isArray(record.changes) ? record.changes : []).filter((c) => c && finite(c.wonAt)).slice().sort((x, y) => x.wonAt - y.wonAt);
-    this.ranges.clear(); this.selected = -1; this.movedTo = null; this.howKey = null;
+    this.ranges.clear(); this.rangeEst.clear(); this.estimate = null; this.selected = -1; this.movedTo = null; this.howKey = null;
     this.fillRange();
     return true;
   }
@@ -519,8 +570,188 @@ class PossessionStatsView {
     if (wait && this.drawn) return;   // the previous render stays, faded, until the range's stats arrive
     if (this.selected >= 0 && (this.cols.t1[this.selected] <= v.lo || this.cols.t0[this.selected] >= v.hi)) { this.selected = -1; this.movedTo = null; }
     this.shown = v;
+    this.renderEstimate(v); this.renderExtras(v);
     this.renderMain(v); this.renderCoverage(v); this.renderHalves(); this.renderTimeline(v); this.renderBreakdown(v); this.renderHow();
     this.drawn = true;
+  }
+
+  // ---------- the estimate ----------
+  estimateBlock(v) {
+    // the estimate of the range shown: the match's, a half's (by its bounds), or a custom range's shares
+    const e = this.estimate;
+    if (!e || !v) return null;
+    if (v.kind === 'full') return e.match || null;
+    if (v.kind === 'half') return (Array.isArray(e.halves) ? e.halves : []).find((h) => h && finite(h.t0) && finite(h.t1) && Math.abs(h.t0 - v.lo) < .01 && Math.abs(h.t1 - v.hi) < .01) || null;
+    if (v.kind === 'custom') {
+      const c = this.customRange(), s = c && !c.invalid ? this.rangeEst.get(c.key) : null;
+      return s ? {shares: s} : null;
+    }
+    return null;
+  }
+
+  renderEstimate(v) {
+    const E = this.el, b = this.estimateBlock(v), S = b && b.shares, teams = this.teamLabels(), col = this.colours();
+    E.estCard.hidden = !this.estimate;
+    if (!this.estimate) return;
+    E.estRange.textContent = `${v.label} · ${clock(v.lo)}–${clock(v.hi)}`;
+    E.ea.label.textContent = teams.A; E.eb.label.textContent = teams.B;
+    E.ea.sw.style.background = col.A; E.eb.sw.style.background = col.B;
+    const ok = !!S && S.insufficient !== true && !!S.whole && !!S.percent && ['A', 'B', 'neither'].every((k) => finite(S.whole[k]) && finite(S.percent[k]));
+    E.eBar.classList.toggle('empty', !ok);
+    E.estNone.hidden = ok;
+    E.estLevel.hidden = !ok;
+    if (!ok) {
+      for (const p of [E.ea.pct, E.en.pct, E.eb.pct]) p.textContent = '–';
+      for (const seg of [E.eSegA, E.eSegN, E.eSegB]) seg.hidden = true;
+      E.estNone.textContent = v.pending ? 'Working out this range…' : 'Not enough in-play time to estimate possession';
+      const min = this.estimate.rules && finite(this.estimate.rules.minLive) ? this.estimate.rules.minLive : null;
+      E.estSub.replaceChildren(textNode(S ? `${span(S.live)} of in-play time in this range${min !== null ? `; the estimate needs at least ${span(min)}.` : '.'}` :
+        (v.kind === 'custom' ? 'The estimate of this range was not sent.' : 'No estimate for this range.')));
+      E.estSub.title = '';
+      return;
+    }
+    E.ea.pct.textContent = `${S.whole.A}%`; E.en.pct.textContent = `${S.whole.neither}%`; E.eb.pct.textContent = `${S.whole.B}%`;
+    for (const [seg, value, colour] of [[E.eSegA, S.percent.A, col.A], [E.eSegN, S.percent.neither, NEUTRAL], [E.eSegB, S.percent.B, col.B]]) {
+      seg.hidden = !(value > 0); seg.style.flex = `${value} 1 0px`; seg.style.background = colour;
+    }
+    E.estLevel.textContent = LEVEL_TEXT[S.level] || 'Estimate';
+    E.estLevel.dataset.level = S.level || '';
+    E.estLevel.title = this.estimate.method || '';
+    const sub = [textNode('Every second of the '), el('b', null, span(S.live)), textNode(' in play goes to a team or to neither (a duel or a loose ball). The tracking resolved '),
+                 el('b', null, share(S.resolved)), textNode(' of it; the rest is estimated from the play before and after it.')];
+    if (S.level === 'very rough') sub.push(textNode(' Treat these figures as a rough guide.'));
+    E.estSub.replaceChildren(...sub);
+    E.estSub.title = `${teams.A} ${S.percent.A}% · contested ${S.percent.neither}% · ${teams.B} ${S.percent.B}% (to the tenth)`;
+  }
+
+  renderExtras(v) {
+    // the estimate's periods, thirds, turnovers and spells: the whole match and each half (a custom range has its shares only)
+    const E = this.el, e = this.estimate, b = this.estimateBlock(v), whole = !!e && !!b && (v.kind === 'full' || v.kind === 'half');
+    const periods = whole && Array.isArray(e.periods) ? e.periods.filter((p) => p && finite(p.t0) && p.t0 >= v.lo - .01 && p.t0 < v.hi) : [];
+    E.periods.hidden = !periods.length;
+    if (periods.length) this.renderPeriods(periods);
+    const zones = whole && e.directions !== false && b.territory && (b.territory.A || b.territory.B);
+    E.zones.hidden = !zones;
+    if (zones) this.renderZones(b.territory);
+    const turn = whole && e.directions !== false && b.turnovers && b.turnovers.won;
+    E.turn.hidden = !turn;
+    if (turn) this.renderTurnovers(b.turnovers);
+    E.extra.hidden = !zones && !turn;
+    E.extra.classList.toggle('one', !(zones && turn));
+    const spells = whole && b.spells && (b.spells.A || b.spells.B);
+    E.spells.hidden = !spells;
+    if (spells) this.renderSpells(b.spells);
+  }
+
+  renderPeriods(periods) {
+    const teams = this.teamLabels(), col = this.colours();
+    this.el.periodList.replaceChildren(...periods.map((p) => {
+      const S = p.shares || {}, ok = S.insufficient !== true && !!S.whole && !!S.percent;
+      const box = el('div', 'ps-period'), mini = el('span', 'ps-mini' + (ok ? '' : ' empty'));
+      const name = `${p.from}'–${p.to}'${p.plus ? '+' : ''}`;
+      box.dataset.from = String(p.from);
+      if (ok) {
+        for (const [value, colour] of [[S.percent.A, col.A], [S.percent.neither, NEUTRAL], [S.percent.B, col.B]]) {
+          if (value > 0) { const s = el('i'); s.style.flex = `${value} 1 0px`; s.style.background = colour; mini.append(s); }
+        }
+      }
+      box.append(el('span', 'ps-period-name', name), mini, el('span', 'ps-period-pct', ok ? `${S.whole.A} · ${S.whole.neither} · ${S.whole.B}` : 'Not enough play'));
+      if (ok && S.level && S.level !== 'solid') box.append(el('span', 'ps-period-note', (LEVEL_TEXT[S.level] || '').toLowerCase()));
+      box.title = ok ? `${name}: ${teams.A} ${S.whole.A}%, contested ${S.whole.neither}%, ${teams.B} ${S.whole.B}% of ${span(S.live)} in play; the tracking resolved ${share(S.resolved)}`
+        : `${name}: less than the estimate needs in play`;
+      return box;
+    }));
+  }
+
+  renderZones(T) {
+    const teams = this.teamLabels(), col = this.colours(), nodes = [];
+    for (const team of ['A', 'B']) {
+      const z = T[team], sh = z && z.share;
+      const row = el('div', 'ps-zone-team'), name = el('div', 'ps-zone-name'), sw = el('i');
+      row.dataset.team = team;
+      sw.style.background = col[team];
+      name.append(sw, textNode(teams[team]));
+      row.append(name);
+      if (!sh) { row.append(el('p', 'ps-left', 'Not enough of its possession has a known place.')); nodes.push(row); continue; }
+      const bar = el('div', 'ps-zone-bar'), legend = el('div', 'ps-zone-legend');
+      for (const zone of ['defensive', 'middle', 'attacking']) {
+        const v = finite(sh[zone]) ? sh[zone] : 0, seg = el('i');
+        seg.dataset.zone = zone; seg.hidden = !(v > 0); seg.style.flex = `${v} 1 0px`; seg.style.background = col[team]; seg.style.opacity = String(ZONE_SHADE[zone]);
+        seg.title = `${ZONE_TEXT[zone]} ${percent(100 * v)}`;
+        bar.append(seg);
+        const item = el('span'); item.append(textNode(`${ZONE_TEXT[zone]} `), el('b', null, percent(100 * v))); legend.append(item);
+      }
+      row.append(bar, legend);
+      nodes.push(row);
+    }
+    if (T.tilt && finite(T.tilt.A) && finite(T.tilt.B)) {
+      const [a, b] = pair(100 * T.tilt.A), p = el('p', 'ps-tilt');
+      p.append(textNode('Field tilt (who had the ball in a final third): '), el('b', null, `${teams.A} ${a}`), textNode(' · '), el('b', null, `${teams.B} ${b}`));
+      nodes.push(p);
+    }
+    nodes.push(el('p', 'ps-left', 'Thirds from each team\'s own goal, toward the goal it attacks; time with the ball\'s place unknown is left out.'));
+    this.el.zoneBody.replaceChildren(...nodes);
+  }
+
+  renderTurnovers(T) {
+    const teams = this.teamLabels(), col = this.colours();
+    const table = (team) => {
+      const w = (T.won || {})[team] || {}, l = (T.lost || {})[team] || {}, n = (x) => String(finite(x) ? x : 0);
+      const t = el('table', 'ps-table'), cap = el('caption'), body = el('tbody');
+      t.dataset.team = team;
+      cap.append(swatch(null, col[team]), textNode(teams[team]));
+      const rows = [['Ball won', n(w.total)], ['· in its attacking third', n(w.attacking)], ['· in the middle third', n(w.middle)], ['· in its own third', n(w.defensive)],
+                    ['Ball lost', n(l.total)], ['· in its own third', n(l.defensive)], ['· further up the pitch', n((l.middle || 0) + (l.attacking || 0))]];
+      for (const [name, value] of rows) {
+        const tr = el('tr'), th = el('th', null, name);
+        th.setAttribute('scope', 'row');
+        tr.append(th, el('td', null, value));
+        body.append(tr);
+      }
+      t.append(cap, body);
+      return t;
+    };
+    this.el.turnBody.replaceChildren(table('A'), table('B'));
+  }
+
+  renderSpells(T) {
+    const teams = this.teamLabels(), col = this.colours(), nodes = [];
+    for (const team of ['A', 'B']) {
+      const s = T[team] || {}, box = el('div', 'ps-spell-team'), t = el('table', 'ps-table'), cap = el('caption'), body = el('tbody');
+      box.dataset.team = team;
+      cap.append(swatch(null, col[team]), textNode(teams[team]));
+      for (const [name, value] of [['Spells', String(finite(s.count) ? s.count : 0)], ['Of 15 s or more', String(finite(s.sustained) ? s.sustained : 0)],
+                                   ['Mean spell', finite(s.meanSeconds) ? brief(s.meanSeconds) : '–']]) {
+        const tr = el('tr'), th = el('th', null, name);
+        th.setAttribute('scope', 'row');
+        tr.append(th, el('td', null, value));
+        body.append(tr);
+      }
+      t.append(cap, body);
+      box.append(t);
+      const longest = (Array.isArray(s.longest) ? s.longest : []).filter((x) => x && finite(x.t0) && finite(x.seconds));
+      if (longest.length) {
+        const list = el('div', 'ps-spell-list');
+        list.append(el('span', 'ps-spell-label', 'Longest:'));
+        for (const x of longest) {
+          const btn = el('button', null, `${clock(x.t0)} · ${brief(x.seconds)}`);
+          btn.type = 'button';
+          btn.title = `${teams[team]} kept the ball ${brief(x.seconds)} from ${clockFine(x.t0)}: move playback there`;
+          btn.addEventListener('click', () => this.seekSpell(x.t0));
+          list.append(btn);
+        }
+        box.append(list);
+      }
+      nodes.push(box);
+    }
+    this.el.spellBody.replaceChildren(...nodes);
+  }
+
+  seekSpell(t) {
+    // a spell's start: the interval there is selected and playback moves to it, paused (as a click on the strip)
+    const k = intervalAt(this.cols, t + .01), at = t + .2 / this.fps();
+    if (k >= 0) { this.select(k, at); return; }
+    this.movedTo = at; this.seekTo(at, true); this.renderDetail();
   }
 
   renderState() {
@@ -584,6 +815,9 @@ class PossessionStatsView {
 
   renderMain(v) {
     const E = this.el, S = v.stats, teams = this.teamLabels(), col = this.colours();
+    // beside the estimate, these are the shares of the time the tracking resolved, and say so
+    E.mainTitle.textContent = this.estimate ? 'Resolved time only' : 'Controlled in-play possession';
+    E.mainTitle.title = this.estimate ? 'Each team\'s share of the in-play time the tracking named a team for; duels, loose balls and unresolved time left out' : '';
     E.range.textContent = `${v.label} · ${clock(v.lo)}–${clock(v.hi)}`;
     E.a.label.textContent = teams.A; E.b.label.textContent = teams.B;
     E.a.sw.style.background = col.A; E.b.sw.style.background = col.B;

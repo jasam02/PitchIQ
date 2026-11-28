@@ -37,6 +37,13 @@ defence was beaten instead of forcing a criticism. A keeper's position is a fact
 
 ANNOTATIONS: one evidence record per phase (overlay.record: the 2D diagram and, when the frame's calibration holds, the
 video overlay), the observed paths solid; no suggested position is drawn here (a related key moment carries one).
+
+WORDS (goals.py THE WORDS): each phase's 'text' and each item's 'text' read like a coach telling the play: who (voice.Ref:
+"Team B's left back", "a Team B player"; a paragraph's later mentions short), where ("in midfield on the left", "down the
+left", "in the box"), what a distance or a count means ("plenty of players behind the ball", "a few metres from the
+ball", "a long run"), the clock times, and an estimate worded tentatively ('estimated' / 'plausible' items, voice.soft),
+never a raw label, metre, speed or share. The numbers behind every sentence are kept in the phase's and the item's
+'detail' (and each player's 'detail' in the players list) for the technical view.
 """
 import math
 
@@ -46,6 +53,7 @@ from . import goals as gl
 from . import context as cx
 from . import geometry as geo
 from . import overlay as ov
+from . import voice as vc
 
 VERSION = 1
 BUILDUP_MIN_S = 1.0
@@ -86,6 +94,9 @@ CORRIDOR_SEEN = .75       # ... judged only when the camera showed this share of
 CHASE_S, CHASE_SPEED = 5.0, 5.0   # a conceding player running back towards his goal this fast within this long: the chase
 SURE_WEIGHT = {'measured': 1.0, 'estimated': .85, 'fairly sure': .9, 'clear': .9, 'plausible': .75, 'uncertain': .5}
 PHASE_TITLES = {'buildup': 'Build-up', 'development': 'Development', 'decisive': 'Decisive moment', 'finish': 'Finish'}
+QUICK_MS = 4.5            # the ball going forward this fast or faster over a phase (10 m or more): 'quickly'
+WAY = {'centre': 'through the middle', 'left': 'down the left', 'right': 'down the right'}
+SIDE = {'centre': 'in the middle', 'left': 'on the left', 'right': 'on the right'}
 
 # The full-match category each kind of finding is evidence for (performance.py lists the goals under it).
 CATEGORY = {'quick_transition': 'transitions', 'direct_progression': 'ball_control', 'carry': 'attacking_support',
@@ -183,6 +194,27 @@ def _n(k, word):
     return f'{k} {word}' + ('' if k == 1 else 's')
 
 
+def _back(n):
+    """Outfield players behind the ball (goal-side), counted in words: 'no outfield player', 'only two players'."""
+    n = int(n)
+    return ('no outfield player' if n == 0 else 'only one outfield player' if n == 1 else f'only {vc.count(n)} players'
+            if n <= 3 else f'{vc.count(n)} players')
+
+
+def _behind(team, gs, seen, still=False):
+    """A team's outfield players between the ball and its goal at a moment, as a coach says it: 'Team A had plenty of
+    players behind the ball'; with fewer than REST_SEEN of them in view a small count is said as of those in view; still:
+    the same count as the moment said before."""
+    gs, seen = int(gs), int(seen)
+    s = 'still ' if still else ''
+    if gs <= 3 and seen < REST_SEEN:
+        return (f'{s}none of the {team} outfield players in view was behind the ball' if gs == 0 else
+                f"{s}only {vc.count(gs)} of the {team} outfield players in view {'was' if gs == 1 else 'were'} behind the ball")
+    if gs >= 7:
+        return f'{team} {s}had plenty of players behind the ball'
+    return f'{team} {s}had {_back(gs)} behind the ball'
+
+
 def _down(t):
     """t to 0.01 s, never later (a phase never starts after its own key frame)."""
     return math.floor(float(t)*100+1e-6)/100
@@ -244,7 +276,8 @@ class Story:
                                'restart': self._restart_word(stop_end, rev) if kind == 'restart' else None, 'extended': ext, 'end': 'foul'}
                 self.gap = {'t0': round(end, 2), 't1': round(self.finish['t0'], 2), 'seconds': round(self.finish['t0']-end, 1)}
             else:
-                self.notes.append('The attack that won the penalty was not placed (possession v2 did not name the moment it stopped).')
+                self.notes.append("PitchIQ could not place the attack that won the penalty: its estimate of who had the ball does "
+                                  "not show when that attack stopped.")
             return
         if g.kind == 'unknown' or g.start is None:
             self.notes.append('The making of this goal was not seen well enough to break it down.')
@@ -335,8 +368,8 @@ class Story:
             self.timing = 'time'
             t_dev = t0+max(min(BUILDUP_MIN_S, span/3), .25*span)
             t_dec = max(t_dev, tE-min(3.0, span/3))
-            self.notes.append('The ball (or the player on it) was placed on too little of this attack to time its phases from '
-                              'the play: they are split by time.')
+            self.notes.append('The ball (or the player on it) was tracked for too little of this attack to time its phases from '
+                              'the play, so they are split by time.')
             self._set_phases(t0, t_dev, t_dec, tE, None, None)
             return
         self.timing = 'play'
@@ -896,220 +929,456 @@ class Story:
         self.picked = out
 
     # ------------------------------------------------------------ words
+    # The coach's words (goals.py THE WORDS): each phase and each item a few sentences that tell the play (players by
+    # voice.Ref, a paragraph's later mentions short, teams as 'Team A', a distance or a count as what it means, clock times
+    # kept, an estimate worded tentatively and said once a paragraph at most), and a 'detail' with the numbers behind them.
     def _who(self, names, pid=None, person_id=None, label=None):
+        """A person by label (the older form, for the technical details; the prose names people through _ref)."""
         if pid is None and person_id is not None:
             pid = self.d.index_of.get(person_id)
         if pid is not None:
             return names.person(int(pid), with_role=False)
         return label or 'a player'
 
+    def _ref(self, names, pid=None, person_id=None, label=None, t=None):
+        """The voice.Ref of a person (a MatchData index, a person id or a label), or None."""
+        if pid is None and person_id is not None:
+            pid = self.d.index_of.get(person_id)
+        if pid is not None:
+            return gl.ref(names, self.d, int(pid), t)
+        return gl.ref(names, self.d, str(label), t) if label else None
+
     def _text(self, x, names, clock):
-        p, tw, ow = x['params'], names.team_word(self.team), names.team_word(self.opp)
-        k = x['type']
+        """A candidate in the coach's words (goal_review reads it as the moment's 'observed')."""
+        return self._item_words(x, names, clock)[0]
+
+    def _item_words(self, x, names, clock):
+        """(text, detail) of a candidate (what went well / what could have been better)."""
+        p, k, t, sure = x['params'], x['type'], x['t'], x.get('sure')
+        tn, on = gl.team_name(names, self.team), gl.team_name(names, self.opp)
+        m = gl.mentions(names, self.d, t)
         if k == 'quick_transition':
             g0, ge = p.get('g0'), p.get('gEnd')
-            tail = ''
+            text = vc.soft(sure, f"{tn} went forward as soon as they won the ball and scored {gl.secs(p['seconds'])} later, "
+                                 f"before {on} could get back",
+                           f"{vc.cap(gl.EST)}, {tn} went forward as soon as they won it and scored "
+                           f"{gl.secs(p['seconds'], about=True)} later, before {on} could get back")
+            det = f"Scored {p['seconds']:.0f} s after winning the ball (possession estimate)"
             if g0 and g0.get('outfield', 0) >= REST_SEEN:
-                tail = f" ({g0['goalSide']} of {g0['outfield']} {ow} outfield players in view were goal-side when it was won"
-                tail += f", {ge['goalSide']} when the ball was struck)" if ge and ge.get('outfield', 0) >= 3 else ')'
-            return f"Quick transition: scored {p['seconds']:.0f} s after winning the ball, before {ow} could get back{tail}."
+                text += f": when it was won, {on} had {_back(g0['goalSide'])} behind the ball"
+                det += f"; {g0['goalSide']} of {g0['outfield']} {on} outfield players in view goal-side when it was won"
+                if ge and ge.get('outfield', 0) >= 3:
+                    text += f", and {'none' if ge['goalSide'] == 0 else vc.count(ge['goalSide'])} by the time it was struck"
+                    det += f", {ge['goalSide']} when the ball was struck"
+            return text + '.', det + '.'
         if k == 'direct_progression':
-            return f"Direct progression: the ball travelled about {p['metres']} m towards goal in {p['seconds']:.0f} s."
+            return (f"{tn} went forward directly: the ball travelled {gl.length_words(p['metres'], self.L)} towards goal in "
+                    f"{gl.secs(p['seconds'])}.", f"The ball travelled about {p['metres']} m towards goal in {p['seconds']:.0f} s.")
         if k == 'carry':
-            return f"{self._who(names, p['pid'])} carried the ball about {p['metres']} m forward (possession estimate: who was on the ball)."
+            who, far = m(self._ref(names, pid=p['pid'], t=t)), gl.far_words(p['metres'])
+            text = vc.soft(sure, f"{vc.cap(who)} carried the ball {far} forward.", f"{vc.cap(gl.EST)}, {who} carried it {far} forward.",
+                           f"{vc.cap(who)} may have carried the ball {far} forward.")
+            return text, f"Carried the ball about {p['metres']} m forward (possession estimate: who was on the ball)."
         if k == 'sustained':
-            third = f", the ball in the attacking third {round(100*p['thirdShare'])}% of the time" if p.get('thirdShare', 0) >= .3 else ''
             what = 'the penalty' if p.get('penalty') else 'the goal'
-            return (f"Sustained possession: had the ball about {p['seconds']} of the {p['span']} s "
-                    f"before {what} (possession estimate){third}.")
+            often = vc.often(p['seconds']/max(1.0, float(p['span'])))
+            third = (f", with the ball in the final third {vc.often(p['thirdShare'])}" if p.get('thirdShare', 0) >= .3 else '')
+            text = vc.soft(sure, f"{tn} kept the ball: they had it {often} in the build-up to {what}{third}.",
+                           f"{tn} kept the ball: {gl.EST}, they had it {often} in the build-up to {what}{third}.")
+            det = (f"Had the ball about {p['seconds']} of the {p['span']} s before {what} (possession estimate)"
+                   + (f"; the ball in the attacking third {round(100*p['thirdShare'])}% of the time" if p.get('thirdShare', 0) >= .3 else '')
+                   + '.')
+            return text, det
         if k == 'run_beyond':
-            where = 'beyond the last outfield defender' if p['beyond'] else 'ahead of the ball'
-            if p['beyond'] and _num(p.get('nearestM')) and p['nearestM'] < LEVEL_M:
-                where = f"level with the last outfield defender (one within {max(1.0, p['nearestM']):.0f} m of him)"
-            nxt = ', then was the next player on the ball' if p['next'] else ''
-            return (f"{self._who(names, p['pid'])}'s run: about {p['metres']:.0f} m towards goal at {p['speed']:.0f} m/s, ending "
-                    f"{where}{nxt}.")
+            r = self._ref(names, pid=p['pid'], t=p.get('t0', t))
+            level = p['beyond'] and _num(p.get('nearestM')) and p['nearestM'] < LEVEL_M
+            where = (f"level with {on}'s last defender" if level else f"beyond {on}'s last defender" if p['beyond']
+                     else 'ahead of the ball')
+            pace = vc.pace(p.get('speed'))
+            text = (f"{m(r, start=True)} made {vc.run(p['metres'])} towards goal{' ' + pace if pace else ''}, ending {where}"
+                    + (f", and was the next player on the ball ({gl.EST})" if p['next'] else '') + '.')
+            where_d = (f"level with the last outfield defender (one within {max(1.0, p['nearestM']):.0f} m)" if level else
+                       'beyond the last outfield defender' if p['beyond'] else 'ahead of the ball')
+            return text, (f"Run of about {p['metres']:.0f} m towards goal at {p['speed']:.0f} m/s, ending {where_d}"
+                          + ('; the next player on the ball' if p['next'] else '') + '.')
         if k == 'untracked_run':
-            return (f"{self._who(names, p['pid'])}'s run was not followed: when it ended no {ow} player was within "
-                    f"{p['nearestM']:.0f} m.")
-        if k == 'numbers':
-            return (f"Numbers around the ball at the decisive moment: {_n(p['att'], tw + ' player')} within {NEAR_M:.0f} m of it, "
-                    f"against {_n(p['def'], 'defender')} (keeper included).")
-        if k == 'outnumbered':
-            return (f"Outnumbered or matched around the ball at the decisive moment: {_n(p['def'], 'defender')} (keeper included) "
-                    f"against {_n(p['att'], 'attacker')} within {NEAR_M:.0f} m.")
+            r = self._ref(names, pid=p['pid'], t=p.get('t1', t))
+            return (f"{m(r, start=True)} made a run that {on} did not track: when it ended, the nearest {on} player was "
+                    f"{vc.near(p['nearestM'])} them.", f"When the run ended no {on} player was within {p['nearestM']:.0f} m.")
+        if k in ('numbers', 'outnumbered'):
+            att, dfn = p['att'], p['def']
+            det = (f"{att} {tn} player{'s' if att != 1 else ''} within {NEAR_M:.0f} m of the ball at the decisive moment, against "
+                   f"{dfn} defender{'s' if dfn != 1 else ''} (keeper included).")
+            if k == 'numbers':
+                lead = (f"{tn} got more players around the ball than {on} at the decisive moment" if att > dfn else
+                        f"{tn} matched {on}'s numbers around the ball at the decisive moment")
+                return f"{lead}: {vc.count(att, 'attacker')} near it against {vc.count(dfn, 'defender')}, counting the goalkeeper.", det
+            lead = (f"{on} had fewer players around the ball than {tn} at the decisive moment" if att > dfn else
+                    f"{on} could only match {tn}'s numbers around the ball at the decisive moment")
+            return f"{lead}: {vc.count(dfn, 'defender')}, counting the goalkeeper, against {vc.count(att, 'attacker')}.", det
         if k == 'cover_beaten':
-            who = ', '.join(self._who(names, i) for i in p['beaten'][:3])
-            left = f"; {p['left']} {'was' if p['left'] == 1 else 'were'} left goal-side" if p.get('left') is not None else ''
-            return f"Cover broke down at {clock(x['t'])}: {who} {'was' if len(p['beaten']) == 1 else 'were'} goal-side, then behind the ball{left}."
+            refs = [self._ref(names, pid=i, t=t) for i in p['beaten'][:3]]
+            who = gl.people(m, refs, on)
+            text = f"{on}'s cover was beaten at {clock(t)}"
+            if who:
+                text += f": {who} {'was' if len(p['beaten'][:3]) == 1 else 'were'} between the ball and goal, and the ball got past them"
+            left = p.get('left')
+            if left is not None and left <= 1:
+                text += f", leaving {_back(left)} behind it"
+            det = (f"Cover broke down at {clock(t)}: {len(p['beaten'])} player{'s' if len(p['beaten']) != 1 else ''} goal-side, "
+                   f"then behind the ball" + (f"; {left} left goal-side" if left is not None else '') + '.')
+            return text + '.', det
         if k == 'support_options':
-            opts = ', '.join(self._who(names, i) for i in p['options'][:3])
-            return (f"Support around the ball: {_n(len(p['options']), 'open option')} for {self._who(names, p['carrier'])} "
-                    f"({opts}; a straight line clear of opponents, not a pass).")
+            carrier, n = m(self._ref(names, pid=p['carrier'], t=t)), len(p['options'])
+            mates = f"{vc.count(n, 'team-mate')} within range, each with a clear line from the ball"
+            text = vc.soft(sure, f"{tn} supported the ball well: {carrier} had {mates}.",
+                           f"{tn} supported the ball well: {gl.EST}, {carrier} had {mates}.")
+            return text, (f"{n} open option{'s' if n != 1 else ''} {OPTION_MIN_M:.0f}-{OPTION_MAX_M:.0f} m from the carrier "
+                          f"(a straight line clear of opponents, not a pass).")
         if k == 'width':
-            return f"Width: the team spread about {p['metres']} m across the pitch while the attack developed."
+            share = p['metres']/max(1.0, self.W)
+            words = 'almost the full width' if share >= .85 else 'most of the width' if share >= .58 else 'much of the width'
+            return (f"{tn} kept the width while the attack developed, with players spread across {words} of the pitch.",
+                    f"The team spread about {p['metres']} m across the pitch while the attack developed.")
         if k == 'no_pressure':
-            return f"Little pressure on the ball as the attack developed: the nearest {ow} player was {p['metres']} m away on a typical moment."
+            return (f"{on} let the attack develop without much pressure on the ball: their nearest player was usually "
+                    f"{vc.near(p['metres'])} it, not close enough to challenge.",
+                    f"Nearest {on} player {p['metres']} m from the ball on a typical moment of the development.")
         if k == 'rest_defence':
-            return (f"Few players behind the ball when it was lost: {p['goalSide']} of {p['outfield']} outfield players in view "
-                    f"goal-side, {p['ballFromGoalM']:.0f} m from goal.")
+            n = p['goalSide']
+            back = ('no outfield player was' if n == 0 else 'only one outfield player was' if n == 1 else
+                    f'only {vc.count(n)} outfield players were')
+            far = f"in {tn}'s half" if p['ballFromGoalM'] >= self.L/2 else 'well away from their goal'
+            return (f"{on} had few players back when they lost the ball: {back} behind it, with the ball still {far}.",
+                    f"{n} of {p['outfield']} outfield players in view goal-side when the ball was lost, {p['ballFromGoalM']:.0f} m "
+                    f"from goal.")
         if k == 'slow_recovery':
-            return (f"The recovery did not catch up: still {p['g5']} of {p['seen']} goal-side {RECOVER_S:.0f} s later, as the ball "
-                    f"travelled {p['metres']} m.")
-        if k == 'space_strike':
-            return f"Space to strike: no {ow} outfield player within {p['metres']:.0f} m of the ball when it was struck."
-        if k == 'strike_not_closed':
-            return f"The ball was not closed down: no outfield player within {p['metres']:.0f} m of it when it was struck towards goal."
-        if k == 'penalty_won':
-            who = self._who(names, person_id=p.get('who'), label=p.get('label'))
-            where = gl.Goal._where(p.get('ball'))
-            return f"Won a penalty: the attack took the ball forward until it stopped at {clock(x['t'])} with {who} on it{where}."
-        if k == 'penalty_conceded':
-            who = self._who(names, person_id=p.get('who'), label=p.get('label'))
-            where = gl.Goal._where(p.get('ball'))
-            return (f"Gave away a penalty: the attack stopped at {clock(x['t'])} with {who} on the ball{where}. PitchIQ cannot "
-                    f"see the contact: watch the challenge there.")
+            far = 'a long way forward' if p['metres'] >= 25 else 'further forward'
+            return (f"{on} did not recover in time: {gl.secs(RECOVER_S)} after losing the ball they still had {_back(p['g5'])} "
+                    f"behind it, while the ball had moved {far}.",
+                    f"Still {p['g5']} of {p['seen']} goal-side {RECOVER_S:.0f} s later, as the ball travelled {p['metres']} m.")
+        if k in ('space_strike', 'strike_not_closed'):
+            near = vc.near(p['metres'])
+            det = f"No {on} outfield player within {p['metres']:.0f} m of the ball when it was struck."
+            if k == 'space_strike':
+                return vc.soft(sure, f"The finish came with space: the nearest {on} outfield player was {near} the ball when it "
+                                     f"was struck.",
+                               f"There appears to have been space for the finish: the nearest {on} outfield player was {near} "
+                               f"the ball when it was struck."), det
+            return vc.soft(sure, f"Nobody closed the strike down: the nearest {on} outfield player was {near} the ball when it "
+                                 f"was struck.",
+                           f"The strike does not appear to have been closed down: the nearest {on} outfield player was {near} "
+                           f"the ball when it was struck."), det
+        if k in ('penalty_won', 'penalty_conceded'):
+            r = self._ref(names, person_id=p.get('who'), label=p.get('label'), t=t)
+            spot = gl.at_words(p.get('ball'))
+            on_it = (f" with {m(r)} on the ball{spot}" if gl.informative(r) else f" with the ball{spot}" if spot else '')
+            early = gl.FOUL_EARLIER if gl.outside(p.get('ball')) else ''
+            det = f"The attack stopped at {clock(t)}{gl.Goal._where(p.get('ball'))} (possession estimate)."
+            if k == 'penalty_won':
+                return (vc.soft(sure, f"{tn}'s attack won a penalty: it stopped at {clock(t)}{on_it}.",
+                                f"{tn}'s attack won a penalty: {gl.EST}, it stopped around {clock(t)}{on_it}.") + early), det
+            return (vc.soft(sure, f"{on} gave away a penalty at {clock(t)}, when {tn}'s attack stopped{on_it}.",
+                            f"{on} gave away a penalty around {clock(t)}: {gl.EST}, {tn}'s attack stopped there{on_it}.")
+                    + f"{early} Watch the challenge on the video: the contact itself can't be seen on the tracking."), det
         if k == 'organised_beaten':
-            parts = []
-            if p.get('goalSide') is not None:
-                parts.append(f"{p['goalSide']} players goal-side at the decisive moment")
-            if _num(p.get('strikeM')):
-                parts.append(f"the ball closed down to {p['strikeM']:.0f} m at the strike")
-            return (f"An organised defence beaten: {' and '.join(parts)}. The tracking shows no clear defensive breakdown: credit "
-                    f"the attack.")
+            gs_, sm = p.get('goalSide'), p.get('strikeM')
+            behind = gs_ is not None and gs_ >= ORGANISED_GOAL_SIDE
+            closed = _num(sm) and sm <= ORGANISED_PRESS_M
+            parts = ([f"{vc.count(gs_, 'player')} behind the ball at the decisive moment"] if behind else []) + \
+                ([f"a player {vc.near(sm)} the ball when it was struck"] if closed else [])
+            lead = (f"{on}'s defence was in place and still got beaten" if behind else f"{on} closed the ball down at the strike")
+            det = '; '.join(([f"{gs_} outfield players goal-side at the decisive moment"] if gs_ is not None else [])
+                            + ([f"the ball closed down to {sm:.0f} m at the strike"] if _num(sm) else [])) + '.'
+            return (f"{lead}: they had {gl.join(parts)}. The tracking shows no clear defensive mistake, so the credit goes to "
+                    f"{tn}'s attack."), det
         if k == 'loose_ball_lost':
-            who = [f"{self._who(names, c['pid'])} ({c['distM']:.0f} m from it at {clock(c['t'])})" for c in p['contacts'][:3]]
-            many = len(p['contacts']) > 1
-            return (f"Loose ball not won: {' and '.join(who)} got within about a metre of the loose ball but did not keep it "
-                    f"or get it out of danger; {tw} came away with it by {clock(p['wonAt'])} (possession estimate).")
+            cs = p['contacts']
+            refs = [self._ref(names, pid=c['pid'], t=c['t']) for c in cs]
+            who = gl.people(m, refs, on)
+            near = vc.near(min(c['distM'] for c in cs))
+            if len(cs) == 1:
+                text = (f"{vc.cap(who)} was {near} a loose ball at {clock(cs[0]['t'])} but did not keep it or clear it, and "
+                        f"{tn} came away with it by {clock(p['wonAt'])}.")
+            else:
+                text = (f"{vc.cap(who)} were {near} a loose ball between {clock(cs[0]['t'])} and {clock(cs[-1]['t'])}, but "
+                        f"{'neither of them' if len(cs) == 2 else 'none of them'} kept it or cleared it, and {tn} came away "
+                        f"with it by {clock(p['wonAt'])}.")
+            det = ('; '.join(f"{c['distM']:.0f} m from the loose ball at {clock(c['t'])}" for c in cs)
+                   + f"; {tn} had it by {clock(p['wonAt'])} (possession estimate).")
+            return text, det
         if k == 'won_loose_ball':
-            n = len(p['contacts'])
-            who = f"{self._who(names, p['winner'])} " if p.get('winner') is not None else ''
-            return (f"Won the loose ball: {who}{'came' if who else tw + ' came'} away with it at {clock(p['wonAt'])}, "
-                    f"after {_n(n, ow + ' player')} had been within about a metre of it.")
+            cs = p['contacts']
+            rw = self._ref(names, pid=p['winner'], t=p['wonAt']) if p.get('winner') is not None else None
+            winner = m(rw) if gl.informative(rw) else tn                 # mentioned in the text's order: the winner first
+            others = gl.people(m, [self._ref(names, pid=c['pid'], t=c['t']) for c in cs], on)
+            line = (f"won the loose ball around {clock(p['wonAt'])}, even though {others} had got "
+                    f"{vc.near(min(c['distM'] for c in cs))} it first.")
+            text = vc.soft(sure, f"{vc.cap(winner)} {line}", f"{vc.cap(gl.EST)}, {winner} {line}")
+            return text, (f"Came away with it at {clock(p['wonAt'])} (possession estimate), after {len(cs)} {on} "
+                          f"player{'s' if len(cs) != 1 else ''} within {CONTACT_M:.1f} m of it.")
         if k == 'caught_high':
+            won_at = p.get('wonAt', p['t'])
+            when = 'just after' if abs(p['t']-won_at) >= .5 else 'when'
+            half = f"in {on}'s half" if p['ballFromGoalM'] < self.L/2 else f"in {tn}'s half"
             nobody = 'no' if p['count'] == 0 else 'only one'
-            when = (f"{tw} won the ball at {clock(p['wonAt'])} and at {clock(p['t'])}, with the ball {p['ballFromGoalM']:.0f} m "
-                    f"from goal," if abs(p['t']-p.get('wonAt', p['t'])) >= .5 else
-                    f"when {tw} won the ball {p['ballFromGoalM']:.0f} m from goal,")
-            line = (f"Caught too far forward: {when} {nobody} {ow} outfield player was between the ball and the goal (as far "
-                    f"as the camera showed that space), so losing it left an open run")
+            text = (f"{on} got caught too far forward: {when} {tn} won the ball {half} around {clock(won_at)}, {nobody} {on} "
+                    f"outfield player was between the ball and their own goal (as far as the camera showed), so "
+                    + ('the way to goal was open.' if p['count'] == 0 else 'there was little cover in the way.'))
+            det = (f"{p['count']} {on} outfield players between the ball and the goal at {clock(p['t'])}, the ball "
+                   f"{p['ballFromGoalM']:.0f} m from goal (won at {clock(won_at)})")
             if p.get('chaser') is not None:
-                line += (f"; {self._who(names, p['chaser'])} chased back at up to {p['speed']:.0f} m/s from {p['fromM']:.0f} m "
-                         f"but got no closer than {p['closest']:.0f} m")
-            return line + '.'
+                rc = self._ref(names, pid=p['chaser'], t=p['t'])
+                pace = vc.pace(p.get('speed'))
+                ran = f"{m(rc, start=True)} chased back{' ' + pace if pace else ''}"
+                text += (f" {ran} but could not get close enough to challenge." if p['closest'] > 3.0 else
+                         f" {ran} and got back {vc.near(p['closest'])} the ball.")
+                det += (f"; a chaser ran back at up to {p['speed']:.0f} m/s from {p['fromM']:.0f} m and got no closer than "
+                        f"{p['closest']:.0f} m")
+            return text, det + '.'
         if k == 'episode':
+            r = self._ref(names, pid=p['pid'], t=t) if p.get('pid') is not None else None
+            team = tn if x['side'] == 'scored' else on
             words = gl.EPISODE_WORDS.get(p['kind'], p['kind'])
-            who = self._who(names, p['pid']) if p.get('pid') is not None else (tw if x['side'] == 'scored' else ow)
-            return f"{who}: {words} (key moment at {clock(x['t'])})."
-        return k
+            text = gl.episode_words(p['kind'], m(r) if r is not None else None, team, clock(t), sure)
+            return (text or f"{team}: {words} at {clock(t)} (see the key moment).",
+                    f"Key moment at {clock(t)}: {words} ({sure} reading).")
+        return k, ''
 
     def _phase_text(self, ph, names, clock):
-        """What was measured in the phase, in words (never an event the data cannot show)."""
-        d, g, a, c = self.d, self.g, self.attack, self.series
-        tw, ow = names.team_word(self.team), names.team_word(self.opp)
-        k = ph['key']
-        if k == 'buildup':
-            gain = a.get('gain')
-            loose = next((x for x in self.cands if x['type'] == 'loose_ball_lost'), None)
-            tail = ''
-            if loose:
-                n = len(loose['params']['contacts'])
-                tail = (f" Before that, {_n(n, ow + ' player')} had got within about a metre of the loose ball without keeping it "
-                        f"(see below).")
-            if a['kind'] == 'turnover' and gain:
-                lost = self._who(names, person_id=gain.get('lostBy'), label=gain.get('lostByLabel')) if gain.get('lostBy') or gain.get('lostByLabel') else None
-                if lost and self._away_from_ball(gain.get('lostBy'), ph['tKey']):
-                    lost = None                      # the possession estimate's loser was not at the ball: not named
-                won = self._who(names, person_id=gain.get('wonBy'), label=gain.get('wonByLabel')) if gain.get('wonBy') or gain.get('wonByLabel') else None
-                z = self._zone(ph['tKey'])
-                s = f"{tw} won the ball{z} at {clock(ph['tKey'])}"
-                if won:
-                    s += f" ({won} came away with it"
-                    s += f"; {lost} of {ow} last had it)" if lost else ')'
-                elif lost:
-                    s += f" ({lost} of {ow} last had it)"
-                return s + ' (possession estimate).' + tail
-            if a['kind'] == 'loss':
-                return f"The attack began when {ow} lost control of the ball at {clock(a['t0'])} (how it was won is not decoded)."
-            if a['kind'] == 'restart' and a.get('restart'):
-                if a['restart'].get('type') in (None, 'UNKNOWN_RESTART'):
-                    return (f"The attack began after a stoppage the match state ends at {clock(a['restart']['t'])} (its estimate; the "
-                            f"restart itself was not identified).")
-                w = gl.RESTART_WORDS.get(a['restart'].get('type'), 'restart')
-                by = a['restart'].get('team')
-                whose = f"its own {w}" if by == self.team else (f"an opponent {w}" if by == self.opp else gl._a(w))
-                return f"The attack began with {whose} at {clock(a['restart']['t'])}."
-            if a['kind'] == 'possession':
-                longer = ' It had the ball for longer than this review shows.' if a.get('extended') else ''
-                return f"{tw} had the ball from {clock(a['t0'])} (possession estimate; how it was won is not decoded).{longer}"
-            return f"The start of this attack was not seen: the review begins at {clock(a['t0'])}."
-        if k == 'development':
-            i0, i1 = self._at(ph['t0']), self._at(ph['t1'])
-            dd = c['dep'][i0:i1+1]
-            ok = np.isfinite(dd)
-            parts = []
-            if ok.sum() >= 2:
-                prog = float(dd[ok][-1]-dd[ok][0])
-                lat = c['lat'][i0:i1+1][ok]
-                channel = 'centre' if abs(float(np.median(lat))) < self.W/6 else ('left' if float(np.median(lat)) > 0 else 'right')
-                parts.append(f"the ball moved about {prog:.0f} m {'towards goal' if prog >= 0 else 'back'} down the {channel}")
-                if len(lat) >= 6 and float(np.max(lat)-np.min(lat)) >= SWITCH_M:
-                    early, late = float(np.median(lat[:len(lat)//2])), float(np.median(lat[-max(2, len(lat)*3//10):]))
-                    if early*late < 0 and min(abs(early), abs(late)) >= 8.0:
-                        side = {True: 'left', False: 'right'}
-                        parts.append(f"it switched from the {side[early > 0]} to the {side[late > 0]}")
-            on = [x for x in self.carriers if x['tLast'] > ph['t0'] and x['t'] < ph['t1'] and x['pid'] is not None]
-            if on:
-                parts.append('on the ball: ' + ', '.join(self._who(names, x['pid']) for x in on[:3]) + ' (estimated)')
-            runs = [r for r in self.runs if r['t0'] < ph['t1'] and r['t1'] > ph['t0']]
-            if runs:
-                parts.append(f"{self._who(names, runs[0]['pid'])} ran about {runs[0]['metres']:.0f} m forward off the ball")
-            k_ = self._at(ph['tKey'])
-            if np.isfinite(c['gs'][k_]) and c['ndef'][k_] >= 3:
-                parts.append(f"{int(c['gs'][k_])} {ow} outfield players were goal-side at {clock(ph['tKey'])}")
-            return (f"From {clock(ph['t0'])} to {clock(ph['t1'])}: " + '; '.join(parts) + '.') if parts else \
-                f"From {clock(ph['t0'])} to {clock(ph['t1'])} the attack moved on (too little placed to say more)."
-        if k == 'decisive':
-            parts = []
-            if self.facts.get('coverBeatenAt') is not None and ph['t0'] <= self.facts['coverBeatenAt'] <= ph['t1']:
-                who = ', '.join(self._who(names, i) for i in self.beaten[:3])
-                parts.append(f"{ow}'s cover was beaten at {clock(self.facts['coverBeatenAt'])}" + (f" ({who} ended behind the ball)" if who else ''))
-            if self.facts.get('boxAt') is not None and ph['t0'] <= self.facts['boxAt'] <= ph['t1']:
-                parts.append(f"the ball reached the penalty area at {clock(self.facts['boxAt'])}")
-            k_ = self._at(ph['tKey'])
-            if np.isfinite(c['gs'][k_]) and c['ndef'][k_] >= 3 and self.facts.get('coverBeatenAt') is None:
-                parts.append(f"{int(c['gs'][k_])} {ow} outfield players were goal-side at {clock(ph['tKey'])}")
-            if np.isfinite(c['near'][k_]):
-                parts.append(f"the nearest {ow} outfield player was {c['near'][k_]:.0f} m from the ball")
-            if a['end'] == 'foul':
-                parts.append(f"the attack stopped at {clock(a['tE'])}, where the penalty was given (the contact is not visible to PitchIQ)")
-            return (f"From {clock(ph['t0'])}: " + '; '.join(parts) + '.') if parts else f"From {clock(ph['t0'])} to the strike."
-        return ''
+        """What happened in the phase, in the coach's words (never an event the data cannot show)."""
+        return self._phase_words(ph, names, clock)[0]
+
+    def _phase_words(self, ph, names, clock):
+        """(text, detail) of a phase: the coach's sentences and the measurements behind them."""
+        tn, on = gl.team_name(names, self.team), gl.team_name(names, self.opp)
+        m = gl.mentions(names, self.d, ph['tKey'])
+        if ph['key'] == 'buildup':
+            return self._buildup_words(ph, names, clock, m, tn, on)
+        if ph['key'] == 'development':
+            return self._development_words(ph, names, clock, m, tn, on)
+        if ph['key'] == 'decisive':
+            return self._decisive_words(ph, names, clock, m, tn, on)
+        return '', ''
+
+    def _buildup_words(self, ph, names, clock, m, tn, on):
+        a = self.attack
+        gain = a.get('gain')
+        loose = next((x for x in self.cands if x['type'] == 'loose_ball_lost'), None)
+
+        def loose_tail():
+            """(the loose ball before the gain in words, its numbers), mentioned after the gain (the text's order)."""
+            if not loose:
+                return '', ''
+            cs = loose['params']['contacts']
+            who = gl.people(m, [self._ref(names, pid=c['pid'], t=c['t']) for c in cs], on)
+            return (f" Just before, {who} had been {vc.near(min(c['distM'] for c in cs))} the loose ball without keeping it.",
+                    f" {len(cs)} {on} player{'s' if len(cs) != 1 else ''} within {CONTACT_M:.1f} m of the loose ball before it.")
+        if a['kind'] == 'turnover' and gain:
+            lost = self._ref(names, person_id=gain.get('lostBy'), label=gain.get('lostByLabel'), t=ph['tKey'])
+            if lost is not None and self._away_from_ball(gain.get('lostBy'), ph['tKey']):
+                lost = None                          # the possession estimate's loser was not at the ball: not named
+            won = self._ref(names, person_id=gain.get('wonBy'), label=gain.get('wonByLabel'), t=ph['tKey'])
+            lost = lost if gl.informative(lost) else None
+            won = won if gl.informative(won) else None
+            text = f"{tn} won the ball{self._zone_words(ph['tKey'])} around {clock(ph['tKey'])}"
+            if lost and won:
+                text += f"; {gl.EST}, {m(lost)} had it last and {m(won)} came away with it"
+            elif won:
+                text += f"; {gl.EST}, {m(won)} came away with it"
+            elif lost:
+                text += f"; {gl.EST}, {m(lost)} had it last"
+            tail, tail_d = loose_tail()
+            return text + '.' + tail, f"Won the ball{self._zone(ph['tKey'])} at {clock(ph['tKey'])} (possession estimate)." + tail_d
+        if a['kind'] == 'loss':
+            return (f"The attack began when {on} lost control of the ball around {clock(a['t0'])}; how {tn} won it is not clear "
+                    f"from the tracking.", f"{on}'s last possession ended at {clock(a['t0'])} (possession estimate).")
+        if a['kind'] == 'restart' and a.get('restart'):
+            rs = a['restart']
+            if rs.get('type') in (None, 'UNKNOWN_RESTART'):
+                return (f"The attack began after a break in play that ended around {clock(rs['t'])}; PitchIQ could not tell "
+                        f"which restart it was.", f"Stoppage ended at {clock(rs['t'])} (the match state's estimate).")
+            w = gl.RESTART_WORDS.get(rs.get('type'), 'restart')
+            by = rs.get('team')
+            det = f"Restart ({w}) at {clock(rs['t'])}."
+            if by == self.team:
+                return f"The attack began with a {tn} {w} at {clock(rs['t'])}.", det
+            if by == self.opp:
+                return f"The attack began with a {on} {w} at {clock(rs['t'])}, and {tn} won the ball after it.", det
+            return f"The attack began with {gl._a(w)} at {clock(rs['t'])}.", det
+        if a['kind'] == 'possession':
+            longer = ' They had it for longer than this review shows.' if a.get('extended') else ''
+            return (f"{tn} had the ball from around {clock(a['t0'])}, {gl.EST}; how they won it is not clear from the "
+                    f"tracking.{longer}", f"In possession from {clock(a['t0'])} (possession estimate)"
+                    + ('; the possession began earlier' if a.get('extended') else '') + '.')
+        return (f"PitchIQ did not see how this attack started; the review picks it up at {clock(a['t0'])}.",
+                f"Review starts at {clock(a['t0'])}.")
+
+    def _development_words(self, ph, names, clock, m, tn, on):
+        c = self.series
+        i0, i1 = self._at(ph['t0']), self._at(ph['t1'])
+        dd = c['dep'][i0:i1+1]
+        ok = np.isfinite(dd)
+        span = ph['t1']-ph['t0']
+        lead = f"Between {clock(ph['t0'])} and {clock(ph['t1'])}, " if span >= 3.0 and clock(ph['t0']) != clock(ph['t1']) else ''
+        sents, det = [], []
+        if ok.sum() >= 2:
+            prog = float(dd[ok][-1]-dd[ok][0])
+            lat = c['lat'][i0:i1+1][ok]
+            channel = 'centre' if abs(float(np.median(lat))) < self.W/6 else ('left' if float(np.median(lat)) > 0 else 'right')
+            quick = ' quickly' if prog >= 10 and span > 0 and prog/span >= QUICK_MS else ''
+            then = '' if lead else ' then'
+            if prog >= 25:
+                move = f"{tn}{then} moved the ball a long way forward{quick} {WAY[channel]}"
+            elif prog >= 3:
+                move = f"{tn}{then} moved the ball forward{quick} {WAY[channel]}"
+            elif prog > -3:
+                move = f"the play stayed {SIDE[channel]} without {tn} gaining ground"
+            else:
+                move = f"the ball went backwards {SIDE[channel]}"
+            det.append(f"the ball moved about {abs(prog):.0f} m {'towards goal' if prog >= -.5 else 'back'} down the {channel}")
+            if len(lat) >= 6 and float(np.max(lat)-np.min(lat)) >= SWITCH_M:
+                early, late = float(np.median(lat[:len(lat)//2])), float(np.median(lat[-max(2, len(lat)*3//10):]))
+                if early*late < 0 and min(abs(early), abs(late)) >= 8.0:
+                    e_side, l_side = ('left' if early > 0 else 'right'), ('left' if late > 0 else 'right')
+                    move += (f" and then switched the play to the {l_side}" if prog >= 3 and channel == e_side else
+                             f", and the play was switched from the {e_side} to the {l_side}")
+                    det.append(f"it switched from the {e_side} to the {l_side}")
+            sents.append(vc.cap(lead+move) + '.')
+            lead = ''
+        on_ball = [x for x in self.carriers if x['tLast'] > ph['t0'] and x['t'] < ph['t1'] and x['pid'] is not None]
+        if on_ball:
+            refs = [self._ref(names, pid=x['pid'], t=x['t']) for x in on_ball]
+            named = [r for r in refs if gl.informative(r)]
+            if len(refs) >= 2 and len(named) == len(refs) and len(refs) <= 3:
+                sents.append(vc.cap(f"{lead}{gl.EST}, {gl.people(m, refs, tn)} had it in turn."))
+            elif len(refs) >= 2:
+                sents.append(vc.cap(f"{lead}{gl.EST}, {vc.count(len(refs))} different {tn} players had it in turn"
+                                    + (f", among them {gl.people(m, named[:2], tn)}" if named else '') + '.'))
+            elif named:
+                sents.append(vc.cap(f"{lead}{gl.EST}, {m(named[0])} was on it."))
+            det.append(f"on the ball (estimated): {len(on_ball)} player{'s' if len(on_ball) != 1 else ''}")
+        runs = [r for r in self.runs if r['t0'] < ph['t1'] and r['t1'] > ph['t0']]
+        if runs:
+            r = runs[0]
+            pace = vc.pace(r['speed'])
+            sents.append(f"{m(self._ref(names, pid=r['pid'], t=r['t0']), start=True)} made {vc.run(r['metres'])} forward off the "
+                         f"ball{' ' + pace if pace else ''}.")
+            det.append(f"a run of about {r['metres']:.0f} m forward off the ball at {r['speed']:.0f} m/s")
+        k_ = self._at(ph['tKey'])
+        if np.isfinite(c['gs'][k_]) and c['ndef'][k_] >= 3:
+            sents.append(vc.cap(f"{_behind(on, c['gs'][k_], c['ndef'][k_])} at {clock(ph['tKey'])}."))
+            det.append(f"{int(c['gs'][k_])} {on} outfield players goal-side at {clock(ph['tKey'])} ({int(c['ndef'][k_])} in view)")
+        if not sents:
+            return (f"From {clock(ph['t0'])} to {clock(ph['t1'])} the attack moved on, but PitchIQ placed too little of it to say "
+                    f"more.", '')
+        return ' '.join(sents), (vc.cap('; '.join(det)) + '.') if det else ''
+
+    def _decisive_words(self, ph, names, clock, m, tn, on):
+        a, c = self.attack, self.series
+        events, sents, det = [], [], []
+        cb, bx = self.facts.get('coverBeatenAt'), self.facts.get('boxAt')
+        beaten = []
+        if cb is not None and ph['t0'] <= cb <= ph['t1']:
+            events.append((cb, f"{on}'s cover was beaten at {clock(cb)}"))
+            beaten = [self._ref(names, pid=i, t=cb) for i in self.beaten[:3]]
+            det.append(f"cover beaten at {clock(cb)}" + (f" ({len(self.beaten)} goal-side player{'s' if len(self.beaten) != 1 else ''} "
+                                                         f"then behind the ball)" if self.beaten else ''))
+        if bx is not None and ph['t0'] <= bx <= ph['t1']:
+            events.append((bx, f"the ball reached the box at {clock(bx)}"))
+            det.append(f"the ball in the penalty area at {clock(bx)}")
+        events.sort(key=lambda e: e[0])
+        k_ = self._at(ph['tKey'])
+        near = float(c['near'][k_]) if np.isfinite(c['near'][k_]) else None
+        close = f"the nearest {on} outfield player was {vc.near(near)} the ball" if near is not None else None
+        gs_, nd = c['gs'][k_], c['ndef'][k_]
+        back = None
+        if np.isfinite(gs_) and nd >= 3 and cb is None:
+            # the same count the development said: 'still'
+            dev = next((p for p in self.phases if p['key'] == 'development'), None)
+            k_dev = self._at(dev['tKey']) if dev is not None else None
+            still = (k_dev is not None and np.isfinite(c['gs'][k_dev]) and c['ndef'][k_dev] >= 3
+                     and int(c['gs'][k_dev]) == int(gs_))
+            back = _behind(on, gs_, nd, still) + (f", and {close}" if close else '')
+            det.append(f"{int(gs_)} {on} outfield players goal-side at {clock(ph['tKey'])} ({int(nd)} in view)")
+        if events:
+            s = gl.join([e[1] for e in events])
+            if close and not back:
+                s += f", with the nearest {on} outfield player {vc.near(near)} the ball"
+            told = [vc.cap(s) + '.']
+            if beaten:
+                who = gl.people(m, beaten, on)
+                told.append(vc.cap(f"{who} {'was' if len(beaten) == 1 else 'were'} left on the wrong side of the ball."))
+            if back and ph['tKey'] < events[0][0]-.5:          # the count first, then what happened after it
+                sents.extend([f"By {clock(ph['tKey'])}, {back}."]+told)
+            elif back:
+                when = 'By then' if clock(events[-1][0]) == clock(ph['tKey']) else f"By {clock(ph['tKey'])}"
+                sents.extend(told+[f"{when}, {back}."])
+            else:
+                sents.extend(told)
+        elif back:
+            sents.append(f"By {clock(ph['tKey'])}, {back}.")
+        elif close:
+            sents.append(f"At {clock(ph['tKey'])} {close}.")
+        if near is not None:
+            det.append(f"the nearest {on} outfield player {near:.0f} m from the ball at {clock(ph['tKey'])}")
+        if a['end'] == 'foul':
+            sents.append(f"The attack stopped around {clock(a['tE'])} and the penalty was given. The contact itself can't be "
+                         f"seen on the tracking, so it's worth checking on the video.")
+            det.append(f"the attack stopped at {clock(a['tE'])} (possession estimate)")
+        if not sents:
+            return f"PitchIQ saw too little of the play from {clock(ph['t0'])} to the strike to describe it.", ''
+        return ' '.join(sents), (vc.cap('; '.join(det)) + '.') if det else ''
 
     def _finish_text(self, names, clock):
+        return self._finish_words(names, clock)[0]
+
+    def _finish_words(self, names, clock):
+        """(text, detail) of the finish: the strike (or the kick) and the goal."""
         g, f = self.g, self.g.facts
-        ow = names.team_word(self.opp)
+        tn, on = gl.team_name(names, self.team), gl.team_name(names, self.opp)
         if self.finish is None:
-            return ''
+            return '', ''
         if 'kick' in self.finish:
-            taker = f" (the player at the mark: {self._who(names, self.taker['pid'])})" if self.taker else ''
-            setup = f"The players set out for the penalty at {clock(self.finish['t0'])}; " if g.kind == 'penalty' else ''
-            return f"{setup}the kick at {clock(self.finish['kick'])}{taker}; in the goal at {clock(self.finish['t1'])}."
+            kick, t1 = self.finish['kick'], self.finish['t1']
+            went = ' went in' + ('' if clock(t1) == clock(kick) else f' at {clock(t1)}')
+            det = f"The kick at {clock(kick)}; in the goal at {clock(t1)}."
+            if g.kind != 'penalty':
+                return f"The kick at {clock(kick)}{went}.", det
+            m = gl.mentions(names, self.d, kick)
+            r = self._ref(names, pid=self.taker['pid'], t=self.taker['t']) if self.taker else None
+            taker = f", with {m(r)} at the penalty mark" if gl.informative(r) else ''
+            return (f"The players lined up for the penalty at {clock(self.finish['t0'])}{taker}, and the kick at {clock(kick)}"
+                    f"{went}.", f"The players set out for the penalty at {clock(self.finish['t0'])}; " + det[:1].lower() + det[1:])
         st = f.get('strike') or {}
         if g.t_strike is None:
-            return f"The ball went in at about {clock(g.t_in)} (the strike was not tracked)."
+            return (f"The ball went in at about {clock(g.t_in)}; PitchIQ did not track the strike itself.",
+                    f"In the goal at about {clock(g.t_in)} (the strike was not tracked).")
+        m = gl.mentions(names, self.d, g.t_strike)
         sp = self.strike_place() or (st if 'fromGoalM' in st else None)
-        place = gl.Goal._where(sp) if sp else ''
-        who = f" by {self._who(names, self.striker['pid'])} (the player nearest the ball; by label)" if self.striker else ''
-        parts = [f"Struck towards goal{who}{place} at {clock(g.t_strike)}"]
+        sents = [f"The ball was struck towards goal{gl.from_words(sp)} at {clock(g.t_strike)}"]
+        det = [f"Struck towards goal{gl.Goal._where(sp) if sp else ''} at {clock(g.t_strike)}"]
+        if self.striker:
+            r = self._ref(names, pid=self.striker['pid'], t=self.striker['t'])
+            if gl.informative(r):
+                sents[0] += f"; {m(r)} was the player nearest to it"
+            det.append('the player nearest the ball identified by label, not a confirmed scorer')
+        sents[0] += '.'
+        later = []
         if _num(st.get('nearestDefenderM')):
-            parts.append(f"the nearest {ow} outfield player {st['nearestDefenderM']:.0f} m away")
+            later.append(f"the nearest {on} outfield player was {vc.near(st['nearestDefenderM'])} the ball")
+            det.append(f"the nearest {on} outfield player {st['nearestDefenderM']:.0f} m away")
         if _num(st.get('keeperOffLineM')):
-            parts.append(f"the keeper about {st['keeperOffLineM']:.0f} m off the line (a fact, not judged)")
-        return '; '.join(parts) + f"; in the goal at about {clock(g.t_in)}."
+            later.append(f"{on}'s goalkeeper was {gl.keeper_words(st['keeperOffLineM'])}")
+            det.append(f"the keeper about {st['keeperOffLineM']:.0f} m off the line (a fact, not judged)")
+        if later:
+            sents.append(vc.cap(gl.join(later)) + '.')
+        sents.append(f"It went in at about {clock(g.t_in)}.")
+        det.append(f"in the goal at about {clock(g.t_in)}")
+        return ' '.join(sents), '; '.join(det) + '.'
 
     def _zone(self, t):
+        """' in the middle third (left), about 65 m from goal' (the technical details' form), or ''."""
         k = self._at(t)
         c = self.series
         if not np.isfinite(c['dep'][k]):
@@ -1117,6 +1386,14 @@ class Story:
         third, channel = gl._zone(float(c['dep'][k]), float(c['lat'][k]), self.L, self.W)
         third = {'own third': 'in its own third', 'middle third': 'in the middle third', 'attacking third': 'in the attacking third'}[third]
         return f" {third} ({channel}), about {self.L-float(c['dep'][k]):.0f} m from goal"
+
+    def _zone_words(self, t):
+        """' in midfield on the left', ' in central midfield', ... (the coach's words), or ''."""
+        k = self._at(t)
+        c = self.series
+        if not np.isfinite(c['dep'][k]):
+            return ''
+        return ' ' + gl.place_words(*gl._zone(float(c['dep'][k]), float(c['lat'][k]), self.L, self.W))
 
     # ------------------------------------------------------------ annotations
     def _evidence(self, ph, names, clock, caption):
@@ -1253,24 +1530,26 @@ class Story:
         g = self.g
         phases = []
         for ph in self.phases:
-            text = self._phase_text(ph, names, clock)
+            text, detail = self._phase_words(ph, names, clock)
             caption = f"{PHASE_TITLES[ph['key']]} \u00b7 {clock(ph['tKey'])}"
             ev = self._evidence(ph, names, clock, caption)
             key = float(ev['time'])                       # the key frame shown (the nearest sample to the phase's key time)
             phases.append({'key': ph['key'], 'title': PHASE_TITLES[ph['key']], 't0': _down(min(ph['t0'], key)),
-                           't1': _up(max(ph['t1'], key)), 'tKey': round(key, 3), 'text': text, 'players': ev['players'],
-                           'evidence': ev})
+                           't1': _up(max(ph['t1'], key)), 'tKey': round(key, 3), 'text': text, 'detail': detail,
+                           'players': ev['players'], 'evidence': ev})
         if self.finish:
             t_key = self.finish['kick'] if 'kick' in self.finish else (g.t_strike if g.t_strike is not None else g.t_in)
             caption = f"Finish \u00b7 {clock(t_key)}"
             ev = self._finish_evidence(names, clock, caption)
             key = float(ev['time'])
+            text, detail = self._finish_words(names, clock)
             phases.append({'key': 'finish', 'title': PHASE_TITLES['finish'], 't0': _down(min(self.finish['t0'], key)),
-                           't1': _up(max(self.finish['t1'], key)), 'tKey': round(key, 3), 'text': self._finish_text(names, clock),
+                           't1': _up(max(self.finish['t1'], key)), 'tKey': round(key, 3), 'text': text, 'detail': detail,
                            'players': ev['players'], 'evidence': ev})
 
         def item(x):
-            return {'type': x['type'], 'text': self._text(x, names, clock), 't': x['t'], 'phase': x['phase'], 'source': x['source'],
+            text, detail = self._item_words(x, names, clock)
+            return {'type': x['type'], 'text': text, 'detail': detail, 't': x['t'], 'phase': x['phase'], 'source': x['source'],
                     'sure': x['sure'], 'category': x['category'], 'influence': round(x['influence'], 2),
                     'players': [self.d.people[p]['id'] for p in x['players'] if 0 <= p < len(self.d.people)],
                     'moment': x['params'].get('id') if x['type'] == 'episode' else None}
@@ -1294,19 +1573,24 @@ class Story:
         players = []
         for cr in self.carriers:
             if cr['pid'] is not None:
+                moved = f" and moved it {gl.far_words(cr['progressM'])} forward" if cr['progressM'] >= 5 else ''
                 players.append({'id': cr['id'], 'team': self.team, 'role': 'on the ball', 't': round(cr['t'], 2),
-                                'what': f"on the ball about {cr['seconds']:.0f} s" + (f", the ball {cr['progressM']:.0f} m further forward" if cr['progressM'] >= 5 else '')})
+                                'what': f"had the ball for {gl.secs(cr['seconds'])}{moved} (PitchIQ's estimate)",
+                                'detail': f"on the ball about {cr['seconds']:.0f} s" + (f", the ball {cr['progressM']:.0f} m further forward" if cr['progressM'] >= 5 else '')})
         for r in self.runs[:3]:
+            pace = vc.pace(r['speed'])
             players.append({'id': self.d.people[r['pid']]['id'], 'team': self.team, 'role': 'run', 't': round(r['t0'], 2),
-                            'what': f"ran about {r['metres']:.0f} m towards goal at {r['speed']:.0f} m/s"
-                                    + (' beyond the last outfield defender' if r['beyond'] else (' ahead of the ball' if r['ahead'] else ''))})
+                            'what': f"made {vc.run(r['metres'])} towards goal{' ' + pace if pace else ''}"
+                                    + (", ending beyond the opponents' last defender" if r['beyond'] else (', ending ahead of the ball' if r['ahead'] else '')),
+                            'detail': f"ran about {r['metres']:.0f} m towards goal at {r['speed']:.0f} m/s"
+                                      + (' beyond the last outfield defender' if r['beyond'] else (' ahead of the ball' if r['ahead'] else ''))})
         for p in self.beaten[:4]:
             players.append({'id': self.d.people[p]['id'], 'team': self.opp, 'role': 'beaten', 't': self.facts.get('coverBeatenAt'),
-                            'what': 'goal-side when the decisive phase began, behind the ball at its end'})
+                            'what': 'between the ball and goal when the decisive phase began; the ball had got past them by its end'})
         if self.striker or self.taker:
             w = self.striker or self.taker
             players.append({'id': self.d.people[w['pid']]['id'], 'team': self.team, 'role': 'struck' if self.striker else 'at the mark',
-                            't': w['t'], 'what': 'the player nearest the ball when it was struck (by label, not a confirmed scorer)'
+                            't': w['t'], 'what': 'the player nearest the ball when it was struck (not confirmed as the scorer)'
                             if self.striker else 'the player at the penalty mark before the kick'})
         a = self.attack
         seq = None

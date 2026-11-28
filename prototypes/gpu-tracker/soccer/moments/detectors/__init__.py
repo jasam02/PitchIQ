@@ -24,11 +24,23 @@
     back_line       6 / 7a the defence     stepped_out_open / gap_attacker / dropped_off (improvement),
                                            stepped_out_covered / stepped_up_together (positive)
     between_lines   6b                     free_between_lines (improvement)
+
+Coaching Intelligence V5 (v5base.py has the extra fields; actions.py the action layer they read):
+    offball         runs and support     run_found / run_unrewarded / support_found (positive), run_not_found /
+                                         support_unused (improvement)
+    pressing        pressing judged by   press_won / press_forced_back / press_delayed (positive), press_exposed /
+                    what it did          press_overcommit (improvement)
+    ballwin         winning the ball     interception / tackle_won (positive)
+    transition      after a turnover     recovery_sprint / quick_attack (positive), slow_recovery / lost_again (improvement)
+The V2 detectors (LEGACY) still run: the goal analysis and the full match analysis read their episodes, and the report
+keeps them as supporting data unless value.py's gate lets one through (a risk the opponents then used).
 """
-from . import back_line, between_lines, pressure, recovery, runs, support, wide_cover
+from . import back_line, ballwin, between_lines, offball, pressing, pressure, recovery, runs, support, transition, wide_cover
 
 DETECTORS = {'wide_cover': wide_cover, 'pressure': pressure, 'recovery': recovery, 'runs': runs, 'support': support,
-             'back_line': back_line, 'between_lines': between_lines}
+             'back_line': back_line, 'between_lines': between_lines,
+             'offball': offball, 'pressing': pressing, 'ballwin': ballwin, 'transition': transition}
+LEGACY = frozenset(('wide_cover', 'pressure', 'recovery', 'runs', 'support', 'back_line', 'between_lines'))
 
 
 def detect_all(engine, names=None):

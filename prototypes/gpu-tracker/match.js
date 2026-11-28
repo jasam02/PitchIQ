@@ -308,9 +308,12 @@ function fillWorkers() {
 }
 
 // ---------- actions ----------
+// The page's footage switch (index.html, footage.py): a match waits for it like a segment run (it decides the models).
+const FOOTAGE_ASK = 'Choose the footage above (TV broadcast or single camera) to analyze the match.';
+function footageChosen() { return !!document.querySelector('#footage button[aria-pressed="true"]'); }
 function canStart() {
   return st.ready && hasVideo() && !matchBusy() && !pageBusy() && !drawing() && !st.acting && !!st.plan && !st.planError && !st.planning &&
-    !(st.plan.disk && st.plan.disk.ok === false);
+    !(st.plan.disk && st.plan.disk.ok === false) && footageChosen();
 }
 async function act(name, path, body, after) {
   if (st.acting) return;
@@ -366,11 +369,12 @@ function paintSetup() {
   if (go) {
     go.disabled = !canStart();
     go.title = pageBusy() ? 'A segment run is processing: wait for it or stop it first.' : st.planError ? st.planError :
-      (st.plan && st.plan.disk && st.plan.disk.ok === false) ? 'Not enough free disk space.' : 'Process the whole match range on this computer';
+      (st.plan && st.plan.disk && st.plan.disk.ok === false) ? 'Not enough free disk space.' : !footageChosen() ? FOOTAGE_ASK : 'Process the whole match range on this computer';
   }
   const msg = byId('mpMsg');
   if (msg) {
-    const text = st.message || (st.planError ? st.planError : pageBusy() ? 'A segment run is processing: the full match can start once it has finished.' : '');
+    const text = st.message || (st.planError ? st.planError : pageBusy() ? 'A segment run is processing: the full match can start once it has finished.' :
+      (v && !footageChosen()) ? FOOTAGE_ASK : '');
     setText(msg, text);
     msg.classList.toggle('error', !!(st.messageError || (!st.message && st.planError)));
   }
@@ -679,13 +683,23 @@ function contextOf(index) {
   for (const p of roster.values()) if (p.excluded) excluded.add(p.matchId);
   const overrides = new Map(Object.entries((index && index.teamOverrides) || {}).filter(([, v]) => v === 'A' || v === 'B'));
   const out = (a, f) => excluded.has(f) || excluded.has(a);
-  return {aliases, resolve, roster, excluded, overrides, out};
+  // the tracks a run never named that the match gave a place ('A-?s<segment>t<track>' -> person, persons.ANON_ADOPT)
+  const anon = index && index.anonymousAliases && typeof index.anonymousAliases === 'object' ? index.anonymousAliases : {};
+  const adopted = (team, segment, track) => {
+    if ((team !== 'A' && team !== 'B') || !isNum(segment) || track === null || track === undefined) return null;
+    const key = `${team}-?s${segment}t${track}`;
+    if (!own.call(anon, key)) return null;
+    const f = resolve(anon[key]);
+    return f && roster.has(f) && !out(f, f) ? f : null;
+  };
+  return {aliases, resolve, roster, excluded, overrides, out, adopted};
 }
 function assembledOf(view) {
   const m = view.match || {}, clone = (list) => (Array.isArray(list) ? list.map((e) => ({...e})) : []);
   return {
     timeline: view.timeline && view.timeline.ids && typeof view.timeline.ids === 'object' ? view.timeline.ids : null,
     stabilized: view.stabilized && view.stabilized.ids && typeof view.stabilized.ids === 'object' ? view.stabilized.ids : null,
+    stabilizedAnon: view.stabilized && view.stabilized.anonymous && typeof view.stabilized.anonymous === 'object' ? view.stabilized.anonymous : null,
     match: {players: clone(m.players), goalkeepers: clone(m.goalkeepers), excluded: clone(m.excluded)},
     slots: view.roster && Array.isArray(view.roster.slots) ? clone(view.roster.slots) : null,
     visibility: view.frames.map((f) => f.visibility || null),
@@ -720,7 +734,7 @@ function renameEntries(list, ctx, keepGroup) {
     if (!e || e.id === null || e.id === undefined) { kept.push({...e}); continue; }
     const a = e.id, f = ctx.resolve(a), r = ctx.roster.get(f);
     const team = ctx.overrides.get(f) || (r && (r.team === 'A' || r.team === 'B') ? r.team : e.team);
-    const entry = {...e, id: f, team, display: r && r.display ? r.display : e.display};
+    const entry = {...e, id: f, team, display: r && typeof r.display === 'string' ? r.display : e.display};
     if (f !== a) entry.joinedFrom = a;
     if (ctx.out(a, f)) { if (!gone.some((g) => g.id === f)) gone.push({...entry, excludedByYou: true}); continue; }
     if (at.has(f)) { if (a === f) kept[at.get(f)] = entry; continue; }
@@ -738,21 +752,38 @@ function renameView(view, ctx) {
   if (!view || !Array.isArray(view.frames)) return view;
   if (!view[ORIG]) Object.defineProperty(view, ORIG, {value: assembledOf(view), enumerable: false});
   const base = view[ORIG];
+  const seg = view.matchView && isNum(view.matchView.segment) ? view.matchView.segment : null;
+  const adoptedHere = new Set();   // players this view shows through tracks given their place only
   // the people of every frame
   for (const f of view.frames) {
     const people = f.people;
     if (!Array.isArray(people)) continue;
     for (const p of people) {
       const o = p[ORIG], a = o ? o.id : p.id;
-      if (a === null || a === undefined) continue;
-      const fid = ctx.resolve(a);
       let want;
+      if (a === null || a === undefined) {
+        // a track the run never named: the player of the place the match gave it (persons.ANON_ADOPT), else as assembled
+        const src = o || p, fid = ctx.adopted && src.role === 'PLAYER' ? ctx.adopted(src.team, seg, src.track) : null;
+        if (!fid) {
+          if (!o) continue;
+          want = {id: o.id, display: o.display, team: o.team, role: o.role, label: o.label, state: o.state, reason: o.reason, excludedId: o.excludedId, adopted: undefined};
+        } else {
+          const r = ctx.roster.get(fid);
+          want = {id: fid, display: typeof r.display === 'string' ? r.display : src.display, team: ctx.overrides.get(fid) || src.team, role: src.role, label: src.label, state: src.state, reason: src.reason, excludedId: src.excludedId, adopted: true};
+          adoptedHere.add(fid);
+        }
+        if (p.id === want.id && p.display === want.display && p.team === want.team && p.adopted === want.adopted) continue;
+        if (!o) keepOriginal(p, {id: p.id, display: p.display, team: p.team, role: p.role, label: p.label, state: p.state, reason: p.reason, excludedId: p.excludedId, track: p.track});
+        for (const [k, v] of Object.entries(want)) { if (v === undefined) delete p[k]; else p[k] = v; }
+        continue;
+      }
+      const fid = ctx.resolve(a);
       if (ctx.out(a, fid)) {
         // as a Segment run's exclusion marks them (corrections.py): no identity, shown only with Identity details
         want = {id: null, display: 'OUT', team: null, role: 'UNKNOWN', label: 'EXCLUDED_BY_YOU', state: 'rejected', reason: 'marked by you as not a player', excludedId: fid};
       } else {
         const src = o || p, r = ctx.roster.get(fid);
-        want = {id: fid, display: r && r.display ? r.display : src.display, team: ctx.overrides.get(fid) || src.team, role: src.role, label: src.label, state: src.state, reason: src.reason, excludedId: src.excludedId};
+        want = {id: fid, display: r && typeof r.display === 'string' ? r.display : src.display, team: ctx.overrides.get(fid) || src.team, role: src.role, label: src.label, state: src.state, reason: src.reason, excludedId: src.excludedId};
       }
       if (p.id === want.id && p.display === want.display && p.team === want.team && p.role === want.role && p.label === want.label &&
           p.state === want.state && p.reason === want.reason && p.excludedId === want.excludedId) continue;
@@ -772,6 +803,20 @@ function renameView(view, ctx) {
       if (!g) groups.set(fid, g = []);
       if (a === fid) g.unshift(col); else g.push(col);
     }
+    // the anonymous tracks given a place join their player's columns; the others stay anonymous
+    const anon0 = base[key + 'Anon'];
+    if (anon0 && ctx.adopted) {
+      const left = {};
+      for (const [track, col] of Object.entries(anon0)) {
+        const fid = col ? ctx.adopted(col.team, seg, isNum(Number(track)) ? Number(track) : track) : null;
+        if (!fid) { left[track] = col; continue; }
+        adoptedHere.add(fid);
+        let g = groups.get(fid);
+        if (!g) groups.set(fid, g = []);
+        g.push(col);
+      }
+      block.anonymous = left;
+    }
     const ids = {};
     for (const [fid, cols] of groups) {
       let col = cols.length > 1 ? mergeColumns(cols) : cols[0];
@@ -787,6 +832,13 @@ function renameView(view, ctx) {
     const inKeepers = new Set(keepers.kept.map((e) => e.id));
     view.match.players = people.kept.filter((e) => !inKeepers.has(e.id) || e.id === null);
     view.match.goalkeepers = keepers.kept;
+    // a player this view shows only through the tracks given its place: listed, so that the board draws it
+    const listed = new Set([...view.match.players, ...view.match.goalkeepers].map((e) => e.id));
+    for (const fid of adoptedHere) {
+      if (listed.has(fid)) continue;
+      const r = ctx.roster.get(fid);
+      view.match.players.push({id: fid, display: typeof r.display === 'string' ? r.display : fid, team: ctx.overrides.get(fid) || r.team, role: 'PLAYER', status: 'ACTIVE', adopted: true});
+    }
     view.match.excluded = [...base.match.excluded.map((e) => ({...e})), ...people.gone, ...keepers.gone];
   }
   if (view.roster && base.slots) view.roster.slots = renameEntries(base.slots, ctx).kept;
@@ -1041,11 +1093,11 @@ function matchObject(m) {
   // What the panels (analytics, team shape, coaching, possession) load once per entry or correction: the match's people
   // and sparse frame anchors over every segment's owned frames; the server answers their requests for the match.
   const fps = fpsOf(m), people = rosterPeople(m);
-  // a short fragment (display A-?) is listed but not confirmed: the server analyses numbered identities only
-  // (fullmatch/analytics.roster_people), so the analytics player list leaves it out
+  // a person no place took (no number shown: persons.resolve gives it the display '') is listed but not confirmed:
+  // the analytics player list leaves it out (one player per place; nothing shows a '?')
   const entry = (p) => ({id: p.matchId, display: p.display || p.matchId, team: p.team === 'A' || p.team === 'B' ? p.team : null,
                          role: p.role === 'GOALKEEPER' ? 'GOALKEEPER' : 'PLAYER', status: 'ACTIVE', firstSeen: p.firstSeen, lastSeen: p.lastSeen,
-                         confirmed: !String(p.display || '').endsWith('?')});
+                         confirmed: !!p.display && !String(p.display).endsWith('?')});
   const active = people.filter((p) => !m.ctx.out(p.matchId, p.matchId));
   const players = active.filter((p) => p.role !== 'GOALKEEPER').map(entry), keepers = active.filter((p) => p.role === 'GOALKEEPER').map(entry);
   const excluded = people.filter((p) => m.ctx.out(p.matchId, p.matchId)).map((p) => ({...entry(p), status: 'EXCLUDED'}));
@@ -1100,20 +1152,28 @@ function relabelRanges(on) {
   }
   if (!on) st.labels = null;
 }
-const ESTIMATE = /[^-?]\?$/;   // a provisional slot label ('A-04?', 'GK-A?': the best estimate of the place), not 'A-?'
+const ESTIMATE = /[^-?]\?$/;   // a provisional slot label of matches built before one player per place ('A-04?')
 function analyticsObject(m) {
-  // The analytics panel's copy of the match object: a provisional person (a slot's best estimate, 'A-04?') is
-  // analysable too (the server answers any person of the match), named as an estimate with when it was seen, so that
-  // the list, sorted by its labels, groups the people of a slot ('A-04', then 'A-04? (estimate) \u00b7 12:30-15:10', ...).
-  // The unresolved ('A-?', no slot) stay out of the list, as do the people left out. The other panels keep the object.
+  // The analytics panel's copy of the match object: one entry per player. A place's holders are one player
+  // (persons.resolve, one player per place), so a slot is listed once, plainly ('A-04'). Where a place really had two
+  // players (a substitution, a shirt number, or yours: they share the label at different times) each is named with
+  // when it was seen ('A-04 \u00b7 00:00\u201361:30', 'A-04 \u00b7 61:45\u201390:00'), as are the estimates of a match
+  // built before ('A-04? ...'). The people with no number (no place free at their time) stay out of the list, as do the
+  // people left out and those the server says have no position samples (analysable false). The other panels keep the
+  // object.
   const o = m.object, seen = new Map(rosterPeople(m).map((p) => [p.matchId, p]));
+  const sampled = (e) => { const p = seen.get(e.id); return !p || p.analysable !== false; };
+  const players = o.match.players.filter(sampled), keepers = o.match.goalkeepers.filter(sampled);
+  const count = new Map();
+  for (const e of [...players, ...keepers]) count.set(String(e.display || ''), (count.get(String(e.display || '')) || 0) + 1);
   const relabel = (e) => {
     const d = String(e.display || ''), p = seen.get(e.id);
-    if (!ESTIMATE.test(d)) return e;
+    const estimate = ESTIMATE.test(d);
+    if (!d || /-\?$/.test(d) || (!estimate && (count.get(d) || 0) < 2)) return e;   // no number / unresolved: as they are
     const span = p && isNum(p.firstSeen) && isNum(p.lastSeen) ? ` \u00b7 ${clockText(p.firstSeen)}\u2013${clockText(p.lastSeen)}` : '';
-    return {...e, confirmed: true, estimate: true, display: `${d} (estimate)${span}`};
+    return {...e, confirmed: true, estimate, display: `${estimate ? d + ' (estimate)' : d}${span}`};
   };
-  return {...o, match: {...o.match, players: o.match.players.map(relabel), goalkeepers: o.match.goalkeepers.map(relabel)}};
+  return {...o, match: {...o.match, players: players.map(relabel), goalkeepers: keepers.map(relabel)}};
 }
 function loadPanels(m) {
   m.object = matchObject(m);
@@ -2879,7 +2939,78 @@ function reviewSection(m, rv) {
     box.append(keeperRow(m, team, t));
     rv.append(box);
   }
-  rv.append(reviewUnresolved(m), reviewLeftOut(m));
+  rv.append(reviewPairs(m), reviewUnresolved(m), reviewLeftOut(m));
+}
+// --- Player Identity V2: "Same player?" questions, ranked by the playing time an answer connects (fullmatch/review.py)
+function reviewPairs(m) {
+  // shown closed; its questions are asked for only when opened (then again after every correction while open)
+  const box = mk('div', 'rv-group'), open = !!mi.rv.pairsOpen;
+  box.dataset.rv = 'pairs';
+  box.append(mk('h4', null, 'Same player?'));
+  box.append(mk('p', 'muted rv-lede', 'Where the evidence was not enough to join two players, these are the questions that connect the most playing time. Same joins them into one player, Different keeps them apart for good, Not sure only skips the question. Every answer can be undone under Corrections.'));
+  const toggle = btn(open ? 'Hide the questions' : 'Show the questions', () => { mi.rv.pairsOpen = !mi.rv.pairsOpen; reviewRedraw(m); }, 'quiet');
+  toggle.dataset.act = 'pairs-toggle';
+  toggle.setAttribute('aria-expanded', String(open));
+  box.append(toggle);
+  if (open) {
+    const list = mk('div', 'rv-pairs');
+    box.append(list);
+    pairsFill(m, list);
+  }
+  return box;
+}
+async function pairsFill(m, list) {
+  const state = mi.rv;
+  if (!state.pairs || state.pairs.index !== m.index) {
+    const mine = {index: m.index, answer: null, error: null, loading: true};
+    state.pairs = mine;
+    list.replaceChildren(mk('p', 'muted rv-lede', 'Looking for the questions\u2026'));
+    try { mine.answer = await api(`/api/match/identity/review?id=${encodeURIComponent(m.id)}&limit=6`); }
+    catch (e) { mine.error = e.message || String(e); }
+    mine.loading = false;
+    if (state.pairs !== mine) return;
+    if (!list.isConnected) { reviewRedraw(m); return; }
+  }
+  if (state.pairs.loading) return;
+  list.replaceChildren();
+  const answer = state.pairs.answer;
+  if (state.pairs.error) { list.append(mk('p', 'mr-msg error', state.pairs.error)); return; }
+  if (!answer || answer.state !== 'ready') { list.append(mk('p', 'muted rv-lede', 'The match\u2019s players are still being worked out.')); return; }
+  if (isNum(answer.joins) && answer.joins > 0) list.append(mk('p', 'muted rv-lede', `${plural(answer.joins, 'join')} made automatically, where the evidence was clear.`));
+  const cards = Array.isArray(answer.cards) ? answer.cards : [];
+  if (!cards.length) { list.append(mk('p', 'muted rv-lede', 'No open questions.')); return; }
+  for (const c of cards) list.append(pairCard(m, c, answer.pictures));
+}
+function pairCard(m, c, pictures) {
+  const key = `rv:pair:${c.id}`, row = mk('div', 'rv-pair');
+  row.dataset.rv = 'pair'; row.dataset.pair = c.id;
+  const side = (who, label, when) => {
+    const s = mk('div', 'rv-side');
+    const name = m.ctx.roster.get(m.ctx.resolve(who.person));
+    s.append(mk('span', 'rv-meta', `${label}: ${name ? nameOf(name) : who.display} \u00b7 ${when} \u00b7 ${spanText(who.seconds)} observed`));
+    if (pictures) {
+      const img = mk('img', 'rv-strip');
+      img.alt = `Reference pictures of ${who.display}`;
+      img.loading = 'lazy';
+      img.src = `/api/match/identity/thumb?id=${encodeURIComponent(m.id)}&fragment=${encodeURIComponent(who.fragment)}`;
+      img.addEventListener('error', () => { img.replaceWith(mk('span', 'rv-none', 'No pictures of this player.')); });
+      s.append(img);
+    }
+    return s;
+  };
+  row.append(mk('span', 'rv-meta', `${teamWord(c.team)}${c.slot ? ` \u00b7 slot ${pad2(c.slot)}` : ''} \u00b7 ${c.estimateText}${isNum(c.gapSeconds) ? ` \u00b7 ${spanText(c.gapSeconds)} unseen between` : ''}`));
+  row.append(side(c.earlier, 'Before', `last seen ${clockText(c.earlier.lastSeen)}`), side(c.later, 'After', `first seen ${clockText(c.later.firstSeen)}`));
+  const tools = mk('div', 'mr-tools rv-tools');
+  const later = c.later.person, earlier = c.earlier.person;
+  const same = btn('Same player', () => correct(m, {kind: 'merge', target: later, into: earlier}, `One player now: the ${c.later.display} first seen ${clockText(c.later.firstSeen)} joins the one last seen ${clockText(c.earlier.lastSeen)}.`, key));
+  const diff = btn('Different player', () => correct(m, {kind: 'different', target: later, other: earlier}, `Kept apart for good: the ${c.later.display} first seen ${clockText(c.later.firstSeen)} is not the one last seen ${clockText(c.earlier.lastSeen)}.`, key));
+  const skip = btn('Not sure', () => correct(m, {kind: 'unsure', target: later, other: earlier}, 'Question skipped.', key), 'quiet');
+  same.dataset.act = 'pair-same'; diff.dataset.act = 'pair-different'; skip.dataset.act = 'pair-unsure';
+  for (const b of [same, diff, skip]) b.disabled = drawerState.busy;
+  tools.append(same, diff, skip);
+  row.append(tools);
+  rowError(row, key);
+  return row;
 }
 function rowToggle(m, key) {
   const open = mi.rv.open.has(key), b = btn(open ? 'Close' : 'Correct', () => { if (mi.rv.open.has(key)) mi.rv.open.delete(key); else mi.rv.open.add(key); reviewRedraw(m); }, 'quiet');
@@ -3144,6 +3275,7 @@ global.FullMatch = {
     keeperAt: (team, t) => (player && player.index ? keeperAt(player, team, isNum(t) ? t : nowTime()) : null),
   },
   get state() { return st; },
+  repaint: () => paint(),   // the page's footage switch changed (the start button waits for it)
   get dockMode() { return dockMode; },
   setDockMode: (m) => setDockMode(m, true),
 };

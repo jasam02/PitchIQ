@@ -49,6 +49,20 @@ from soccer.moments import goal_review as grv  # noqa: E402
 from test_coaching_panel import COACH_BLOCK_END, js_function, page, page_script, span  # noqa: E402
 from test_moments_panel import INFO, PROFILE, RUN  # noqa: E402
 
+
+def readable(label, short=False):
+    """coaching.js readableLabel: 'Team A \u00b7 Player 9', '... (unconfirmed)' for a label with '?'; short: without the team."""
+    import re as _re
+    m = _re.match(r'^([AB])-0*(\d{1,3})(\?)?$', label)
+    if m:
+        full = f"Team {m.group(1)} \u00b7 Player {m.group(2)}" + (' (unconfirmed)' if m.group(3) else '')
+    elif _re.match(r'^[AB]-\?', label):
+        full = f"Team {label[0]} \u00b7 unidentified player"
+    else:
+        full = label
+    return _re.sub(r'^Team [AB] \u00b7 ', '', full) if short else full
+
+
 NODE = shutil.which('node')
 FILES = [os.path.join(ROOT, name) for name in ('tactical.js', 'coaching.js')]
 FPS = 25.000080239880965
@@ -109,6 +123,7 @@ function recorder(log) {
   return new Proxy({}, {get: (o, k) => k in o ? o[k] : k === 'measureText' ? (s) => ({width: String(s).length * 6}) : (...a) => { log.push([k, ...a.map(round4)]); },
                         set: (o, k, v) => { o[k] = v; log.push(['set', k, round4(v)]); return true; }});
 }
+
 class Node {
   constructor(tag) {
     this.tagName = String(tag).toUpperCase(); this.children = []; this.parentElement = null; this.attrs = {}; this.dataset = {}; this.style = {}; this.listeners = {};
@@ -611,7 +626,7 @@ v.visible = false; btn('continue').click(); frame(); frame(); snap('hidden');
         self.assertEqual(p['parts']['category'], '!Technical error', 'tone colour plus a glyph and the words')
         self.assertEqual(p['parts']['title'], 'Loose ball not won')
         self.assertEqual(p['parts']['time'], f'08:22 {DOT} 1 of 3')
-        self.assertEqual(p['parts']['players'], 'Players: B-01?')
+        self.assertEqual(p['parts']['players'], 'Players: ' + readable('B-01?'))
         self.assertEqual(p['parts']['role'], 'Cause candidate')
         self.assertEqual(p['parts']['confidence'], 'Evidence high, interpretation supported')
         self.assertEqual(p['parts']['what'], 'What happened. ' + m['popup']['what'])
@@ -626,7 +641,7 @@ v.visible = false; btn('continue').click(); frame(); frame(); snap('hidden');
         self.assertTrue(p['auto'], 'Auto pause on by default')
         now = {p['id']: p['display'] for p in match_result(REPORT_A, renumber=True)['match']['players']}['B-P044']
         self.assertNotEqual(now, 'B-01?')
-        self.assertEqual(self.renumbered['first']['panel']['parts']['players'], f'Players: {now}', "the page's own label of the player now")
+        self.assertEqual(self.renumbered['first']['panel']['parts']['players'], f'Players: {readable(now)}', "the page's own label of the player now")
 
     def test_the_timeline(self):
         t = self.main['first']['timeline']
@@ -653,7 +668,7 @@ v.visible = false; btn('continue').click(); frame(); frame(); snap('hidden');
         s = self.main['second']
         self.assertEqual((s['state'], s['active'], s['t']), ('PAUSED_AT_MOMENT', 'gr-508.0-2', 503.8184))
         self.assertEqual((s['panel']['tone'], s['panel']['parts']['category']), ('caution', '!Tactical error'))
-        self.assertEqual(s['panel']['parts']['players'], 'Players: B-06?')
+        self.assertEqual(s['panel']['parts']['players'], 'Players: ' + readable('B-06?'))
         self.assertEqual(s['consumed'], ['gr-508.0-1', 'gr-508.0-2'])
 
     def test_next_and_previous(self):
@@ -695,10 +710,10 @@ v.visible = false; btn('continue').click(); frame(); frame(); snap('hidden');
         self.assertEqual(set(p['sectionCls']), {'gr-sum'}, "not the timeline's absolutely placed .gr-part (they stacked over each other in the browser)")
         sec = dict(p['sections'])
         self.assertEqual(sec['developed'], 'How the goal developed' + rv['summary']['developed'])
-        self.assertTrue(sec['scoring'].startswith('Team A (white) \u2014 key positives' + rv['summary']['scoring']))
+        self.assertTrue(sec['scoring'].startswith('Team A (white) \u2014 what went well' + rv['summary']['scoring']))
         for f in rv['positiveFindings']:
             self.assertIn(f"{f['clock']} {f['title']} {DOT} {f['label']}", sec['scoring'])
-        self.assertTrue(sec['conceding'].startswith('Team B (red) \u2014 key improvements' + rv['summary']['conceding']))
+        self.assertTrue(sec['conceding'].startswith('Team B (red) \u2014 what could improve' + rv['summary']['conceding']))
         for f in rv['improvementFindings']:
             self.assertIn(f"{f['clock']} {f['title']}", sec['conceding'])
         self.assertIn(rv['summary']['classification'], sec['classification'])

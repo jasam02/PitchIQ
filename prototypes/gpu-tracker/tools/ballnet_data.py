@@ -15,7 +15,9 @@ a reviewed grid is the ball at the centre; skipped tiles are undecided: neither 
 -> labels (state visible, src 'verified-<source>') merged into LABELS.json (split 'train').
 extract: every labelled frame's neighbours (offsets) as JPEG (quality 95) under DATA_DIR/<key>/frames/, and per labelled
 frame the camera transforms that carry each neighbour into it (from the run's stored registration), DATA_DIR/<key>/
-samples.json: [{frame, x, y, d, state, files: {offset: path}, T: {offset: 3x3}}]."""
+samples.json: [{frame, x, y, d, state, files: {offset: path}, T: {offset: 3x3}}] plus, where known, notball [[x, y]]
+(places verified not to be a ball), balls [[x, y, d]] (a ball known at that place only) and ignore [[x, y]] (left out of
+the loss: another real ball, an unreviewed confident peak)."""
 import argparse
 import json
 import sys
@@ -170,13 +172,15 @@ def accept(props, grid_dir, rejected, labels_path, key, fps, width=1920, height=
     return kept, dropped, len(labels['frames'])
 
 
-def extract(labels, video, run, data_dir, offsets=(-4, -2, 0, 2, 4), negs=None):
+def extract(labels, video, run, data_dir, offsets=(-4, -2, 0, 2, 4), negs=None, ignore=None, local=None):
     key = labels['video']
     root = Path(data_dir)/key
     (root/'frames').mkdir(parents=True, exist_ok=True)
     motion = bf.StoredMotion(bl._segments(run))
     neg = {int(f): pts for f, pts in ((negs or {}).get('frames') or {}).items()}
-    frames = sorted(set(int(f) for f, v in labels['frames'].items() if v['state'] in ('visible', 'hidden')) | set(neg))
+    ign = {int(f): pts for f, pts in ((ignore or {}).get('frames') or {}).items()}   # other real balls: not the label, not a negative
+    loc = {int(f): pts for f, pts in ((local or {}).get('frames') or {}).items()}    # a ball at a place [x, y, d]; nothing known about the rest
+    frames = sorted(set(int(f) for f, v in labels['frames'].items() if v['state'] in ('visible', 'hidden')) | set(neg) | set(loc))
     need = sorted({f+o for f in frames for o in offsets})
     have = {int(p.stem) for p in (root/'frames').glob('*.jpg')}
     todo = [f for f in need if f not in have]
@@ -204,6 +208,10 @@ def extract(labels, video, run, data_dir, offsets=(-4, -2, 0, 2, 4), negs=None):
             s.update(x=v['x'], y=v['y'], d=v.get('d', 8))
         if f in neg:
             s['notball'] = neg[f]
+        if f in ign:
+            s['ignore'] = ign[f]
+        if f in loc:
+            s['balls'] = loc[f]
         samples.append(s)
     (root/'samples.json').write_text(json.dumps({'video': key, 'offsets': list(offsets), 'samples': samples}), encoding='utf-8')
     return len(samples), len(todo)
@@ -228,6 +236,8 @@ def main(argv=None):
     e.add_argument('labels'), e.add_argument('video'), e.add_argument('run'), e.add_argument('data')
     e.add_argument('--offsets', default='-4,-2,0,2,4')
     e.add_argument('--negatives', help='hard negatives JSON (the negatives command)')
+    e.add_argument('--ignore', help='places of other real balls (not the match ball): left out of the loss')
+    e.add_argument('--local', help='balls known only at their place ({frames: {f: [[x, y, d], ...]}}): supervised around the place only')
     n = sub.add_parser('negatives')
     n.add_argument('props'), n.add_argument('grids'), n.add_argument('rejected'), n.add_argument('out'), n.add_argument('--key', required=True)
     args = ap.parse_args(argv)
@@ -246,7 +256,9 @@ def main(argv=None):
     elif args.cmd == 'extract':
         labels = json.loads(Path(args.labels).read_text(encoding='utf-8'))
         negs = json.loads(Path(args.negatives).read_text(encoding='utf-8')) if args.negatives else None
-        print(extract(labels, args.video, args.run, args.data, tuple(int(v) for v in args.offsets.split(',')), negs))
+        ign = json.loads(Path(args.ignore).read_text(encoding='utf-8')) if args.ignore else None
+        loc = json.loads(Path(args.local).read_text(encoding='utf-8')) if args.local else None
+        print(extract(labels, args.video, args.run, args.data, tuple(int(v) for v in args.offsets.split(',')), negs, ign, loc))
     elif args.cmd == 'negatives':
         print(negatives(json.loads(Path(args.props).read_text(encoding='utf-8')), args.grids,
                         json.loads(Path(args.rejected).read_text(encoding='utf-8')), args.out, args.key), 'negative places')

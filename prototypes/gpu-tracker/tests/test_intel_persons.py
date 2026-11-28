@@ -2,10 +2,13 @@
 identity cases of the Full Match Intelligence spec, plus what is never a player, the slot labels, the coach's
 corrections and the index the page reads.
 
-The places are ten time-ordered paths per team (a min-cost flow); a fragment that continues a place shows its slot with
-'?' (an estimate), the one that began it the plain slot, a fragment no place takes 'A-?'. Nothing joins two people
-automatically (measured on CAN-ISL: even confident links were right only 54-74% of the time); the coach's merges and
-confirmations do.
+The places are ten time-ordered paths per team (a min-cost flow). Since 2026-11-21 a place's holders are one player
+(persons.ESTIMATE_JOINS): the later ones are joined along its links as ESTIMATES (provisional, each link 'estimate')
+unless something proves another player, and every holder shows the plain slot ('A-04', never 'A-04?'); a fragment no
+place can take shows no number (display ''). Nothing joins two people SURE across a real gap without identity
+evidence (measured on CAN-ISL: even confident links were right only 54-74% of the time); the coach's merges and
+confirmations do. The automatic joins of Player Identity V2 (sub-second junctions, shirt numbers) are tested in
+test_identity_v2.py.
 
 Run:  python -m unittest test_intel_persons          (from this directory)
 """
@@ -22,7 +25,7 @@ sys.path.insert(0, HERE)
 from fullmatch import corrections, persons  # noqa: E402
 import intel_synth as S  # noqa: E402
 
-LABEL = re.compile(r'^(?:[AB]-(?:0[1-9]|10)\??|[AB]-\?|GK-[AB]\??|\?)$')
+LABEL = re.compile(r'^(?:[AB]-(?:0[1-9]|10)|GK-[AB]|)$')     # a slot plainly, or no number: never a '?'
 
 
 def place_of(res, fragment):
@@ -36,6 +39,16 @@ def place_of(res, fragment):
 
 def display(res, fragment):
     return res['people'][res['person'][fragment]]['display']
+
+
+def link_of(res, fragment):
+    """How the place's node of the fragment is joined to the one before it ('start', 'estimate', 'sure', ...)."""
+    for plist in res['places'].values():
+        for pl in plist:
+            for node in pl['nodes']:
+                if fragment in node['fragments']:
+                    return node.get('link')
+    return None
 
 
 def check_structure(test, data, res):
@@ -70,8 +83,10 @@ class Gaps(unittest.TestCase):
             p0, p1 = place_of(res, first), place_of(res, later)
             self.assertEqual(p0[:2], p1[:2], f'{later} should continue {first}\'s place')
             self.assertEqual(display(res, first), f'A-{p0[1]:02d}')
-            self.assertEqual(display(res, later), f'A-{p0[1]:02d}?')       # an estimate, said so
-            self.assertNotEqual(res['person'][first], res['person'][later])  # never joined automatically
+            self.assertEqual(display(res, later), f'A-{p0[1]:02d}')        # the place, shown plainly
+            self.assertEqual(res['person'][first], res['person'][later])    # one player per place ...
+            self.assertEqual(link_of(res, later), 'estimate')               # ... joined as an estimate, said so
+            self.assertTrue(res['people'][res['person'][later]]['provisional'])
 
     def test_3_a_camera_cut_keeps_every_place(self):
         m = S.Match(seconds=200)
@@ -105,7 +120,8 @@ class Gaps(unittest.TestCase):
         data, index, auto, res = S.people_of(m)
         check_structure(self, data, res)
         for f in (s.people[l2]['id'], s.people[r2]['id']):
-            self.assertTrue(display(res, f).endswith('?'))                  # a continuation is never claimed sure
+            self.assertIn(link_of(res, f), ('estimate', 'apart'))          # a continuation is never claimed sure
+            self.assertFalse(display(res, f).endswith('?'))
         # two people seen together are never one: the coach's merge is refused too
         idx = dict(index)
         together = {'|'.join(sorted((s.people[lcm]['id'], s.people[rcm]['id']))): 50}
@@ -147,9 +163,12 @@ class Substitutions(unittest.TestCase):
         s.pos[new][s.k(158.0):] = s.pos[a['RCM']][s.k(158.0):]+np.array([2.0, 15.0])    # where a right midfielder plays
         data, index, auto, res = S.people_of(m)
         rm_id, new_id = s.people[rm]['id'], s.people[new]['id']
-        self.assertNotEqual(res['person'][rm_id], res['person'][new_id])      # two people
         self.assertEqual(place_of(res, rm_id)[:2], place_of(res, new_id)[:2])  # the incoming one takes the slot
-        self.assertTrue(display(res, new_id).endswith('?'))
+        # unconfirmed, the substitute continues the place's player as an ESTIMATE (one player per place): the review
+        # asks about the link and the coach's substitution below makes them two people
+        self.assertEqual(res['person'][rm_id], res['person'][new_id])
+        self.assertEqual(link_of(res, new_id), 'estimate')
+        self.assertTrue(res['people'][res['person'][new_id]]['provisional'])
         confirmed = persons.resolve(auto, [{'kind': 'substitution', 'out': rm_id, 'in': new_id, 'status': 'confirmed'}])
         self.assertNotEqual(confirmed['person'][rm_id], confirmed['person'][new_id])
         self.assertEqual(confirmed['substitutions'][0]['status'], 'confirmed')
@@ -247,15 +266,16 @@ class Counts(unittest.TestCase):
         self.assertEqual(len(fragments_a), 11)                               # no fragment was made up
         self.assertEqual(sum(len(pl['nodes']) for pl in res['places']['A']), 10)
 
-    def test_14_an_unresolved_fragment_shows_question_mark(self):
+    def test_14_an_unresolved_fragment_shows_no_number(self):
         m = S.Match(seconds=200)
         m.team('A')
         b = m.team('B')
         extra = m.person('B', 70.0, 40.0, 30.0, 170.0)                       # an 11th outfield 'B' the whole time
         data, index, auto, res = S.people_of(m)
         shown = sorted(display(res, m.scene.people[pid]['id']) for pid in list(b.values())+[extra])
-        self.assertIn('B-?', shown)
-        self.assertEqual(sum(1 for d in shown if d == 'B-?'), 1)
+        self.assertIn('', shown)                                             # no number, never a '?'
+        self.assertEqual(sum(1 for d in shown if d == ''), 1)
+        self.assertFalse(any('?' in d for d in shown))
 
     def test_15_labels_never_inflate(self):
         m = S.Match(seconds=300, seed=3)
@@ -301,7 +321,7 @@ class Mixed(unittest.TestCase):
         res = persons.resolve(auto, [])
         check_structure(self, data, res)
         self.assertIsNone(place_of(res, extra))
-        self.assertEqual(display(res, extra), 'B-?')
+        self.assertEqual(display(res, extra), '')
         self.assertIn('keeper', res['people'][res['person'][extra]]['note'])
         self.assertNotIn(extra, res['excluded'])                              # still a person the analytics see
         self.assertTrue(all(place_of(res, f) for f in real))                  # the ten real players keep the places
@@ -313,7 +333,7 @@ class Mixed(unittest.TestCase):
         self.assertEqual(auto['fragments'][extra]['mixed']['why'], 'kit')
         self.assertIsNone(auto['fragments'][extra]['flag'])                    # half in the kit: not left out
         res = persons.resolve(auto, [])
-        self.assertEqual(display(res, extra), 'B-?')
+        self.assertEqual(display(res, extra), '')
 
     def test_one_kit_on_both_sides_is_not_mixed(self):
         data, index, auto, extra, real = self.build('B-77', S.TEAM_KIT['B'])
@@ -326,7 +346,7 @@ class Mixed(unittest.TestCase):
         self.assertNotIn(extra, res['mixed'])
         held = persons.resolve(auto, [])
         entry = next(r for r in persons.corrected_index(index, held, [])['roster'] if extra in r.get('fragments', []))
-        self.assertEqual((entry['display'], entry['mixed']['why']), ('B-?', 'keeper'))       # what the page shows
+        self.assertEqual((entry['display'], entry['mixed']['why']), ('', 'keeper'))          # what the page shows
 
     def test_include_places_it_after_all(self):
         data, index, auto, extra, real = self.build('GK-1', S.OTHER_KIT)
@@ -407,7 +427,9 @@ class Corrections(unittest.TestCase):
         self.assertIn(self.later, res['excluded'])
         res = persons.resolve(self.auto, [{'kind': 'team', 'target': self.later, 'team': 'B'}])
         self.assertEqual(res['teams'].get(self.later), 'B')
-        self.assertTrue(display(res, self.later).startswith('B-'))
+        p = res['people'][res['person'][self.later]]
+        self.assertEqual(p['team'], 'B')
+        self.assertTrue(p['display'] == '' or p['display'].startswith('B-'))    # team B's places were all taken then
 
     def test_the_index_the_page_reads(self):
         out = persons.corrected_index(self.index, self.res, [])

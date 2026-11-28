@@ -31,7 +31,7 @@ How (the rules, each checked on CAN-ISL video frames, scratch matchintel):
   the ball where it was placed:
       KICK_OFF      someone within SPOT_M of the centre spot, each team's visible outfield players in their own half
                     (OWN_HALF_SHARE, KICK_SIDE_MIN of them or more), the players still (median speed under KICK_STILL_MS)
-                    for KICK_HOLD_S, then a burst
+                    for KICK_HOLD_S, then a burst (or play resuming as the restart rule says: the players speed up)
       PENALTY_KICK  the ball within 1.5 m of a penalty mark, still
       CORNER_KICK   the ball within CORNER_M of a corner, or a player there with BOX_CROWD players in that box
       GOAL_KICK     the ball in a goal area (6 yards), or the defending keeper there with no opponent in the box
@@ -63,8 +63,8 @@ import numpy as np
 
 from soccer.moments import goals as goal_rules
 
-VERSION = 5
-STATES = ('IN_PLAY', 'POSSIBLE_STOPPAGE', 'OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'NON_MATCH_FOOTAGE', 'UNKNOWN')
+VERSION = 6   # 6: a kick-off is also taken when play resumes slowly after its layout (kick_offs)
+STATES =('IN_PLAY', 'POSSIBLE_STOPPAGE', 'OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'NON_MATCH_FOOTAGE', 'UNKNOWN')
 EVENTS = ('GOAL', 'CORNER_KICK', 'GOAL_KICK', 'THROW_IN', 'FREE_KICK', 'PENALTY_KICK', 'KICK_OFF', 'SUBSTITUTION',
           'FOUL_OR_WHISTLE_STOPPAGE', 'OTHER_STOPPAGE', 'UNKNOWN_RESTART')
 MASKS = ('ACTIVE_OPEN_PLAY', 'SET_PIECE_PREPARATION', 'SET_PIECE_EXECUTION', 'OTHER_STOPPAGE', 'HALFTIME',
@@ -227,8 +227,9 @@ def kick_offs(F):
     visible outfield players, OWN_HALF_SHARE of them; either way round, so a wrong direction setting cannot hide a
     kick-off), the players still, for KICK_HOLD_S with someone within SPOT_M of the centre spot at some point, or for
     LINEUP_S with both teams lined up within LINEUP_M of the halfway line (the taker not placed); then a burst of play
-    within KICK_BURST_S, or play already on when the picture is placed again after a gap that began right after the
-    layout (the kick-off taken off screen). side: 'A left' or 'A right', the half team A held."""
+    within KICK_BURST_S (a sample at KICK_STILL_MS+1.0, or play resuming: the median speed over RESTART_S RESTART_RISE
+    above the layout's and at least KICK_STILL_MS), or play already on when the picture is placed again after a gap that
+    began right after the layout (the kick-off taken off screen). side: 'A left' or 'A right', the half team A held."""
     a_left = _side_ok(F.nA, np.nan_to_num(F.leftA)) & _side_ok(F.nB, np.nan_to_num(F.rightB))
     a_right = _side_ok(F.nA, np.nan_to_num(F.rightA)) & _side_ok(F.nB, np.nan_to_num(F.leftB))
     some = (F.nA >= KICK_SIDE_MIN) | (F.nB >= KICK_SIDE_MIN)
@@ -250,6 +251,20 @@ def kick_offs(F):
         after = F.window(b, b+KICK_BURST_S)
         rise = [i for i in after if np.isfinite(F.act[i]) and F.act[i] >= KICK_STILL_MS+1.0]
         kick = float(F.t[rise[0]]) if rise else None
+        if kick is None:
+            # Play resuming as the restart rule says it does (the median speed over RESTART_S RESTART_RISE above the
+            # layout's, and at least KICK_STILL_MS): on amateur footage seen whole, more of the slower players are in
+            # view and the median rarely reaches the burst above (the Veo match with the amateur-trained detector,
+            # 2026-11-14: the kick-offs after two goals peaked at 2.1 and 1.9 m/s within KICK_BURST_S, so both goals
+            # were lost; this found them, and no kick-off moved or appeared on the five other full matches).
+            lay = _median(F.act[w])
+            if lay is not None:
+                for i in after:
+                    m = _median(F.act[F.window(F.t[i], F.t[i]+RESTART_S)])
+                    if m is not None and m >= max(lay+RESTART_RISE, KICK_STILL_MS):
+                        kick = float(F.t[i])
+                        how += '; play resumed (the players sped up)'
+                        break
         if kick is None:
             nxt = F.window(b, b+3.0)
             if len(nxt) and F.blind[nxt].any():

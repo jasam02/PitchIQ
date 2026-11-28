@@ -1231,6 +1231,34 @@ centres; a hit is within max(2 diameters, 15 px)); `tools/check_pitch_truth.py R
 final registration against `tools/annotations/pitch_landmarks.json`
 (hand-marked points and lines, in pixels and metres).
 
+## The home page
+
+The page opens on the matches (`home.js`, `home.py`): one card per uploaded video. Each card has a frame of the video
+picked at random once, its name, when it was uploaded, its length and size, and how far it was analysed:
+
+| The card says | Its buttons |
+|---|---|
+| Analyzed (a full match is assembled) | **See analysis**: the studio with that full match open |
+| Segments analyzed (Segment runs only) | **See analysis** (the latest run) and **Analyze full match** |
+| Analyzing (a full match is running) | its progress, and **See progress** |
+| Analysis paused or failed | **Continue analysis**: the full-match panel, to resume |
+| Not analyzed | **Analyze full match** and **Analyze in segments** |
+
+- **Analyze full match** first asks the setup:
+  - the footage (TV broadcast or single camera);
+  - the age group;
+  - the playing level, which follows the age until you choose one;
+  - the match format, which follows the age too and sets the team size the analysis keeps;
+  - the playing style.
+
+  It saves them for both teams (the coaching report can refine each team later) and opens the studio with the Analyze
+  dock on Full match.
+- **Analyze in segments** opens the studio on Segment.
+- The studio's **Matches** button and the PitchIQ logo come back here. The address `#studio` keeps a reload in the
+  studio.
+- Routes: `GET /api/matches`, `GET /api/home/thumb?file=`, and `GET`/`POST /api/home/setup`. A card's thumbnail and
+  length are cached in the video's `runs/<key>/home/`.
+
 ## The review page
 
 `index.html` is PitchIQ Studio in a dark graphite and forest-green theme:
@@ -1362,17 +1390,85 @@ segment, the five-minute block the playhead is in (it follows the video), or a
 custom interval.
 
 - **Heatmap**: observed seconds accumulated on a 1 m grid, Gaussian-smoothed
-  (sigma 2.5 m, the total preserved), drawn with a square-root ramp and a
-  legend in seconds per cell.
+  (sigma 4 m, the total preserved). Only the busiest cells holding 80% of the
+  observed time are coloured (`busiest_cells`: the answer's `heatmap.area`,
+  with its level, area and share of the pitch; `heatmap.core` the same for
+  50%), from clear at that level to the brightest at the busiest cell; the rest
+  of the time, spread thinly over the pitch, is left clear. Until 2026-11-24
+  every cell from about 1.5% of the busiest one was coloured (a square-root
+  ramp, sigma 2.5 m): over a whole match that painted a median 81-84% of the
+  pitch for an outfield player of the two full matches, and 65-75% over a
+  half, so the map showed everywhere the player had passed, not where he
+  played; the 80% area of a half covers a median 34-35% of it, 25-26% of the
+  pitch clearly coloured (the colours fade in from the area's edge).
+- **Heatmap by half (full match)**: a range that runs over both halves of a
+  full match is drawn as two maps side by side (one above the other on a
+  narrow screen), first half and second half, on a canvas of their own as wide
+  as the panel. Every tab asks with `orient=attack`: when every period's
+  direction is known
+  (`fullmatch/analytics.directions_known`) each team is laid out attacking to
+  the right in both halves, the positions of the half where it attacked left
+  turned round (`fullmatch/analytics.Oriented`: the match's one cached set of
+  samples, some 200 MB for a whole match, turned for the selection asked for;
+  the same positions as `MatchSamples` with `orient='attack'`); otherwise the
+  camera's frame, which the answer names (`frame`). Each half (`halves`, split at the
+  halftime by `fullmatch/analytics.halves`) has its coverage, map, average
+  position and, in the attacking frame, the share of its time in each third
+  and on each side (`zones`), drawn as a strip under the map; the insight panel
+  gives each half's seen time, where most of its time was, and how the average
+  position moved after halftime (`halftimeChange`: metres higher or deeper,
+  wider or more central, a change of side; amber with a low coverage).
+  Physical coordinates mixed the two ends: a player who played both halves
+  showed on both ends of the pitch.
 - **Average position**: the time-weighted mean of the observed positions, a
   circle in the team colour with the label; low coverage is a dashed circle
   with the percentage. A mathematical summary, not a place the player stood,
-  and not a role.
+  and not a role. Over a full match it is taken in the attacking frame (both
+  teams drawn with team A attacking to the right when both are shown, team B's
+  averages turned round: `averagesFrame`); in the camera's frame the average
+  of a player who played both halves was the mean of two mirrored places,
+  pulled toward the centre spot (A-02 of BAR-RMA: on the halfway line instead
+  of 38 m from his own goal). The insight panel gives the player's average in
+  words in the attacking frame (metres from his own goal, metres left or right
+  of the pitch's long axis as the team attacks).
+- **Average position by half (full match)**: a range over both halves is
+  drawn as two maps as the heatmap is (`halves[].averages`, the scope's
+  players over each half laid out as `averages`, with their pooled
+  `averagesQuality`; `soccer/analytics.drawn_averages`): a player seen in one
+  half only is on that half's map only (a substitute, a fragment of the
+  identity). Each map says how many players it shows and how many were seen
+  for less than half of the half (their markers dashed; the labels of the
+  half maps carry no percentage); for the player alone, how long he was seen.
+  The insight panel gives his average in each half and how it moved after
+  halftime (`halftimeChange`, as on the heatmap). An answer whose halves carry
+  no averages (an older server) is drawn as one map. Labels (every average
+  map) are placed, the chosen player's first and then the most seen, at the
+  first place around the marker (above, below, right, left) that covers no
+  other label or marker, else no other label, and left out when every place
+  would cover another label: with both teams shown the averages crowd round
+  the centre circle (BAR-RMA: 33 and 34 markers a half), where labels drawn
+  over one another could not be read.
 - **Movement trail**: consecutive observations joined; broken (nothing drawn)
   where more than 1 s passed unseen or where the position jumped more than
   2 m faster than 12 m/s (a registration glitch); START and END markers,
   direction arrowheads, and a white dot that follows the video along the
-  observed path only.
+  observed path only. Laid out as the other tabs (a full match: the attacking
+  frame, the path turned round where the team attacked left; a segment: the
+  camera's). Only the trail tab's request carries it (`trail=1`: a whole
+  match's path is some 2.4 MB of JSON for a well-seen player); without it a
+  full match's answer leaves it out, and a segment's carries it as before (the
+  camera's frame, one answer for every tab). Until 2026-11-24 the trail was
+  always asked for in the camera's frame.
+- **Movement trail by half (full match)**: a range over both halves is drawn
+  as two maps as the heatmap is, each half's own path (`halves[].trail`; the
+  whole range's `trail` is then None), with its START and END, the half's seen
+  time, and the white dot on the map of the half the video time is in
+  (`markerAt` searches that half's path). The insight panel gives each half's
+  seen time, observed distance and gaps. No running rate is given: the
+  observed metres per minute of the joined path came out at a median 143 m/min
+  on BAR-RMA (10 players seen at least half of each half), above what
+  outfield players typically average over a match, so position jitter and
+  the camera favouring the moments near the ball inflate it.
 
 Clicking a player in the Match identities list selects them for the
 analytics too. `tests/test_analytics.py` checks the calculations on synthetic
@@ -1381,10 +1477,25 @@ effect, absences not counted, ranges, validity rules, the time-weighted mean,
 local tracks combined under one identity, the final roster and corrections,
 trail breaks, the axis convention, and the registration floor (MEDIUM counts,
 LOW does not, a MEDIUM-only run gets its analytics and says MEDIUM, the
-quality shares are time-weighted and pooled for the average tab).
+quality shares are time-weighted and pooled for the average tab), the coloured
+area (a brief run across the pitch is not coloured), the halves, zones, the
+halftime change, the averages of both teams in the attacking frame and each
+half's averages (a player seen in one half on that half's only), and the
+trail per half only when asked for;
+`tests/test_fullmatch_halves.py` the halves of a match and its attacking
+frame (averages and trails turned on the fly as when built turned),
+`tests/test_intel_routes.py` (test 7) the route's halves and frame from the
+coach's halftime.
 `tests/test_analytics_panels.py` runs `analytics.js` and `teamshape.js` in
 node on reports made from synthetic results: the medium-registration note
-appears on a MEDIUM run and not on a HIGH one.
+appears on a MEDIUM run and not on a HIGH one; every tab of a full match asks
+for the attacking frame and only the trail tab for the trail, the two maps
+are drawn on their own canvas with titles, thirds and direction, and the
+insight panel gives each half; the average tab draws each half's averages on
+two maps too (counts, legend, the player's average per half in words, one map
+for an answer without them), and in a crowd no label covers another; the
+trail tab draws each half's path with its START and END, the dot on the map
+of its half, and a range within one half as one map in the attacking frame.
 
 `tests/ball_eval.py` renders a panning broadcast sequence with all of these
 distractors — and two scenarios where the ball is hidden at a dribble while a
@@ -1578,8 +1689,33 @@ left to right from the team's own point of view, the fitted template's role
 anchors as faint circles (players are never moved onto them), or a snapshot
 with the roles of its window. The history strip shows only analysed periods;
 click one to show it, and moving the snapshot selects the period it falls in.
-Possession is not known, so shapes are observed positional structures over
-both phases, labelled so.
+These periods are "Over time" under Show: both phases together.
+
+**Formation with and without the ball.** Show leads with the team's formation
+without the ball (defending), with it (attacking) and over both
+(`team_shape.phase_formations`, in the report as `formation.phases`). The
+formation windows are split by who had the ball (the possession estimate's
+shares over each window's in-play time: 70% or more one team's; a full match
+reads `possession_match.phase_possession`, a Segment run its own record), and
+windows that see at least 6 of the 10 outfield players take part. Over each
+phase the team's average role shape is found without naming a formation first
+(each window's players matched to the current role means, elastic and shifted
+for a window that misses players, the means moved to their players' average:
+role-based averaging, Bialkowski et al. 2014; from six starting shapes, the one
+that fits the windows best kept), then every template is fitted to that one
+shape. *Clear* needs a 25% margin over the runner-up from 30 windows that see
+nearly the whole team, *likely* 10% from 15; a formation the two halves of the
+windows (every other one) do not both find is *ambiguous* ("4-3-3 or 4-4-2");
+partial views are *rough* at best. The panel gives the team's width and length
+(the windows that see the whole team), its centre, back and front line from
+its own goal, the gaps between its lines, the other phase and the opponent,
+and how each role moves when the team wins the ball (paired by the player most
+often in both roles, else by place). A phase whose windows rarely see the whole
+team is drawn around the centre spot: its layout is measured, its place on the
+pitch is not (a follow camera's partial views sit near the ball). BAR-RMA:
+Real Madrid 4-4-2 without the ball (clear), "4-3-3 or 4-4-2" with it;
+Barcelona 4-2-3-1 without (likely), 4-3-3 with (clear). The amateur Veo match:
+rough or not enough (about 7 of 10 players in view). No accuracy is claimed.
 
 **Corrections and settings** (`runs/<video>/team_shape.json`, apart from the
 tracking): the defending direction and the side-swap time, the outfield lineup
@@ -2012,6 +2148,15 @@ A six-state hidden Markov model reads the classes. The states are A, B, conteste
   - the breakdown.
 - `GET /api/possession2?run=` and `?match=` serve the record; `t0` / `t1` give a range.
 - `POST /api/possession2/build` makes a match's record on a thread: the match state first if it is missing, then the frame table (about 46 s once, cached in `assembly/intel/possession2-table-<fp>.npz`), then the decode (2-3 s, cached in `possession2-<fp>.json` per people, state and halftime). The record the page loads is about 330 KB for the whole match.
+- A finished full match makes its record and estimate at the end of the assembly; a match opened later whose state is built starts them on its first `GET /api/possession2?match=` (no click). A failed build is not retried by itself.
+
+### The estimate (A / contested / B)
+The record names a team only where the model is sure, and its shares leave the rest out. The estimate (`soccer/possession_v2.py`, section "the estimate") gives every second of in-play time to team A, team B or neither (a duel or a loose ball): the "45 / 15 / 40" of a broadcast. Named time counts as named; unresolved time is split by a second forward-backward pass over the same evidence with the rates of change measured on Metrica (the decoding's faster rates are right for naming a frame but drift toward 50/50 over a long hidden ball).
+- Checked by hiding the ball in random 2-10 s windows of 15% of live play and decoding again (2026-11-23): of the hidden time the full decode had named, BAR-RMA 28.6 / 4.6 / 66.9 (A / neither / B) against 30.1 / 4.8 / 65.0, the amateur Veo match 60.2 / 6.7 / 33.1 against 60.8 / 5.9 / 33.3 (the decoding's own rates: 36.4 / 6.5 / 57.0 and 46.8 / 8.4 / 44.8). Not checked against real possession figures.
+- Firmness: solid when the tracking resolved 70% or more of the in-play time, rough from 45%, very rough below. BAR-RMA (77% resolved): A 33 / 6 / B 61. Amateur (46%): A 57 / 8 / B 35.
+- Also per half and per 15-minute period of the match clock; where each team had the ball (its own defensive, middle and attacking third, from the ball's place or the nearest one within 2 s) and the field tilt (each team's share of the attacking-third possession); where it won and lost the ball (the record's changes, by third); its possession spells (named time through unresolved gaps of 3 s or less: count, of 15 s or more, mean, the three longest, a click seeks there).
+- A match's estimate is stored beside its record (`assembly/intel/possession2-estimate-<fp>.json`) and never changes the record, so nothing keyed by the record's fingerprint (the coaching report) is made again. A Segment run's record carries it. The answer has it as `estimate` (without the per-run shares), a range's as `rangeEstimate`.
+- The page leads the Ball possession dashboard with it; the resolved shares below it are titled "Resolved time only".
 
 ### Coaching
 The key-moments report keeps a phase only where possession v2 and the segments' possession record name the same team, and treats the ball as dead where either does. It never adds a phase, so no finding comes from v2 alone. On CAN-ISL the report's moments went from 97 to 77; 60 are unchanged. Using v2's own phases instead would have changed 153 of 188 moments, unvalidated.
@@ -3118,6 +3263,10 @@ the ball can jump there), and at 5 of the 20 cuts where both runs had a calibrat
 whole broadcast match has been run end to end (the broadcast clip's 5 minutes have).
 
 ## Full match intelligence: people and slots, halftime, the match's state
+
+Since 2026-11-21 a place's holders are one player shown plainly ('A-04', never 'A-04?'). Shirt numbers read by PARSeq
+keep a numbered player in one place, and the tracks a run never named take the free place that fits them. See
+[PLAYER_IDENTITY_V2.md](PLAYER_IDENTITY_V2.md), part 3, for what was measured and what a label means.
 
 Three things a full match needs that its segments alone do not give: who each player is over 96 minutes (instead of a
 new number every time a player is lost), where halftime is (the teams change ends), and when the ball is in play (a

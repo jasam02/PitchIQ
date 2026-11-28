@@ -3,7 +3,7 @@
 When the result has a `stabilized` block (soccer/trajectory.py's smoothed observations with imputation's estimates
 made on them), the board draws it as given: no second smoothing, the straight line between two samples at the
 actual frame times at every display time (no snap to the nearer frame), the interpolated ring decided by the kinds
-of the two samples, the anonymous '?' tracks from the block (a stabilizer's bridge on one only within
+of the two samples, the anonymous tracks (hollow rings, once a '?') from the block (a stabilizer's bridge on one only within
 RULES.anonymousGap), nothing across a gap longer than RULES.interpolateGap, the ball untouched, the status line
 counting what is drawn, and the stabilized tracks built only for a view that draws them (the analytics views load a
 timeline for the pitch only). With Debug positions on, the developer comparison draws the raw positions, the
@@ -100,6 +100,12 @@ function compare(job) {
   // calls are compared up to the debug summary box (its third line names the positions drawn) and the states without
   // the fields the comparison adds. The status lines are compared too.
   const a = view(job.a), b = view(job.b);
+  // Since 2026-11-21 an unidentified person's hollow ring carries no '?' and the status line says 'shown as hollow
+  // rings': the baseline's '?' (the glyph's font, alignment and colour, then the text) and its words are taken out of
+  // it before the comparison, so everything else is still compared call for call.
+  const noMark = (log) => { const out = []; for (const c of log) { if (c[0] === 'fillText' && c[1] === '?') { out.splice(out.length - 4, 4); continue; } out.push(c); } return out; };
+  b.states.forEach((r) => { r.log = noMark(r.log); });
+  b.status = String(b.status).replace('shown as ?', 'shown as hollow rings');
   const cut = (log) => { if (!job.prefix) return log; const i = log.findIndex((c) => c[0] === 'fillRect' && c[1] === 6 && c[2] === 6); return i < 0 ? log : log.slice(0, i); };
   const strip = (s) => job.prefix ? {time: s.time, frame: s.frame, calibrated: s.calibrated, players: s.players, ball: s.ball} : s;
   let states = 0, logs = 0, calls = 0, first = null;
@@ -296,7 +302,7 @@ class StabilizedBoardTests(unittest.TestCase):
         observed, estimated = sum(k.count('O') for k in roster), sum(k.count('I')+k.count('P') for k in roster)
         anonymous = sum(cols['kind'].count('O') for cols in self.block['anonymous'].values())
         self.assertEqual((observed, estimated, anonymous), (95+49+109, 25+0+11, 35+49))
-        return f' · 3 players with positions · {observed} observed and {estimated} estimated samples · {anonymous} observations of unidentified people shown as ? · '
+        return f' · 3 players with positions · {observed} observed and {estimated} estimated samples · {anonymous} observations of unidentified people shown as hollow rings · '
 
     def test_stabilized_samples_are_drawn_as_given(self):
         sampled, board = run({'kind': 'sample', 'tactical': TACTICAL, 'result': self.result, 'info': INFO, 'times': TIMES}, view_job(self.result, TIMES, logs=False))

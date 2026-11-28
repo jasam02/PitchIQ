@@ -1,0 +1,262 @@
+{
+"fps": 29.970030513141158,
+"frames": {
+"70434": {
+"d": 12.0,
+"src": "eye",
+"state": "visible",
+"x": 1072.5,
+"y": 622.6
+},
+"70440": {
+"d": 12.0,
+"src": "eye",
+"state": "visible",
+"x": 1076.1,
+"y": 617.2
+},
+"70442": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1076.5,
+"y": 616.5
+},
+"70443": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1076.5,
+"y": 616.5
+},
+"70446": {
+"d": 12.0,
+"src": "eye",
+"state": "visible",
+"x": 1079.3,
+"y": 617.6
+},
+"70447": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1082.5,
+"y": 618.3
+},
+"70448": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1083.8,
+"y": 619.4
+},
+"70449": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1084.5,
+"y": 620.8
+},
+"70450": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1084.8,
+"y": 622.2
+},
+"70451": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1079.9,
+"y": 623.1
+},
+"70452": {
+"d": 12.0,
+"src": "eye",
+"state": "visible",
+"x": 1083.5,
+"y": 624.2
+},
+"70453": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1078.5,
+"y": 623.8
+},
+"70454": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1077.5,
+"y": 623.5
+},
+"70455": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1078.4,
+"y": 620.9
+},
+"70456": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1078.3,
+"y": 620.7
+},
+"70457": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1079.0,
+"y": 621.1
+},
+"70458": {
+"d": 12.0,
+"src": "eye",
+"state": "visible",
+"x": 1083.4,
+"y": 624.2
+},
+"70459": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1082.2,
+"y": 622.0
+},
+"70460": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1085.0,
+"y": 622.6
+},
+"70461": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1088.2,
+"y": 623.5
+},
+"70462": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1092.5,
+"y": 624.1
+},
+"70463": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1098.3,
+"y": 625.0
+},
+"70464": {
+"d": 12.0,
+"src": "eye",
+"state": "visible",
+"x": 1107.1,
+"y": 627.9
+},
+"70465": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1109.4,
+"y": 629.9
+},
+"70468": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1132.9,
+"y": 630.0
+},
+"70469": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1136.8,
+"y": 629.4
+},
+"70470": {
+"d": 12.0,
+"src": "eye",
+"state": "visible",
+"x": 1138.1,
+"y": 629.6
+},
+"70476": {
+"d": 12.0,
+"src": "eye",
+"state": "visible",
+"x": 1145.4,
+"y": 629.1
+},
+"70478": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1140.5,
+"y": 629.8
+},
+"70479": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1139.5,
+"y": 630.6
+},
+"70480": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1138.4,
+"y": 631.0
+},
+"70482": {
+"d": 12.0,
+"src": "eye",
+"state": "visible",
+"x": 1140.4,
+"y": 631.1
+},
+"70483": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1133.2,
+"y": 632.1
+},
+"70486": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1122.9,
+"y": 630.4
+},
+"70487": {
+"d": 12.0,
+"src": "eye-between",
+"state": "visible",
+"x": 1118.0,
+"y": 629.9
+},
+"70488": {
+"d": 12.0,
+"src": "eye",
+"state": "visible",
+"x": 1118.1,
+"y": 628.5
+}
+},
+"height": 1080,
+"note": "Training labels by eye in windows where BallNet v3 lost the ball (tools/ballnet_eye.py densify).",
+"split": "train",
+"video": "3a2f78a767c13d53",
+"width": 1920
+}

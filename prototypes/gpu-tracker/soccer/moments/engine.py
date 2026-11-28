@@ -27,6 +27,14 @@ class Engine:
         self._role_cache = {}
         self.timings = {'context': round(time.perf_counter()-started, 2)}
 
+    @property
+    def actions(self):
+        """The action layer (soccer/moments/actions.py: the ball at players' feet, passes, turnovers), built on first use."""
+        if getattr(self, '_actions', None) is None:
+            from . import actions as am
+            self._actions = am.Actions(self.data, self.ctx)
+        return self._actions
+
     def role(self, team, pid, s):
         """Role record of `pid` (team `team`) at sample s, cached per (pid, 5 s bucket)."""
         key = (int(pid), int(s)//25)

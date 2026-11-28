@@ -20,7 +20,9 @@
   the conceding team's possession followed by the scoring team's with no change recorded: a turnover there;
 - a goal with nothing placed before it: kind 'unknown', the scoring team's last possession named;
 - removed goals are left out, the signature follows the coach's corrections, for_team() splits scored and conceded,
-  assemble() carries the section.
+  assemble() carries the section;
+- every finding reads as a coach's sentence (voice.audit: no raw label, no measurement, no robotic phrase; players by
+  voice.Ref, 'Team B's Player 8') and keeps the numbers it stands for in 'detail'.
 
 Run: python -m unittest test_moments_goals        (from this directory)
 """
@@ -31,6 +33,7 @@ from soccer.moments import engine as en
 from soccer.moments import goals as gl
 from soccer.moments import language as lg
 from soccer.moments import report as rp
+from soccer.moments import voice as vc
 
 
 def rec2(runs, changes=()):
@@ -73,8 +76,18 @@ def analyse(s, state, record=None, eps=()):
 
 def words(goal, data, side):
     """The finding texts of one side ('scored' / 'conceded') of a goal."""
+    return [f['text'] for f in findings(goal, data, side)]
+
+
+def findings(goal, data, side):
+    """The findings of one side of a goal: [{'text', 't', 'source', 'sure', 'detail'}]."""
     names = lg.Names(data, goal.team, {'A': 'white', 'B': 'red'}, {})
-    return [f['text'] for f in goal.record(names, lg.clock)[side]]
+    return goal.record(names, lg.clock)[side]
+
+
+def named(data, person_id):
+    """How the findings name a person of the scene (voice.Ref's first mention: 'Team B's Player 8')."""
+    return lg.Names(data, 'A', {'A': 'white', 'B': 'red'}, {}).ref(data.index_of[person_id]).first()
 
 
 def counter_attack(pushed_up=False, hidden=(), carrier_tracked=True, keeper_out=False, won=(50, 0)):
@@ -126,23 +139,31 @@ class CounterAttackTests(unittest.TestCase):
         self.assertEqual(g.facts['box']['attackers'], 3)
         self.assertEqual(g.facts['box']['defenders'], 1)
         scored, conceded = words(g, data, 'scored'), words(g, data, 'conceded')
-        self.assertTrue(any(t.startswith('Won the ball in the middle third (centre)') and 'scored 7 s later' in t for t in scored), scored)
-        self.assertTrue(any(t.startswith('Moved the ball about') for t in scored), scored)
-        self.assertTrue(any(t.startswith('3 Team A (white) players in and around the box') and '1 defender (keeper' in t
-                            for t in scored), scored)
-        self.assertTrue(any(t.startswith('Lost the ball in the middle third (centre), about 54 m from its own goal') and f"(red {pid['b8']} last had it)" in t
+        self.assertIn('Won the ball in central midfield and scored about seven seconds later.', scored)   # an estimate: 'about'
+        self.assertIn('Moved the ball about half the length of the pitch towards goal in seven seconds.', scored)
+        self.assertIn('Got numbers into the box: three Team A players in and around it when the ball was struck towards goal, '
+                      'against one defender, counting the goalkeeper.', scored)
+        self.assertIn(f"Lost the ball in central midfield about seven seconds before the goal; by PitchIQ's estimate of who had the "
+                      f"ball, {named(data, pid['b8'])} had it last.", conceded)
+        self.assertTrue(any(t.startswith('Outnumbered in the box: one defender, counting the goalkeeper, against three attackers')
                             for t in conceded), conceded)
-        self.assertTrue(any(t.startswith('Outnumbered or matched in the box: 1 defender') for t in conceded), conceded)
+        # the numbers behind the words stay in the details
+        details = {f['text'][:12]: f['detail'] for f in findings(g, data, 'conceded')}
+        self.assertEqual(details['Lost the bal'], 'Lost the ball in the middle third (centre), about 54 m from its own goal 7 s '
+                                                  'before the goal (possession estimate).')
+        self.assertEqual(details['Outnumbered '], '3 Team A players and 1 defender (keeper included) in and around the box at 00:46.')
         # B's back four and three midfielders goal-side (7 of 10): no 'only N' claim
         self.assertEqual(g.facts['goalSideStart']['goalSide'], 7)
-        self.assertFalse(any(t.startswith('Only ') for t in conceded), conceded)
+        self.assertFalse(any('between the ball and goal when the attack began' in t for t in conceded), conceded)
 
     def test_each_side_hears_the_place_in_its_own_direction(self):
         s, record, pid = counter_attack(won=(75, 15))       # A's attacking third, on A's left: B's own third, on B's right
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
-        self.assertTrue(any(t.startswith('Won the ball in the attacking third (left), about 29 m from goal') for t in words(g, data, 'scored')))
-        self.assertTrue(any(t.startswith('Lost the ball in its own third (right), about 29 m from its own goal') for t in words(g, data, 'conceded')),
-                        words(g, data, 'conceded'))
+        scored, conceded = findings(g, data, 'scored'), findings(g, data, 'conceded')
+        self.assertTrue(any(f['text'].startswith('Won the ball in the final third on the left')
+                            and 'the attacking third (left), about 29 m from goal' in f['detail'] for f in scored), scored)
+        self.assertTrue(any(f['text'].startswith('Lost the ball in their own third on the right')
+                            and 'its own third (right), about 29 m from its own goal' in f['detail'] for f in conceded), conceded)
 
     def test_a_record_carries_the_window_to_watch_and_the_sources(self):
         s, record, _ = counter_attack()
@@ -162,13 +183,14 @@ class CounterAttackTests(unittest.TestCase):
         s, record, _ = counter_attack(pushed_up=True)
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
         self.assertEqual((g.facts['goalSideStart']['goalSide'], g.facts['goalSideStart']['outfield']), (2, 10))
-        conceded = words(g, data, 'conceded')
-        self.assertTrue(any(t.startswith('Only 2 of the 10 outfield players in view were between the ball and goal') for t in conceded),
-                        conceded)
+        conceded = findings(g, data, 'conceded')
+        self.assertTrue(any(f['text'] == "Only two Team B outfield players were between the ball and goal when the attack began, "
+                                         "with the ball still in Team A's half; five seconds later there were none."
+                            and f['detail'].startswith('2 of the 10 outfield players in view goal-side') for f in conceded), conceded)
         s, record, _ = counter_attack(pushed_up=True, hidden=('LM', 'RM', 'LS'))
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
         self.assertEqual(g.facts['goalSideStart']['outfield'], 7)
-        self.assertFalse(any(t.startswith('Only ') for t in words(g, data, 'conceded')))
+        self.assertFalse(any('between the ball and goal when the attack began' in t for t in words(g, data, 'conceded')))
 
     def test_no_goal_side_claim_when_the_attack_starts_near_goal(self):
         s, record, _ = counter_attack(pushed_up=True)
@@ -176,7 +198,7 @@ class CounterAttackTests(unittest.TestCase):
         (g,), data = analyse(s, match_state([(47.0, 'A')]), late)
         self.assertEqual(g.start, 44.8)
         self.assertLess(g.facts['goalSideStart']['ballFromGoalM'], gl.GOAL_SIDE_FROM_M)
-        self.assertFalse(any(t.startswith('Only ') for t in words(g, data, 'conceded')))
+        self.assertFalse(any('between the ball and goal when the attack began' in t for t in words(g, data, 'conceded')))
 
     def test_the_keeper_off_the_line_at_the_strike_is_said(self):
         s, record, _ = counter_attack(keeper_out=True)
@@ -184,8 +206,11 @@ class CounterAttackTests(unittest.TestCase):
         self.assertEqual(g.facts['strike']['keeperOffLineM'], 10.0)
         self.assertGreater(g.facts['strike']['nearestDefenderM'], 20)
         conceded = words(g, data, 'conceded')
-        self.assertIn('The keeper was about 10 m off the goal line when the ball was struck towards goal.', conceded)
-        self.assertTrue(any(t.startswith('Nobody closed the ball down: no outfield player within') for t in conceded), conceded)
+        self.assertIn('The goalkeeper appears to have been well off the goal line when the ball was struck towards goal.', conceded)
+        # an estimate (the tracked ball at the strike) worded tentatively, the distance as what it means
+        self.assertIn('Nobody appears to have closed the ball down: the nearest Team B outfield player was well away from it when '
+                      'it was struck towards goal.', conceded)
+        self.assertIn('Keeper about 10 m off the goal line when the ball was struck.', [f['detail'] for f in findings(g, data, 'conceded')])
         s, record, _ = counter_attack()
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
         self.assertFalse(any('off the goal line' in t for t in words(g, data, 'conceded')), 'a keeper on the line is not mentioned')
@@ -213,15 +238,15 @@ class CounterAttackTests(unittest.TestCase):
         self.assertEqual((g.start_kind, g.start), ('turnover', 39.5))
         self.assertTrue(g.facts['gain']['implied'])
         self.assertEqual((g.facts['gain']['lostBy'], g.facts['gain']['wonBy']), (pid['b8'], pid['a7']))
-        self.assertTrue(any(t.startswith('Won the ball in the middle third') for t in words(g, data, 'scored')))
-        self.assertTrue(any(f"{pid['b8']} last had it)" in t for t in words(g, data, 'conceded')))
+        self.assertTrue(any(t.startswith('Won the ball in central midfield') for t in words(g, data, 'scored')))
+        self.assertTrue(any(f"{named(data, pid['b8'])} had it last" in t for t in words(g, data, 'conceded')))
 
     def test_an_untracked_ball_carrier_gives_no_box_count(self):
         s, record, _ = counter_attack(carrier_tracked=False)
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
         self.assertEqual(g.facts['box']['attackers'], 0)
         for side in ('scored', 'conceded'):
-            self.assertFalse(any('in and around the box' in t or 'in the box' in t for t in words(g, data, side)))
+            self.assertFalse(any('the box' in t for t in words(g, data, side)))
 
 
 def set_piece_scene():
@@ -243,8 +268,9 @@ class RestartTests(unittest.TestCase):
         corner = {'type': 'CORNER_KICK', 't': 50.0, 'team': 'A', 'status': 'detected'}
         (g,), data = analyse(s, match_state([(55.0, 'A')], timeline, [corner]))
         self.assertEqual((g.kind, g.start_kind, g.restart['type']), ('set_piece', 'restart', 'CORNER_KICK'))
-        self.assertIn('Scored 5 s after a corner.', words(g, data, 'scored'))
-        self.assertIn('Conceded 5 s after a corner against it.', words(g, data, 'conceded'))
+        self.assertIn('Scored five seconds after a corner.', words(g, data, 'scored'))
+        self.assertIn('Conceded five seconds after defending a corner.', words(g, data, 'conceded'))
+        self.assertEqual(findings(g, data, 'scored')[0]['detail'], 'Goal 5 s after the corner at 00:50.')
 
     def test_the_opponents_corner_before_a_goal_is_no_set_piece(self):
         s, a, b = set_piece_scene()
@@ -253,8 +279,8 @@ class RestartTests(unittest.TestCase):
         corner = {'type': 'CORNER_KICK', 't': 50.0, 'team': 'B', 'status': 'detected'}
         (g,), data = analyse(s, match_state([(58.0, 'A')], timeline, [corner]))
         self.assertEqual((g.kind, g.start_kind), ('open_play', 'restart'))
-        self.assertIn('The goal came 8 s after an opponent corner: the ball was won after it.', words(g, data, 'scored'))
-        self.assertIn('Conceded 8 s after its own corner: the ball was lost after the restart.', words(g, data, 'conceded'))
+        self.assertIn('The goal came eight seconds after an opposition corner: Team A won the ball after it.', words(g, data, 'scored'))
+        self.assertIn('Conceded eight seconds after their own corner: they lost the ball after the restart.', words(g, data, 'conceded'))
 
     def test_a_penalty_is_the_ball_still_on_the_mark(self):
         s, a, b = set_piece_scene()
@@ -264,7 +290,7 @@ class RestartTests(unittest.TestCase):
         restart = {'type': 'UNKNOWN_RESTART', 't': 50.0, 'team': None, 'status': 'detected'}
         (g,), data = analyse(s, match_state([(51.5, 'A')], timeline, [restart]))
         self.assertEqual((g.kind, g.restart['type']), ('penalty', 'PENALTY_KICK'))
-        self.assertIn('Scored from the penalty spot (the ball still on the penalty mark).', words(g, data, 'scored'))
+        self.assertIn('Scored from the penalty spot: the ball was still on the penalty mark before the kick.', words(g, data, 'scored'))
         self.assertTrue(words(g, data, 'conceded')[0].startswith('Gave away a penalty.'))
         # the ball still on the mark at the other end (the scoring team's own penalty area): no penalty
         s, a, b = set_piece_scene()
@@ -279,7 +305,10 @@ class RestartTests(unittest.TestCase):
         restart = {'type': 'UNKNOWN_RESTART', 't': 50.0, 'team': None, 'status': 'detected'}
         (g,), data = analyse(s, match_state([(52.0, 'B')], timeline, [restart]))
         self.assertEqual((g.kind, g.restart['stopSeconds']), ('direct_set_piece', 30.0))
-        self.assertTrue(words(g, data, 'scored')[0].startswith('Scored 2 s after a restart that ended a long stop'))
+        first = findings(g, data, 'scored')[0]
+        self.assertTrue(first['text'].startswith('Scored two seconds after play restarted following a long stoppage: straight '
+                                                 'from a penalty or a direct free kick'), first['text'])
+        self.assertEqual(first['detail'], 'Goal 2 s after a restart that ended a stop of 30 s.')
         # the same restart six seconds before the goal: an ordinary restart, nothing about a penalty
         (g,), data = analyse(s, match_state([(56.0, 'B')], timeline, [restart]))
         self.assertNotEqual(g.kind, 'direct_set_piece')
@@ -306,8 +335,8 @@ class PenaltyLayoutTests(unittest.TestCase):
         (g,), data = analyse(s, match_state([(45.8, 'A')]))
         self.assertEqual((g.kind, g.restart['type'], g.restart['how']), ('penalty', 'PENALTY_KICK', 'layout'))
         self.assertEqual((g.start, g.restart['t'], g.t_in), (40.0, 45.0, 45.0))
-        self.assertIn('Scored from the penalty spot (the players set out for a penalty).', words(g, data, 'scored'))
-        self.assertTrue(words(g, data, 'conceded')[0].startswith('Gave away a penalty. The tracking did not place the play'))
+        self.assertIn('Scored from the penalty spot: PitchIQ saw the players line up for the kick.', words(g, data, 'scored'))
+        self.assertTrue(words(g, data, 'conceded')[0].startswith('Gave away a penalty. The tracking did not show the play'))
         # the state's goal time can come before the kick (its stop began while the players stood for the penalty)
         (g,), data = analyse(s, match_state([(43.0, 'A')]))
         self.assertEqual((g.kind, g.t_in), ('penalty', 45.0))
@@ -320,12 +349,17 @@ class PenaltyLayoutTests(unittest.TestCase):
         (g,), data = analyse(s, match_state([(45.8, 'A')]), record)
         self.assertEqual(g.foul['t'], 25.0)
         self.assertEqual(g.foul['ball'], {'fromGoalM': 5.0, 'lateralM': 4.0, 'inBox': True})
-        self.assertIn(f'Won a penalty: the attack that earned it stopped at 00:25 with {taker} on the ball in the penalty area, '
-                      f'about 6 m from goal.', words(g, data, 'scored'))          # 5 m out, 4 m wide: about 6 m from the goal itself
+        won = [f for f in findings(g, data, 'scored') if f['text'].startswith('Won a penalty')]
+        self.assertEqual([f['text'] for f in won], [f"Won a penalty: by PitchIQ's estimate of who had the ball, the attack that "
+                                                    f"earned it stopped around 00:25 with {named(data, taker)} on the ball deep "
+                                                    f"in the box."])
+        self.assertEqual(won[0]['detail'], 'The attack stopped at 00:25 in the penalty area, about 6 m from goal (possession '
+                                           'estimate).')                 # 5 m out, 4 m wide: about 6 m from the goal itself
         names = lg.Names(data, 'B', {'A': 'white', 'B': 'red'}, {})
         conceded = [f['text'] for f in g.record(names, lg.clock)['conceded']]
-        self.assertEqual(conceded, [f'Gave away a penalty at 00:25: white {taker} had the ball in the penalty area, about 6 m from '
-                                    f'goal when the attack stopped. Watch what happened there.'])
+        self.assertEqual(conceded, [f"Gave away a penalty around 00:25: by PitchIQ's estimate of who had the ball, the attack "
+                                    f"stopped there with {named(data, taker)} on the ball deep in the box. The contact itself "
+                                    f"can't be seen on the tracking, so it's worth checking on the video."])
 
     def test_no_penalty_when_the_layout_is_short_or_a_defender_is_in_the_box(self):
         s, a, b = penalty_scene(held=(44.6, 45.0))
@@ -361,11 +395,14 @@ class LimitTests(unittest.TestCase):
         (g,), data = analyse(s, match_state([(50.0, 'B')]), rec2([(12, 14, 'B', carrier)]))
         self.assertEqual(g.kind, 'unknown')
         self.assertEqual((g.facts['lastSeen']['t'], g.facts['lastSeen']['gapS']), (14.0, 36.0))
-        line = (f'The play before this goal was not seen (the tracking placed too little of it). Team B (red) last had the ball '
-                f'at 00:14 ({carrier} in the penalty area, about 10 m from goal), 36 s before the goal.')
+        line = (f"PitchIQ did not see the play before this goal (the tracking placed too little of it). By PitchIQ's estimate of "
+                f"who had the ball, Team B last had it around 00:14, about 35 seconds before the goal, with {named(data, carrier)} "
+                f"on it deep in the box.")
         names = lg.Names(data, 'B', {'A': 'white', 'B': 'red'}, {})
         r = g.record(names, lg.clock)
         self.assertEqual(([f['text'] for f in r['scored']], [f['text'] for f in r['conceded']]), ([line], [line]))
+        self.assertEqual(r['scored'][0]['detail'], 'Last on the ball at 00:14 in the penalty area, about 10 m from goal, 36 s '
+                                                   'before the goal (possession estimate).')
 
     def test_an_unknown_scorer_is_not_analysed(self):
         s, record, _ = counter_attack()
@@ -380,8 +417,24 @@ class LimitTests(unittest.TestCase):
         loss = rec2([(10, 20, 'A', None), (20, 45, 'B', pid['b8']), (45, 47, None, None)], [change('A', 'B', 19.8, 20.0)])
         (g,), data = analyse(s, match_state([(47.0, 'A')]), loss)
         self.assertEqual((g.start_kind, g.start), ('loss', 45.0))
-        self.assertTrue(words(g, data, 'scored')[0].startswith('Team A (white) scored 1 s after Team B (red) lost control'))
-        self.assertTrue(words(g, data, 'conceded')[0].startswith('Lost control of the ball 1 s before the goal'))
+        self.assertEqual(words(g, data, 'scored')[0], "Team A scored about a second after Team B lost control of the ball, by "
+                                                      "PitchIQ's estimate of who had the ball; how Team A won it is not clear "
+                                                      "from the tracking.")
+        self.assertTrue(words(g, data, 'conceded')[0].startswith('Lost control of the ball about a second before the goal'))
+
+    def test_the_findings_read_as_prose_with_the_numbers_in_detail(self):
+        scenes = [(counter_attack(), 47.0), (counter_attack(pushed_up=True), 47.0), (counter_attack(keeper_out=True), 47.0)]
+        for (s, record, _), t in scenes:
+            (g,), data = analyse(s, match_state([(t, 'A')]), record)
+            for side in ('scored', 'conceded'):
+                items = findings(g, data, side)
+                found = vc.audit([f['text'] for f in items])
+                self.assertEqual((found['labels'], found['measures'], found['robotic']), ([], [], []), items)
+                for f in items:
+                    self.assertIsInstance(f['detail'], str)
+                    self.assertNotIn('(possession estimate', f['text'])
+                    self.assertNotIn(' s ', f['text'] + ' ')               # seconds as words ('seven seconds'), never '7 s'
+                self.assertTrue(any(vc.MEASURE.search(f['detail']) for f in items), items)
 
 
 class SectionTests(unittest.TestCase):

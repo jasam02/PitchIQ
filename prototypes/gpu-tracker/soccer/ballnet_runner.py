@@ -1,6 +1,7 @@
 """BallNet over a stretch of video, fast: frames read once in order, neighbours carried into each frame on the GPU.
 
 BallRunner(model).run(video, first, last, motion) -> {frame: [(x, y, score), ...]} for every frame first..last.
+An ensemble checkpoint (soccer/ballnet.save_ensemble) runs every member on the same input and fuses their peaks.
 `motion(source, target)` returns the 3x3 transform taking pixels of frame `source` into frame `target` (or None: the
 neighbour is used as it is, as at a cut or the very first frames). The warp is the same as cv2.warpPerspective with
 INTER_LINEAR and BORDER_REPLICATE (what training used), done with torch.grid_sample on pixel centres."""
@@ -15,9 +16,13 @@ from . import ballnet as bn
 
 
 class BallRunner:
-    def __init__(self, model_path, device='cuda', batch=6, k=10, floor=.02):
+    # batch 1: measured on an RTX 5080 with the v3+v5a ensemble (300 full-HD frames): batch 6 21.3 ms a frame and 5.4 GB
+    # of GPU memory reserved, batch 1 19.8 ms and 1.1 GB: a full-HD frame fills the GPU alone, and a full match runs
+    # several of these jobs side by side next to the tracker's detectors.
+    def __init__(self, model_path, device='cuda', batch=1, k=10, floor=.02):
         self.net = bn.load(model_path, device).to(memory_format=torch.channels_last)
         self.offsets = tuple(self.net.offsets)
+        self.version = getattr(self.net, 'version', None)
         self.device = device
         self.batch = batch
         self.k, self.floor = k, floor
@@ -76,11 +81,14 @@ class BallRunner:
             Hp, Wp = (H+15)//16*16, (W+15)//16*16
             if (Hp, Wp) != (H, W):
                 x = F.pad(x, (0, Wp-W, 0, Hp-H), mode='replicate')
+            x = x.contiguous(memory_format=torch.channels_last)
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
-                logits = self.net(x.contiguous(memory_format=torch.channels_last))
-            for t, lg in zip(targets, logits):
-                pk = [p for p in bn.peaks(lg[0].float(), k=self.k, floor=self.floor) if p[0] < W and p[1] < H]
-                out[t] = [(round(px, 1), round(py, 1), round(sc, 4)) for px, py, sc in pk]
+                outs = self.net.each(x) if hasattr(self.net, 'each') else [self.net(x)]
+            px = float((getattr(self.net, 'fusion', None) or {}).get('px', 4.0))
+            for b, t in enumerate(targets):
+                lists = [[p for p in bn.peaks(o[b, 0].float(), k=self.k, floor=self.floor) if p[0] < W and p[1] < H] for o in outs]
+                pk = lists[0] if len(lists) == 1 else bn.fuse_peaks(lists, px, self.floor, self.k)   # an ensemble: the members' peaks fused
+                out[t] = [(round(px2, 1), round(py, 1), round(sc, 4)) for px2, py, sc in pk]
 
         batch = []
         for t in range(first, last+1):

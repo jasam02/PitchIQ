@@ -388,8 +388,17 @@ def solve_chunk(source, indices, width, height, size=None, cancelled=None, chunk
 def consensus(anchors):
     """The match camera: (ground position, height, share of the pinhole anchors within POS_TOL_M / HEIGHT_TOL_M, their
     count). The median of the pinhole anchors' cameras, re-taken three times over those within TRIM_POS_M / TRIM_HEIGHT_M
-    of it, so that a minority of wrong cameras does not move it. None without MIN_PINHOLE pinhole anchors."""
+    of it, so that a minority of wrong cameras does not move it. None without MIN_PINHOLE pinhole anchors.
+
+    The anchors are the well-observed ones (MIN_OBS or more) whenever there are MIN_PINHOLE of them, else all: a wrong
+    solution's camera is noise, and wrong solutions are the poorly observed ones. On BAR-RMA (LaLiga's high tactical
+    camera) half of the 1145 pinhole anchors were wrong solutions with their camera low on the near touchline (observability
+    median .30), and the share over all of them, .43, refused a match whose 493 well-observed anchors agree at .92 (all
+    but 1 of the wrong ones are under MIN_OBS). Footage none of whose anchors reaches MIN_OBS (a Veo) keeps all of them."""
     pin = [a for a in anchors if a.get('route') == 'pinhole' and a.get('camera')]
+    observed = [a for a in pin if (a.get('observability') or 0.0) >= MIN_OBS]
+    if len(observed) >= MIN_PINHOLE:
+        pin = observed
     if len(pin) < MIN_PINHOLE:
         return None
     P = np.array([a['camera']['position'] for a in pin], np.float64)
@@ -630,6 +639,221 @@ def _choose(segment, kept, G, neighbours, width, height, size, fps, manual_times
             out.append(k)
             reached |= np.abs(grid-best['time']) <= REACH_S
     return sorted(out, key=lambda k: k['frame'])
+
+
+CAMERA_FRAMES = 40         # kept anchors' frames the match camera's place is refined on (spread over the match; 30 and 60 agree)
+CAMERA_MIN_PRECISION = .5  # median paint precision of those frames for the place to be handed to the segments (BAR-RMA .74)
+
+
+def match_camera(index, rows, source, width, height, size=None, frames=CAMERA_FRAMES, cancelled=None):
+    """The place the match's camera stands, for the segments' per-tick fits (soccer/camera_fit.py), or None: refined on
+    the paint of up to `frames` kept anchors' frames (spread over the match; rows: the discovery rows discover() was
+    given, which hold the anchors' homographies) from the consensus camera
+    (camera_fit.refine_place), and kept when the frames' median paint precision reaches CAMERA_MIN_PRECISION. Only for
+    an index that was not refused; the low-observability tier too (the user's Veo match: its picture is a pinhole
+    camera's after all, the place (52.4, 71.4) 5.0 m high fits 40 kept frames at a median precision of .79; simulated
+    on its worst segment, 73:38-76:32, the fits were right on 214 of 216 s at .86 where the run's own were wrong on
+    all of them). A camera only 3.4 m behind the near touchline is not a perfect pinhole there: the near touchline can
+    sit some 100 px (under half a metre on the ground) off in views along it. Returns {'position': [x, y], 'height',
+    'frames', 'precision', 'consensus': {...}} or None; the reason it is None goes in index['matchCameraNote']."""
+    from soccer import camera_fit, pitch
+    size = size or field.PitchSize()
+    if not index or index.get('refused') or not index.get('camera'):
+        return None
+    kept = [int(k[0]) for k in index.get('keptAnchors') or ()]
+    if len(kept) < 5:
+        index['matchCameraNote'] = f'too few kept anchors to place the camera ({len(kept)})'
+        return None
+    cam = index['camera']
+    camera = camera_fit.MatchCamera(cam['position'][0], cam['position'][1], cam['height'], width, height, size)
+    picks = sorted({kept[int(round(i))] for i in np.linspace(0, len(kept)-1, min(frames, len(kept)))})
+    images = {}
+    capture = cv2.VideoCapture(str(source))
+    if not capture.isOpened():
+        index['matchCameraNote'] = f'cannot open {source}'
+        return None
+    fps = float(capture.get(cv2.CAP_PROP_FPS)) or 25.0
+    seen = []
+    try:
+        position = None
+        for i in picks:
+            if cancelled is not None and cancelled():
+                return None
+            frame, _, position = _read(capture, i, position, fps)
+            if frame is None:
+                continue
+            if frame.shape[1] != width or frame.shape[0] != height:
+                frame = cv2.resize(frame, (int(width), int(height)), interpolation=cv2.INTER_AREA)
+            images[i] = frame
+    finally:
+        capture.release()
+    anchors = {int(r['index']): r for r in rows if r.get('ok') and r.get('H') is not None}
+    for i, frame in images.items():
+        H = anchors.get(i, {}).get('H')
+        if H is None:
+            continue
+        start = camera.params(np.asarray(H, np.float64))
+        if start is None:
+            continue
+        ev = camera_fit.Evidence(pitch.line_masks(frame), width, height)
+        if ev.count < 40:
+            continue
+        seen.append((ev, start[0], start[1]))
+    if len(seen) < 5:
+        index['matchCameraNote'] = f'too few readable anchor frames to place the camera ({len(seen)})'
+        return None
+    done = camera_fit.refine_place(camera, seen)
+    if done is None:
+        index['matchCameraNote'] = 'the camera place did not converge'
+        return None
+    refined, precision = done
+    median = float(np.median(precision))
+    if median < CAMERA_MIN_PRECISION:
+        index['matchCameraNote'] = f'the camera place does not fit the paint (median precision {median:.2f})'
+        return None
+    out = refined.to_json()
+    return {'position': out['position'], 'height': out['height'], 'frames': len(seen), 'precision': round(median, 3),
+            'consensus': {'position': cam['position'], 'height': cam['height']}}
+
+
+WINDOW_STEP_S = 2.0        # seconds between the frames a single run solves to find its camera (window_camera)
+WINDOW_MAX_FRAMES = 200    # ... at most per span (a widened span of 780 s: one every 3.9 s)
+WINDOW_WIDEN_S = (120.0, 300.0)   # ... and when the run's own window has too few centre-circle views, these much more on
+                           # each side (BAR-RMA 85:00-86:00, penalty boxes all minute: no centre circle in the window;
+                           # discovery's 2 s samples find 8 well-observed anchors within 2 min of it, 35 within 5)
+WINDOW_PLACE_FRAMES = 20   # kept frames the place is refined on
+
+
+def window_camera(source, start, finish, width, height, size=None, cancelled=None, progress=None, widen=WINDOW_WIDEN_S):
+    """Where the camera stands for a single run (no full-match discovery: the page's segment mode), or None: frames
+    WINDOW_STEP_S apart over [start, finish] solved by the keyless midfield route (solve_frame), the consensus of the
+    well-observed pinhole anchors (MIN_OBS; at least MIN_PINHOLE of them, CONSENSUS_SHARE within the tolerances), the
+    place refined on the kept frames' paint (camera_fit.refine_place) and kept when their median precision reaches
+    CAMERA_MIN_PRECISION. While fewer than MIN_PINHOLE well-observed anchors are found the span widens (widen: seconds
+    on each side); with enough of them that do not agree or do not fit, widening would not help and it stops. Footage
+    whose anchors never reach MIN_OBS (a Veo, a pole camera) gets none, as in match_camera. Measured on 60 s windows
+    (6-8 s each): BAR-RMA 16:05 and CAN-ISL 30:00 found within .45 m of the match's place, the Veo none.
+    Returns {'position', 'height', 'frames', 'precision', 'anchors', 'span', 'source': 'window'} or None."""
+    from soccer import camera_fit, pitch
+    size = size or field.PitchSize()
+    capture = cv2.VideoCapture(str(source))
+    if not capture.isOpened():
+        return None
+    fps = float(capture.get(cv2.CAP_PROP_FPS)) or 25.0
+    total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    duration = total/fps if total > 0 else float(finish)
+    rows, masks, solved, position = [], {}, set(), None
+    spans = [(float(start), float(finish))]+[(max(0.0, float(start)-w), min(duration, float(finish)+w)) for w in widen]
+    try:
+        for n_span, (a, b) in enumerate(spans):
+            first, last = int(math.ceil(a*fps)), int(math.floor(b*fps))-1
+            if last <= first:
+                continue
+            step = max(WINDOW_STEP_S, (last-first)/fps/WINDOW_MAX_FRAMES)
+            indices = sorted(({int(round(first+k*step*fps)) for k in range(int((last-first)/(step*fps))+1)} & set(range(first, last+1)))-solved)
+            for n, index in enumerate(indices):
+                if cancelled is not None and cancelled():
+                    return None
+                if progress is not None:
+                    progress(min(1.0, (n_span+n/max(1, len(indices)))/len(spans)))
+                solved.add(index)
+                frame, stamp, position = _read(capture, index, position, fps)
+                if frame is None:
+                    continue
+                if frame.shape[1] != width or frame.shape[0] != height:
+                    frame = cv2.resize(frame, (int(width), int(height)), interpolation=cv2.INTER_AREA)
+                row = solve_frame(frame, stamp, size)
+                row['index'] = index
+                rows.append(row)
+                if row.get('ok') and (row.get('observability') or 0.0) >= MIN_OBS:
+                    m = pitch.line_masks(frame)
+                    masks[index] = {'h_line': m['h_line'], 'v_line': m['v_line']}
+            pinhole = [r for r in rows if r.get('ok') and r.get('route') == 'pinhole' and r.get('camera')]
+            observed = [r for r in pinhole if (r.get('observability') or 0.0) >= MIN_OBS]
+            if len(observed) >= MIN_PINHOLE:
+                # Few anchors make a noisy consensus (BAR-RMA 85:00 +-2 min: 10 well-observed, 5 of them agreeing): a
+                # span that does not settle it widens like one with too few.
+                found = _window_place(rows, observed, masks, width, height, size)
+                if found is not None:
+                    return found | {'anchors': len(observed), 'span': [round(a, 2), round(b, 2)], 'source': 'window'}
+            elif len(pinhole) >= MIN_PINHOLE and not observed:
+                return None   # the centre circle is seen and solved, never well (a Veo, a pole camera): wider spans would not change that
+    finally:
+        capture.release()
+    return None
+
+
+def _window_place(rows, observed, masks, width, height, size):
+    """window_camera's decision over its solved rows: the consensus, the kept frames, the refined place, or None."""
+    from soccer import camera_fit
+    anchors = [r for r in rows if r.get('ok') and r.get('H') is not None]
+    found = consensus(anchors)
+    if found is None:
+        return None
+    centre, elevation, share, n = found
+    if share < CONSENSUS_SHARE:
+        return None
+    kept = [a for a in observed if _camera_ok(a, centre, elevation) and a['index'] in masks]
+    if len(kept) < MIN_PINHOLE:
+        return None
+    camera = camera_fit.MatchCamera(centre[0], centre[1], elevation, width, height, size)
+    picks = [kept[int(round(i))] for i in np.linspace(0, len(kept)-1, min(WINDOW_PLACE_FRAMES, len(kept)))]
+    seen = []
+    for a in picks:
+        start_params = camera.params(np.asarray(a['H'], np.float64))
+        ev = camera_fit.Evidence(masks[a['index']], width, height)
+        if start_params is not None and ev.count >= 40:
+            seen.append((ev, start_params[0], start_params[1]))
+    if len(seen) < MIN_PINHOLE:
+        return None
+    done = camera_fit.refine_place(camera, seen)
+    if done is None:
+        return None
+    refined, precision = done
+    median = float(np.median(precision))
+    if median < CAMERA_MIN_PRECISION:
+        return None
+    out = refined.to_json()
+    return {'position': out['position'], 'height': out['height'], 'frames': len(seen), 'precision': round(median, 3)}
+
+
+KNOWN_CAMERA_FILE = 'camera.json'   # in a video's runs folder: the place a single run of it found (window_camera)
+
+
+def known_camera(video_dir):
+    """The place of this video's camera found earlier, for a single run of it: the newest full match whose calibration
+    index has one, else the one a single run found and kept (KNOWN_CAMERA_FILE). {'position', 'height', 'source'} or
+    None."""
+    import json
+    from pathlib import Path
+    root = Path(video_dir)
+    matches = root/'matches'
+    for folder in sorted((p for p in matches.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True) if matches.is_dir() else ():
+        try:
+            index = json.loads((folder/'calibration'/'discovery.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        camera = index.get('matchCamera') if isinstance(index, dict) and not index.get('refused') else None
+        if isinstance(camera, dict) and 'position' in camera and 'height' in camera:
+            return {'position': list(camera['position']), 'height': camera['height'], 'source': f'match {folder.name}'}
+    try:
+        camera = json.loads((root/KNOWN_CAMERA_FILE).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if isinstance(camera, dict) and 'position' in camera and 'height' in camera:
+        return {'position': list(camera['position']), 'height': camera['height'], 'source': camera.get('source') or 'window'}
+    return None
+
+
+def keep_camera(video_dir, camera):
+    """Keep the place a single run found (window_camera's answer) for this video's later single runs (known_camera)."""
+    import json
+    from pathlib import Path
+    if not isinstance(camera, dict) or camera.get('source') != 'window':
+        return
+    path = Path(video_dir)/KNOWN_CAMERA_FILE
+    path.write_text(json.dumps({k: camera[k] for k in ('position', 'height', 'frames', 'precision', 'span', 'source') if k in camera}, indent=1),
+                    encoding='utf-8')
 
 
 def keyframes_for(index, segment):

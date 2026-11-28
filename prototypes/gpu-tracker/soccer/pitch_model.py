@@ -96,7 +96,7 @@ class PitchTracker:
         self.cap, self.capped, self.fitted = None, False, frozenset()
 
     def anchor(self, H_image_to_world, time, rms=None, note='calibration keyframe', observability=None, details=None, source='calibration', index=None, cap=None,
-               fitted=None):
+               fitted=None, log=True):
         """Adopt a calibration (image pixels -> metres, as calibration.solve returns it). observability:
         the geometric certainty of its evidence (field.observability); without one the anchor is taken
         as fully constrained. An anchor below MIN_ANCHOR is refused: it would only be carried smoothly.
@@ -104,7 +104,8 @@ class PitchTracker:
         brings paint that pins the pitch down independently of the anchor (_lifts_cap): a circle and its
         diameter seen through an assumed camera model never earn more on their own. fitted: the names of the
         painted lines the anchor was fitted to (default: its details' 'evidence'); the same paint seen again
-        is not independent of it, so it never lifts the ceiling."""
+        is not independent of it, so it never lifts the ceiling. log False: no event (a camera fit on every evidence
+        tick, soccer/camera_fit.py)."""
         try:
             H = field.orient(np.linalg.inv(np.asarray(H_image_to_world, np.float64)), self.width, self.height)
         except np.linalg.LinAlgError:
@@ -113,7 +114,8 @@ class PitchTracker:
             return False
         observability = 1.0 if observability is None else float(observability)
         if observability < MIN_ANCHOR:
-            self.events.append((time, 'refused', f'{note} refused as an anchor: observability {observability:.2f} (its evidence does not constrain the pitch)'))
+            if log:
+                self.events.append((time, 'refused', f'{note} refused as an anchor: observability {observability:.2f} (its evidence does not constrain the pitch)'))
             return False
         self.H, self.temporal, self.observability, self.source, self.state = H, 1.0, observability, source, 'anchored'
         self.details = dict(details or {})
@@ -125,8 +127,9 @@ class PitchTracker:
         self.capped = self.cap is not None
         fitted = (details or {}).get('evidence', ()) if fitted is None else fitted
         self.fitted = frozenset(fitted) if self.capped else frozenset()
-        self.events.append((time, 'anchored', f'camera homography anchored by a {note}' + (f' (landmarks agree within {rms:.2f} m)' if rms is not None else '') +
-                            f'; observability {observability:.2f}, confidence {self.confidence:.2f}'))
+        if log:
+            self.events.append((time, 'anchored', f'camera homography anchored by a {note}' + (f' (landmarks agree within {rms:.2f} m)' if rms is not None else '') +
+                                f'; observability {observability:.2f}, confidence {self.confidence:.2f}'))
         return True
 
     def carry(self, M_px, reliable, cut, dt, time, quality='flow'):
@@ -338,6 +341,8 @@ class PitchTracker:
             return 'NO PITCH MODEL' + (f' ({self.lost})' if self.lost else '')
         geometry = f' · observability {self.observability:.2f}'
         if self.state == 'anchored':
+            if self.source == 'camera':
+                return 'FITTED TO THE PAINTED MARKINGS (KNOWN CAMERA PLACE)'+geometry
             return ('ANCHORED BY CALIBRATION' if self.source == 'calibration' else 'ANCHORED BY THE CENTRE CIRCLE AND HALFWAY LINE')+geometry
         if self.state == 'refined':
             return 'CONFIRMED BY PAINTED MARKINGS'+geometry

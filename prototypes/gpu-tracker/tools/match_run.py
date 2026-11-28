@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import footage  # noqa: E402
 from fullmatch import manifest as mf, plan, routes, scheduler as sch, system  # noqa: E402
 
 
@@ -45,11 +46,12 @@ def load_settings(key, explicit=None):
 
 
 def processing_settings(raw):
+    raw = footage.apply(raw)   # a footage choice (the page's switch) decides ballModel / playerModel
     out = {'imageSize': int(raw.get('imageSize', 1280)), 'ballTiles': bool(raw.get('ballTiles', False)),
            'boundaries': raw.get('boundaries', []), 'calibrations': raw.get('calibrations', []),
            'fieldFilter': bool(raw.get('fieldFilter', True)), 'touchlineMargin': float(raw.get('touchlineMargin', .35)),
            'maxPerTeam': int(raw.get('maxPerTeam', 11)), 'debug': bool(raw.get('debug', True))}
-    for key in ('detectBatch', 'ballScanEvery', 'nearPass', 'ballModel'):
+    for key in ('detectBatch', 'ballScanEvery', 'nearPass', 'ballModel', 'playerModel', 'footage'):
         if key in raw:
             out[key] = raw[key]
     return out

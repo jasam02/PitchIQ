@@ -11,6 +11,7 @@ Pipeline (one TeamShapeData per result and position mode, shared by the three an
       -> width / depth per sample (+ aggregates)              team_width_depth()
       -> attacking direction per sample                        team_directions()
       -> formation windows, stabilized periods, roles          formations()
+      -> formations with and without the ball (a possession timeline given): phase_formations()
       -> defensive unit from the roles, line height            defensive_line()
       -> one JSON report per team and range                    TeamShape.report()
 
@@ -33,6 +34,7 @@ a report is, is said: `quality` is the share of the team's observed outfield tim
 """
 import bisect
 import math
+import threading
 from collections import Counter
 
 import numpy as np
@@ -855,6 +857,11 @@ def formation_windows(data, team, directions):
             if shape is None or shape['players'] < expected-FORMATION_MAX_MISSING:
                 win['status'] = 'coverage'
                 win['players'] = 0 if shape is None else shape['players']
+                if shape is not None and shape['players'] >= expected-PHASE_MAX_MISSING:
+                    # too few players for a formation of its own, enough to take part in the phase shapes
+                    # (phase_formations), which pool many windows
+                    win.update(side=side, ids=shape['ids'], centre_xy=shape['centre'].round(3).tolist(), identity=round(shape['identity'], 3),
+                               partial=True, _P=shape['P'])
             else:
                 win.update(players=shape['players'], ids=shape['ids'], side=side, centre_xy=shape['centre'].round(3).tolist(),
                            present=[round(float(v), 2) for v in shape['present']], excess=shape['excess'], identity=round(shape['identity'], 3))
@@ -1095,6 +1102,318 @@ def formations(data, team, directions, corrections=()):
     applied = [any(_overlaps(c, p) for p in periods) for c in mine]
     return {'windows': windows, 'labels': labels, 'periods': summaries, 'roles': roles, 'windowRoles': window_roles,
             'expected': data.teams[team]['expected'], 'applied': applied}
+
+
+# ---------- formations by phase: with the ball (attack) and without it (defence) ----------
+# The formation windows above are split by who had the ball (the possession estimate's shares over each window's
+# in-play time: soccer/possession_v2.estimate, one run of the possession timeline at a time). Over each phase the team's
+# AVERAGE ROLE SHAPE is found without naming a formation first: every window's players are matched to the current role
+# means (Hungarian; a window that misses players is shifted, its visible centre not being the team's), the means move
+# to the average of the players matched to them, and so on until they settle (the role-based averaging of Bialkowski et
+# al. 2014, "Large-scale analysis of soccer matches using spatiotemporal tracking data"), from a few starting shapes,
+# the one that fits the windows best kept. Every formation template is then fitted to that one shape: the best is the
+# phase's formation, the margin to the runner-up says how firmly. Over the window-by-window votes this separates the
+# templates far better (BAR-RMA, 2026-11-23: Real Madrid defending 4-4-2 at a margin of .65 where the mean window
+# error put 4-4-2 only 4% ahead of 4-2-3-1), and windows that see 6 to 8 of the 10 outfield players can take part
+# (a follow camera rarely shows the whole team: the amateur Veo match had 21 windows of 1195 with 9 or 10 in view).
+# No formation accuracy is claimed: there are no expert labels; the confidence words are thresholds, not measurements.
+PHASE_SHARE = .7              # a window is the team's attack (defence) when it (the opponent) has this share of the window's
+                              # in-play possession ...
+PHASE_MIN_LIVE = .5           # ... and in-play time fills at least this share of the window
+PHASE_MAX_MISSING = 4         # outfield players of the lineup a window may miss and still take part in the phase shapes
+PHASE_MIN_WINDOWS = 8         # windows a phase needs for a formation
+PHASE_ITERATIONS = 15         # rounds of the role averaging at most
+PHASE_STARTS = {10: ('4-4-2', '4-3-3', '4-2-3-1', '4-1-4-1', '3-5-2', '5-3-2'), 9: FORMATIONS_9}   # the averaging's starts
+PHASE_CLEAR = (30, .25)       # windows and margin for a clear formation (and nearly the whole team in view)
+PHASE_LIKELY = (15, .10)      # ... for a likely one (and at most two players out of view on average)
+PHASE_AMBIGUOUS = .05         # margin under which the runner-up is named with it
+PHASE_HEIGHTS = .5            # share of a phase's windows that must see the whole team (at most FORMATION_MAX_MISSING out
+                              # of view) for the shape's place on the pitch (block, line heights, the moves between the
+                              # phases): a window that sees part of the team places it by its fitted shift, which a follow
+                              # camera biases toward the ball (the amateur Veo match put both teams' blocks deeper with the
+                              # ball than without it)
+PHASES = ('attack', 'defence')
+
+
+def _stacks(ws):
+    """The windows' shapes stacked by their number of players: [(window indices, P (W x m x 2), spread (W))]."""
+    groups = {}
+    for i, w in enumerate(ws):
+        groups.setdefault(len(w['_P']), []).append(i)
+    out = []
+    for idx in groups.values():
+        P = np.stack([np.asarray(ws[i]['_P'], float) for i in idx])
+        spread = np.sqrt(((P-P.mean(axis=1, keepdims=True))**2).sum(axis=2).mean(axis=1))
+        out.append((np.asarray(idx), P, np.where(spread > 0, spread, 1.0)))
+    return out
+
+
+def _assign(P, mu, rounds=5):
+    """Windows' players (P: W x m x 2, each window's offsets from its own centre) matched one to one to the role means
+    mu (k x 2, centred, k >= m): the means stretched per axis (within SCALE_BOUNDS: a compact block and a stretched
+    attack are one shape) and shifted (a window missing players: its visible centre is not the team's), the players
+    matched by the Hungarian algorithm, alternating until no match changes (fit_template's elastic fit with one start,
+    for many windows at once). Returns (roles W x m, scale W x 2, shift W x 2, squared residuals W x m):
+    P[w, i] ~ mu[roles[w, i]] * scale[w] + shift[w]."""
+    W, m, _ = P.shape
+    t_std = mu.std(axis=0)
+    s = np.clip(P.std(axis=1)/np.where(t_std > 0, t_std, 1.0), *SCALE_BOUNDS) if m == len(mu) else np.ones((W, 2))
+    shift = np.zeros((W, 2))
+    cols = None
+    for _ in range(rounds):
+        C = ((P[:, :, None, :]-(mu[None, None, :, :]*s[:, None, None, :]+shift[:, None, None, :]))**2).sum(axis=3)
+        new = np.stack([linear_sum_assignment(c)[1] for c in C])
+        if cols is not None and np.array_equal(new, cols):
+            break
+        cols = new
+        Tm = mu[cols]
+        tc = Tm-Tm.mean(axis=1, keepdims=True)
+        var = (tc**2).sum(axis=1)
+        cov = (tc*(P-P.mean(axis=1, keepdims=True))).sum(axis=1)
+        s = np.where(var > 1e-9, np.clip(cov/np.where(var > 1e-9, var, 1.0), *SCALE_BOUNDS), s)
+        shift = P.mean(axis=1)-s*Tm.mean(axis=1)
+    res = ((P-(mu[cols]*s[:, None, :]+shift[:, None, :]))**2).sum(axis=2)
+    return cols, s, shift, res
+
+
+def _role_average(stacks, start):
+    """Role averaging over windows (_stacks) from a starting shape (k x 2 metres): (the role means, centred, at the
+    windows' mean stretch; the mean relative error of the windows against them, each window's RMS residual over its own
+    spread)."""
+    mu = np.asarray(start, float)
+    mu = mu-mu.mean(axis=0)
+    for _ in range(PHASE_ITERATIONS):
+        acc, cnt, scales = np.zeros_like(mu), np.zeros(len(mu)), []
+        for _, P, _ in stacks:
+            cols, s, shift, _ = _assign(P, mu)
+            X = (P-shift[:, None, :])/s[:, None, :]
+            np.add.at(acc, cols.ravel(), X.reshape(-1, 2))
+            np.add.at(cnt, cols.ravel(), 1.0)
+            if P.shape[1] == len(mu):
+                scales.append(s)
+        new = np.where(cnt[:, None] > 0, acc/np.maximum(cnt, 1.0)[:, None], mu)
+        new = new-new.mean(axis=0)
+        if scales:
+            new = new*np.concatenate(scales).mean(axis=0)   # the means hold the shape at the windows' own size
+        moved = float(np.abs(new-mu).max())
+        mu = new
+        if moved < .05:
+            break
+    errors = [np.sqrt(_assign(P, mu)[3].mean(axis=1))/spread for _, P, spread in stacks]
+    return mu, float(np.concatenate(errors).mean()) if errors else math.inf
+
+
+def _classify(mu, names):
+    """The templates fitted to one average shape, best first: (ranked names, fits)."""
+    fits = {name: fit_template(mu, TEMPLATES[name]) for name in names}
+    return sorted(names, key=lambda name: fits[name]['relative']), fits
+
+
+def _best_shape(stacks, names, starts):
+    """The role averaging from each start: per formation the solution that fits the windows best ({label: (error, mu)}),
+    a solution named by the template that fits its average shape best."""
+    best = {}
+    for start in starts:
+        mu, err = _role_average(stacks, TEMPLATES[start]['xy'])
+        label = _classify(mu, names)[0][0]
+        if label not in best or err < best[label][0]:
+            best[label] = (err, mu)
+    return best
+
+
+def window_phases(windows, team, possession):
+    """Per window its phase for `team` from the possession timeline ({'t0', 't1', 'live', 'A', 'B'}: per run, the shares
+    of each team; fullmatch/possession_match.phase_possession): 'attack' where the team has PHASE_SHARE or more of the
+    window's in-play possession, 'defence' where the opponent has, 'mixed' otherwise, None where in-play time fills
+    less than PHASE_MIN_LIVE of the window."""
+    t0, t1 = possession['t0'], possession['t1']
+    live = np.asarray(possession['live'], bool)
+    own, opp = (possession['A'], possession['B']) if team == 'A' else (possession['B'], possession['A'])
+    out = []
+    for w in windows:
+        a, b = float(w['t0']), float(w['t1'])
+        lo, hi = int(np.searchsorted(t1, a, side='right')), int(np.searchsorted(t0, b, side='left'))
+        if hi <= lo or b <= a:
+            out.append(None)
+            continue
+        ov = np.clip(np.minimum(t1[lo:hi], b)-np.maximum(t0[lo:hi], a), 0.0, None)*live[lo:hi]
+        total = float(ov.sum())
+        if total < PHASE_MIN_LIVE*(b-a):
+            out.append(None)
+            continue
+        mine, theirs = float((ov*own[lo:hi]).sum())/total, float((ov*opp[lo:hi]).sum())/total
+        out.append('attack' if mine >= PHASE_SHARE else 'defence' if theirs >= PHASE_SHARE else 'mixed')
+    return out
+
+
+def _covered(ws):
+    """Seconds of the union of the windows' spans (they overlap)."""
+    spans = sorted((float(w['t0']), float(w['t1'])) for w in ws)
+    total, cur = 0.0, None
+    for a, b in spans:
+        if cur is None or a > cur[1]:
+            if cur is not None:
+                total += cur[1]-cur[0]
+            cur = [a, b]
+        else:
+            cur[1] = max(cur[1], b)
+    if cur is not None:
+        total += cur[1]-cur[0]
+    return total
+
+
+def _phase_shape(ws, expected, data, team):
+    """One phase's formation from its windows (see the head of this section)."""
+    n = len(ws)
+    players = float(np.mean([w['players'] for w in ws])) if ws else 0.0
+    base = {'windows': n, 'seconds': round(_covered(ws), 1), 'players': round(players, 1), 'expected': expected,
+            'fullViewShare': round(sum(1 for w in ws if w['players'] >= expected-FORMATION_MAX_MISSING)/n, 3) if n else 0.0}
+    names = candidates(expected)
+    if n < PHASE_MIN_WINDOWS or not names:
+        return base | {'formation': None, 'confidence': 'insufficient'}
+    stacks = _stacks(ws)
+    best = _best_shape(stacks, names, PHASE_STARTS.get(expected, names))
+    order = sorted(best, key=lambda name: best[name][0])
+    label = order[0]
+    err, mu = best[label]
+    ranked, fits = _classify(mu, names)
+    margin = (fits[ranked[1]]['relative']-fits[label]['relative'])/max(fits[label]['relative'], 1e-9) if len(ranked) > 1 else None
+    # The same over each half of the windows (every other one), from the solutions found: a formation that one half
+    # does not find is not called more than ambiguous (BAR-RMA, Real Madrid with the ball: 4-3-3 and 4-4-2 fitted the
+    # windows equally, .3085 and .3088, and thirds of the windows chose either)
+    halves = []
+    if n >= 2*PHASE_MIN_WINDOWS:
+        for part in (ws[0::2], ws[1::2]):
+            got, part_stacks = {}, _stacks(part)
+            for start in order[:2]:
+                mu_h, err_h = _role_average(part_stacks, best[start][1])
+                lab_h = _classify(mu_h, names)[0][0]
+                if lab_h not in got or err_h < got[lab_h][0]:
+                    got[lab_h] = (err_h, mu_h)
+            halves.append(min(got, key=lambda name: got[name][0]))
+    split = any(h != label for h in halves)
+    alternative = next((h for h in halves if h != label), order[1] if len(order) > 1 else (ranked[1] if len(ranked) > 1 else None))
+    if split or (margin is not None and margin < PHASE_AMBIGUOUS):
+        confidence = 'ambiguous'
+    elif n >= PHASE_CLEAR[0] and margin is not None and margin >= PHASE_CLEAR[1] and players >= expected-FORMATION_MAX_MISSING-.5:
+        confidence = 'clear'
+    elif n >= PHASE_LIKELY[0] and margin is not None and margin >= PHASE_LIKELY[1] and players >= expected-2:
+        confidence = 'likely'
+    else:
+        confidence = 'rough'
+    tpl, fit = TEMPLATES[label], fits[label]
+    # each role's most frequent player (the windows' identities), the windows' own measurements, and where the whole
+    # team stood: a window's centre is that of the players it sees, so the fitted shift moves it to the team's
+    who = [Counter() for _ in mu]
+    widths, depths, centres = [], [], []
+    for idx, P, _ in stacks:
+        cols, _, shift, _ = _assign(P, mu)
+        for row, i in enumerate(idx):
+            w = ws[i]
+            for j, k in enumerate(cols[row]):
+                who[k][w['ids'][j]] += 1
+            if w['players'] >= expected-FORMATION_MAX_MISSING:
+                widths.append(float(np.ptp(P[row][:, 1])))
+                depths.append(float(np.ptp(P[row][:, 0])))
+            centres.append(np.asarray(w['centre_xy'], float)+shift[row])
+    L, W = data.length, data.width
+    placed = base['fullViewShare'] >= PHASE_HEIGHTS
+    # a shape not placed by its windows is drawn around the centre spot (its layout is measured, its height is not)
+    centre = np.mean(centres, axis=0) if placed else np.array([L/2.0, W/2.0])
+    display = data.teams[team]['display']
+    roles = []
+    for k, (dx, dy) in enumerate(mu):
+        role = int(fit['roles'][k])
+        top = who[k].most_common(1)
+        pid, count = top[0] if top else (None, 0)
+        roles.append({'role': tpl['roles'][role], 'line': int(tpl['line'][role]), 'group': tpl['group'][role],
+                      'x': round(float((centre[0]+dx)/L), 4), 'y': round(float((centre[1]+dy)/W), 4),
+                      'metres': [round(float(centre[0]+dx), 1), round(float(centre[1]+dy), 1)],
+                      'player': ({'id': pid, 'display': display.get(pid, pid), 'share': round(count/max(1, sum(who[k].values())), 2)}
+                                 if pid is not None else None)})
+    lines = []
+    for q in range(len(tpl['lines'])):
+        xs = [r['metres'][0] for r in roles if r['line'] == q]
+        if xs:
+            lines.append({'line': q, 'players': len(xs), 'height': round(float(np.mean(xs)), 1)})
+    gaps = [round(lines[q+1]['height']-lines[q]['height'], 1) for q in range(len(lines)-1)]
+    width = float(np.mean(widths)) if widths else float(np.ptp(mu[:, 1]))
+    depth = float(np.mean(depths)) if depths else float(np.ptp(mu[:, 0]))
+    return base | {'formation': label, 'confidence': confidence, 'margin': round(margin, 3) if margin is not None else None,
+                   'alternative': alternative, 'halves': halves,
+                   'solutions': [{'formation': name, 'windowError': round(best[name][0], 4)} for name in order[:4]],
+                   'ranking': [{'formation': name, 'relativeError': round(fits[name]['relative'], 4), 'rms': round(fits[name]['rms'], 2)}
+                               for name in ranked[:4]],
+                   'windowError': round(err, 4), 'roles': roles, 'lines': lines, 'lineGaps': gaps, 'placed': placed,
+                   'numbers': {'width': round(width, 1), 'depth': round(depth, 1), 'widthFrom': 'windows' if widths else 'average shape',
+                               'block': round(float(centre[0]), 1) if placed else None,
+                               'backLine': lines[0]['height'] if lines and placed else None,
+                               'frontLine': lines[-1]['height'] if lines and placed else None},
+                   'identity': round(float(np.mean([w.get('identity', 0.0) for w in ws])), 3)}
+
+
+MOVE_PLAYER_SHARE = .35       # a role's most frequent player this often in it pairs the role across the phases
+
+
+def _movement(defence, attack):
+    """How the team's shape changes from defending to attacking: each defending role paired with the attacking role of
+    the same player (the player most often in each, MOVE_PLAYER_SHARE or more of its windows: 'the left midfielder
+    becomes the left winger'), the roles left paired by place (Hungarian on the distance, attacking frame), and the
+    moves along and across the pitch (metres), largest forward moves first ('by': 'player' or 'place')."""
+    if not defence.get('roles') or not attack.get('roles') or len(defence['roles']) != len(attack['roles']) \
+            or not defence.get('placed') or not attack.get('placed'):
+        return []
+    D = np.array([r['metres'] for r in defence['roles']], float)
+    Aa = np.array([r['metres'] for r in attack['roles']], float)
+    owner = lambda r: r['player']['id'] if r.get('player') and r['player'].get('share', 0) >= MOVE_PLAYER_SHARE else None
+    att_of = {}
+    for j, r in enumerate(attack['roles']):
+        pid = owner(r)
+        if pid is not None:
+            att_of.setdefault(pid, []).append(j)
+    pairs, used = {}, set()
+    for i, r in enumerate(defence['roles']):
+        js = [j for j in att_of.get(owner(r), []) if j not in used] if owner(r) is not None else []
+        if len(js) == 1:            # one attacking role of that player (two would be an identity mix-up)
+            pairs[i] = (js[0], 'player')
+            used.add(js[0])
+    rest_d = [i for i in range(len(D)) if i not in pairs]
+    rest_a = [j for j in range(len(Aa)) if j not in used]
+    if rest_d:
+        cost = np.sqrt(((D[rest_d][:, None, :]-Aa[rest_a][None, :, :])**2).sum(axis=2))
+        for r_, c_ in zip(*linear_sum_assignment(cost)):
+            pairs[rest_d[r_]] = (rest_a[c_], 'place')
+    out = [{'role': defence['roles'][i]['role'], 'attackRole': attack['roles'][j]['role'], 'by': how,
+            'forward': round(float(Aa[j, 0]-D[i, 0]), 1), 'across': round(float(Aa[j, 1]-D[i, 1]), 1)} for i, (j, how) in pairs.items()]
+    return sorted(out, key=lambda m: -abs(m['forward']))
+
+
+def phase_formations(data, team, shape, possession, t0=None, t1=None):
+    """The team's formation with the ball (attack), without it (defence) and over both (overall), from the formation
+    windows within [t0, t1] that see enough of the team (status 'ok', or 'coverage' with at most PHASE_MAX_MISSING
+    players missing), split by the possession timeline (window_phases). Coordinates are the team's attacking frame:
+    x 0..1 from its own goal line toward the opponent's, y 0..1 across (its left to its right when attacking toward
+    x = 1 is y = 0 to 1 on the board's own axis); metres alongside."""
+    if possession is None:
+        return {'available': False, 'reason': 'Possession has not been worked out yet, so attacking and defending shapes cannot be '
+                                              'told apart.'}
+    a = -math.inf if t0 is None else float(t0)
+    b = math.inf if t1 is None else float(t1)
+    usable = [w for w in shape['windows'] if '_P' in w and w.get('expected') and a <= w['t0'] and w['t1'] <= b]
+    expected = Counter(w['expected'] for w in usable).most_common(1)[0][0] if usable else data.teams[team]['expected']
+    if not candidates(expected):
+        return {'available': False, 'reason': f'Formations are recognised for teams of 9 or 10 outfield players; this one has {expected}.'}
+    usable = [w for w in usable if w['expected'] == expected and w['players'] >= expected-PHASE_MAX_MISSING]
+    tags = window_phases(usable, team, possession)
+    out = {'available': True, 'expected': expected, 'candidates': list(candidates(expected)), 'windows': len(usable),
+           'mixed': sum(1 for x in tags if x == 'mixed'), 'unknown': sum(1 for x in tags if x is None)}
+    for phase in PHASES:
+        out[phase] = _phase_shape([w for w, x in zip(usable, tags) if x == phase], expected, data, team)
+    out['overall'] = _phase_shape(usable, expected, data, team)
+    out['movement'] = _movement(out['defence'], out['attack']) if out['defence'].get('formation') and out['attack'].get('formation') else []
+    out['rules'] = {'phaseShare': PHASE_SHARE, 'minLive': PHASE_MIN_LIVE, 'maxMissing': PHASE_MAX_MISSING, 'minWindows': PHASE_MIN_WINDOWS,
+                    'clear': list(PHASE_CLEAR), 'likely': list(PHASE_LIKELY), 'ambiguous': PHASE_AMBIGUOUS, 'windowSeconds': WINDOW_SECONDS}
+    return out
 
 
 # ---------- defensive line ----------
@@ -1350,7 +1669,7 @@ class TeamShape:
     """Team shape of one result for one position mode and the video's settings: computed once (the formation windows and
     the directions over the whole segment), reported for any team and range."""
 
-    def __init__(self, result, samples=None, mode='observed', settings=None):
+    def __init__(self, result, samples=None, mode='observed', settings=None, possession=None):
         self.settings = clean_settings(settings)
         samples = samples if samples is not None else analytics.Samples(result)
         lineup = self.settings['lineup']
@@ -1362,6 +1681,35 @@ class TeamShape:
         # Formations are always recognised from observed positions only (no circular confirmation by estimates).
         self.shapes = {team: formations(self.observed, team, self.directions, corrections) for team in ('A', 'B')}
         self.samples_excluded = dict(samples.excluded)
+        self.possession, self.possession_key = None, None
+        self._phases, self._phase_lock = {}, threading.Lock()
+        self.set_possession(possession)
+
+    def set_possession(self, possession, unavailable=None, building=False):
+        """The possession timeline the formation phases split the windows by (phase_formations; None: the phases say
+        `unavailable`, or that possession is not worked out, and `building` when it is being worked out now, so the
+        page asks again). The phases are worked out again only when it changes."""
+        key = None if possession is None else (possession.get('fingerprint') or id(possession))
+        with self._phase_lock:
+            if key == self.possession_key and possession is not None:
+                return
+            self.possession, self.possession_key = possession, key
+            self.unavailable, self.building = unavailable, bool(building and possession is None)
+            self._phases = {}
+
+    def phases(self, team, t0=None, t1=None):
+        """phase_formations of a team over a range (cached until the possession changes)."""
+        key = (team, None if t0 is None else round(float(t0), 3), None if t1 is None else round(float(t1), 3))
+        with self._phase_lock:
+            hit = self._phases.get(key)
+            if hit is not None:
+                return hit
+            if self.possession is None and self.unavailable:
+                out = {'available': False, 'reason': self.unavailable, 'building': self.building}
+            else:
+                out = phase_formations(self.observed, team, self.shapes[team], self.possession, t0, t1)
+            self._phases[key] = out
+            return out
 
     def clamp(self, t0=None, t1=None):
         """The requested range within the analysed segment: (t0, t1, note). A reversed range is swapped ('reversed'),
@@ -1449,8 +1797,8 @@ class TeamShape:
                                                         'estimated', 'unit', 'source', 'reason', 'geometric', 'identity')} for r in line_rows],
                      'sources': dict(Counter(r.get('source') for r in line if r.get('source')))},
             'formation': {'expected': range_lineup, 'candidates': list(candidates(range_lineup)), 'periods': periods, 'windows': windows,
-                          'phases': {'available': False, 'reason': 'This result has no reliable ball-possession record, so shapes are '
-                                                                       'observed positional structures over both phases.'},
+                          'phases': (self.phases(team, a, b) if note != 'outside' else
+                                     {'available': False, 'reason': 'The range lies outside the analysed data.'}),
                           'corrections': [dict(c, applied=ok) for c, ok in zip(team_labels, shape['applied'])]},
             'excluded': excluded,
             'quality': registration_quality(data, team, rows),

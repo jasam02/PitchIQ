@@ -134,12 +134,142 @@ the old final path of the same run 0 within 15 px, 34 elsewhere. That run also s
 pitch position: with confidence ~.47 the fitted speeds were impossible (70+ m/s), so velocities and forecasts are only
 given where the ball's pitchConfidence is at least .5 and the fit is below 38 m/s.
 
+## 5b. Round 2 (2026-11-10): the user's other matches, an honest multi-venue test, the ensemble
+
+**Data.** Four more of the user's amateur matches (exports in Downloads, never uploaded): `AmateurMultipleLines.mp4`
+(Veo, turf with many coloured lines), `recording.mp4` (a pole camera, fisheye), `video (1).mp4` (Veo, an American-football
+field: yard lines and numbers), `video.mp4` (Veo, dry grass: kept back as an unseen venue). Each got a light run
+(`tools/ballnet_motion.py`: the pipeline's detector for the people and the camera motion with the people masked;
+without the mask the motion was worse on 88% of frames) over 60 random 6 s windows; the current model's path, its
+doubtful peaks and its confident peaks off the path were put on numbered sheets (`tools/ballnet_mine.py`) and reviewed by
+eye; where the model lost the ball, 2 s windows were marked by eye (`tools/ballnet_eye.py`) with the frames between two
+marks filled where a bright blob lies on the line between them. Labels in `tools/annotations/ball/<key>.r2.*.json`:
+whole-frame labels (the frame's ball), local balls and places verified NOT to be a ball (only the place supervised), and
+places left out of the loss (another real ball, confident peaks nobody reviewed).
+
+**Evaluation sets, labelled by eye without any model** (`tools/ballnet_eye.py`; windows outside match play - half-time,
+after the final whistle, a warm-up - are not scored): VALIDATION (choices allowed): Veo match test 1 and test 2 of round 1
+(7 test-2 labels were found 19-32 px beside the ball and re-marked), 4 windows each of the multi-line, football-field and
+pole-camera matches. TEST (scored once, nothing chosen on it): 8 new windows of the Veo match's second half, 8 of the
+unseen dry-grass match, the youth clip, 8 of the La Liga broadcast, 8 of CAN-ISL. `tools/ballnet_bench.py` decodes and
+scores every set from cached peaks.
+
+**Tracker rules found on the validation sets** (`soccer/ball_track.py`, each documented there): peaks on burned-in
+overlays (a logo or clock: the same pixels a second apart while the ground panned) are dropped; things that lie still
+are judged as objects over their whole life - one that lies mostly alone while a ball is clearly in play elsewhere is not
+the match ball, and its peaks are taken out before decoding again; people who are not playing (young tracks, officials,
+rejected) do not make a ball the match ball; the ball hidden at a player between two sure sightings at that player is
+shown at the player (origin HELD); whether something moves is measured over 2 s spans (the chained camera motion
+drifts by metres over 30 s). A bug made every person without a track id count as "nobody near".
+
+**Models.** v5a = v3 fine-tuned on the new data (10 epochs), v5 = all data with a pan-error augmentation (14 epochs).
+None of them alone beat the others everywhere; the mean of v3's and v5a's peak scores (`soccer/ballnet.fuse_peaks`,
+one checkpoint holding both: `save_ensemble`) did on validation:
+
+| On validation (358 visible frames) | on the ball | shown elsewhere |
+|---|---|---|
+| v3 (round 1) | 288 | 25 |
+| v5a | 313 | 40 |
+| v5 (last epoch) | 304 | 41 |
+| **v3 + v5a (default `models/ballnet.pt`)** | **325** | **22** |
+
+**Test (scored once, after every choice was made)**, the shown ball within 15 px of the by-eye mark:
+
+| Test set | old path | v3 + v5a: on the ball | shown elsewhere | > 50 px off | snaps |
+|---|---|---|---|---|---|
+| Veo match, 8 new windows of the 2nd half (77 visible) | 34 (44%), 34 elsewhere | **57 (74%)** | 1 | 0 | 0 |
+| Dry-grass match, never trained on (77) | - | **50 (65%)** | 2 | 0 | 0 |
+| Youth clip, never trained on (66) | 58 (88%), 6 elsewhere | **61 (92%)** | 2 | 0 | 0 |
+| La Liga broadcast, never trained on (78) | - | **75 (96%)** | 0 | 0 | 0 |
+| CAN-ISL tactical wide, other windows (47) | 5 (11%), 38 elsewhere | **29 (62%)** | 9 | 6 | 0 |
+| All (345) | | **272 (79%)** | 14 | 6 | 0 |
+
+The rest of the visible frames are shown as unknown (59 of 345) rather than guessed. Speed: 19.8 ms a frame for the
+ensemble at batch 1 (batch 6 was 21.3 ms and needed 5.4 GB of GPU memory instead of 1.1 GB).
+
+Still weak: painted American-football markings (validation 14/33 on that venue, 19 elsewhere); a ball in the hands or
+held against a white shirt; high balls against buildings and stands. Not done: the second training stage on the
+dry-grass match and La Liga (half reviewed: La Liga fully, dry grass only its doubtful peaks).
+
+## 5c. Round 3 (2026-11-17): professional broadcasts get a model of their own
+
+**Data.** Two full professional matches the user uploaded: Barcelona v Real Madrid (`uploads/eb089e931cd2d6b4.mp4`,
+1080p, a La Liga broadcast) and Barcelona v Feyenoord (`uploads/d218aa8032ca90cf.mp4`, 720p). The round 2 procedure,
+on the first 45% of each match only (validation and test windows come from the last 45%): a light run over random 6 s
+windows; the general model's path, its doubtful peaks and its confident peaks off the path reviewed by eye on numbered
+sheets (`tools/annotations/ball/<key>.r3.{train,negatives,local,ignore}.json`: 1,113 + 1,256 frames with the ball,
+358 + 332 places verified not to be a ball); 24 windows where the general model lost the ball or followed something
+still, plus each match's opening kick-off, marked by eye (`<key>.r3.eye.json`: 550 + 546 frames). Spare balls lying
+by the advertising boards were left out of both (real balls, but not the match ball). Spot checks before training: 48
+random mined samples drawn on their frames, all on the ball, and two windows of each by-eye file, all centred.
+
+**A labelling fix.** Filling the frames between two marks snaps to the nearest bright blob within 5 px of the straight
+line between them; on broadcast footage the blobs 2-5 px off that line were mostly a boot, a white shirt patch, the
+thrower's hands or a pitch line beside a ball at rest. `tools/ballnet_eye.py densify --shift 2` now leaves such a frame
+out (opt-in: round 2's labels are unchanged); 155 frames were left out.
+
+**Models.** v6a = v5a fine-tuned for 10 epochs on all the data (rounds 1-3, the by-eye windows counted twice); v6b =
+the same from v3. Validation, labelled by eye without any model (6 windows per new match, and round 2's amateur sets):
+
+| On validation: frames with the ball shown on it (shown elsewhere) | general (v3 + v5a) | v6a | v6b | v6a + v6b |
+|---|---|---|---|---|
+| Barcelona v Real Madrid (58 visible) | 32 (26) | 45 (13) | 45 (10) | 45 (12) |
+| Barcelona v Feyenoord (56) | 54 (1) | 56 (0) | 56 (0) | 56 (0) |
+| Round 2's five amateur sets (358) | **325** | 299 | 283 | 289 |
+
+The professional fine-tune forgot some amateur footage (26 fewer frames on the ball over the amateur sets, worse on
+three of the five), so it does not replace the general model: the footage switch gives it to TV broadcasts only
+(`footage.BROADCAST_BALL_MODEL` = `models/ballnet_broadcast.pt`, v6a: as good as the ensembles on the professional
+sets, better than them on the amateur ones, half the work of an ensemble), and Single camera keeps the general model.
+This was decided on validation and written down before the test, with one condition: v6a must also be better on the
+four broadcast test sets together, or broadcast stays on the general model.
+
+**Test (scored once, after every choice was made)**, the shown ball within 15 px of the by-eye mark:
+
+| Test set (visible frames) | general: on the ball | elsewhere | v6a: on the ball | elsewhere |
+|---|---|---|---|---|
+| Barcelona v Real Madrid, 8 windows (58) | 42 | 16 | **44** | 14 |
+| Barcelona v Feyenoord, 8 windows (54) | 47 | 3 | **53** | 1 |
+| La Liga broadcast, never trained on (78) | 75 | 0 | **78** | 0 |
+| CAN-ISL tactical wide (47) | **29** | 9 | 20 | 21 |
+| Broadcast sets together (237) | 193 | 28 | **195** | 36 |
+| Veo match, 2nd half (77) | 57 | 1 | 57 | 3 |
+| Dry-grass match, never trained on (77) | 50 | 2 | 58 | 1 |
+| Youth clip, never trained on (66) | 61 | 2 | 63 | 1 |
+
+The condition held, by two frames, so TV broadcasts now use v6a. The gain is on the two new matches and La Liga; CAN-ISL
+lost 9 frames: during a corner, with the ball at rest in the arc and well found by the model, the path went to the
+KSI crest burned into the corner of the picture (the camera hardly moved, so the overlay rule could not see it) and to
+substitutes' white boots by the corner flag. On the amateur test sets v6a happened to do better than the general model
+(178 against 168 of 220), against validation (299 against 325 of 358); Single camera stays with the general model, as
+chosen on validation. Speed: 14.3 ms a frame for v6a in a 20 s run of the Real Madrid match (one model; the general
+one runs two).
+
+Window by window (2.4 s windows, counted from the same cached peaks; nothing re-run or chosen): on the two new matches
+10 of the 24 validation and test windows with the ball in view got better and 1 got worse (the test windows alone: 5
+better, 1 worse, 8 frames more, too few to show it by themselves). 13 of the 23 frames gained are one situation: the
+ball lying still on the centre spot before a kick-off, which the general model did not see (it showed a spare ball
+instead). On La Liga and CAN-ISL 11 of 14 windows came out the same, and CAN-ISL's whole loss is that one corner window
+(10 of 10 frames to 0). So the broadcast sets together are a tie, not a gain: two frames is less than one window swings.
+
+Still weak: spare balls by the advertising boards when the match ball is out of sight (the leftovers in Real Madrid's
+validation windows: a corner being taken, a high clearance against the crowd). In the bench's light runs every
+person is only 'detected' and a small false person box sits on each spare ball, so the spare-ball rules do not fire;
+a full run rejects people outside the field and the rule did fire there (32 still things set aside in that 20 s run),
+but whether the shown ball is then right was not measured. Also weak: crests burned into a still picture; high balls
+against the crowd; a ball being picked up or placed among white kits. Next: a validation set in the CAN-ISL style
+(tactical wide, an international friendly) so that a broadcast model is chosen on it too; a still ball outside the
+lines with no player at it, judged with the pitch registration, as a spare ball.
+
 ## 6. How to use it
 
-- In the page: Processing settings -> "Ball model: find the ball with BallNet". It needs `models/ballnet.pt` (copy a
-  trained checkpoint there) and a CUDA GPU; a segment then runs BallNet after the usual passes (~15 ms a frame) and
-  its path replaces the old final ball path (the old one stays in each frame's `ball.previous`). Off by default: runs
-  without it are unchanged.
+- In the page: the Analyze dock's Footage switch (`footage.py`, 2026-11-14) turns the ball model on for both choices
+  (it replaced the "Ball model" checkbox): TV broadcast uses `models/ballnet_broadcast.pt` (since 2026-11-17, section
+  5c), Single camera `models/ballnet.pt`. It needs the model file (copy a trained checkpoint there) and a CUDA GPU; a
+  segment then runs BallNet after the usual passes (~15-20 ms a frame) and its path replaces the old final ball path
+  (the old one stays in each frame's `ball.previous`). Settings without it (older runs, the command line without
+  `--ball-model`) are unchanged, and a match resumes with the model it started with. The run's report names the model
+  file and version (`summary.ball.ballnet.model`, `.version`).
 - From the command line: `python tools/run_segment.py --video ... --out ... --ball-model models/ballnet.pt`.
 - Train: `python tools/ballnet_train.py --data <balldata>/frames/<key> [--data ...] --val-data <balldata>/valframes/<key>
   --out models/ballnet/vN --epochs 60 [--paste .35]` (~45 min on an RTX 5080).

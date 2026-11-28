@@ -42,7 +42,7 @@ from . import system
 
 THROUGHPUT_FILE = '_match_throughput.json'   # runs/_match_throughput.json: this computer's measured aggregate fps per worker count
 COACHING_RUN = 'match-'                      # the run name of a match's coaching report (fullmatch.coaching.run_name)
-RESTATE_KINDS = ('merge', 'split', 'exclude', 'include', 'team', 'keeper', 'confirm', 'substitution')
+RESTATE_KINDS = ('merge', 'split', 'different', 'exclude', 'include', 'team', 'keeper', 'confirm', 'substitution')
 ROLL_SECONDS = mf.ROLL_SECONDS
 
 
@@ -100,7 +100,8 @@ def parse_periods(body, meta):
 def register(app, context):
     """context: 'video' () -> the open server.Video or None; 'single_busy' () -> a Segment run is processing;
     'validate' (payload, meta) -> clean run settings (server.validate); 'release_models', 'preload_models' (); 'runs'
-    the runs folder; 'seeds' (video) -> the corrections' remembered people (or None). Sets context['match_busy']."""
+    the runs folder; 'seeds' (video) -> the corrections' remembered people (or None); 'read_only' (optional): a view-only
+    server (the demo) that changes no manifest. Sets context['match_busy']."""
     lock = threading.RLock()
     active = {'scheduler': None, 'manifest': None}
     runs = Path(context['runs'])
@@ -114,8 +115,9 @@ def register(app, context):
         return any(j.get('state') == 'finding' for j in kit_jobs.values())
     context['match_busy'] = lambda: busy() or finding_kits()   # a Segment run would share the server's detector
 
-    # A match the server left running (closed or crashed mid-run) is interrupted: resumable, not running.
-    for path in runs.glob('*/matches/*/manifest.json'):
+    # A match the server left running (closed or crashed mid-run) is interrupted: resumable, not running. A view-only
+    # server changes no manifest (a match another process is running stays running).
+    for path in ([] if context.get('read_only') else runs.glob('*/matches/*/manifest.json')):
         try:
             m = mf.Manifest.load(path)
             if m.data['state'] in ('running', 'assembling'):
@@ -787,40 +789,52 @@ def register(app, context):
         orientation and kind: the server's /api/analytics answers a match from them exactly as it answers a segment.
         With the match's people built (fullmatch/intel.py): one person per real-person estimate, the attacking direction
         from the halftime, only the samples `kind` of analysis counts (gamestate.ELIGIBLE: 'movement' for heatmaps,
-        positions and trails; 'open_play' for team shape), trails broken at the halftime."""
+        positions and trails; 'open_play' for team shape), trails broken at the halftime.
+        orient='attack' lays every team out attacking toward x = 1 in both halves when every period's direction is known
+        (fullmatch/analytics.Oriented over the same cached samples; else the camera's frame, which the report then
+        names); `halves` (fullmatch/analytics.halves) are the parts /api/analytics splits a selection over both halves
+        into."""
         _, folder = assembled(match_id)
         path = folder/'assembly'/'samples.npz'
         if not path.exists():
             raise LookupError('This match has no player samples yet: assemble it again.')
-        orient = 'attack' if orient == 'attack' else None
-        from . import corrections as match_corrections, intel
+        from . import analytics as match_analytics, corrections as match_corrections, halftime as ht, intel
         snap = intel.snapshot(folder)
+        index = snap['index'] if snap is not None else json.loads((folder/'assembly'/'match.json').read_text(encoding='utf-8'))
+        direction_periods = snap['directionPeriods'] if snap is not None else index.get('periods') or []
+        # which way a team attacks not known in every period: the camera's frame, which the report says
+        attack = orient == 'attack' and match_analytics.directions_known(direction_periods)
         fixes = folder/'assembly'/match_corrections.FILE
-        key = (str(path), path.stat().st_mtime_ns, orient, kind, fixes.stat().st_mtime_ns if fixes.exists() else 0,
+        key = (str(path), path.stat().st_mtime_ns, kind, fixes.stat().st_mtime_ns if fixes.exists() else 0,
                id(snap) if snap is not None else None)
         with lock:
-            if key in samples_cache:
-                return samples_cache[key]
-        index = json.loads((folder/'assembly'/'match.json').read_text(encoding='utf-8'))
-        from . import analytics as match_analytics, halftime as ht
+            hit = samples_cache.get(key)
+        if hit is not None:
+            return match_analytics.Oriented(hit, direction_periods) if attack else hit
         if snap is not None:
             aliases, excluded, teams = intel.aliases_of(snap['people'])
-            names = {pid: {'display': p['display'], 'team': p['team'], 'role': 'GOALKEEPER' if p['keeper'] else 'PLAYER'}
+            names = {pid: {'display': p['display'], 'team': p['team'], 'role': 'GOALKEEPER' if p['keeper'] else 'PLAYER',
+                           'identity': {'fragments': len(p['fragments']), 'how': p['how'],
+                                        'state': ('confirmed' if p['how'] == 'joined by you' else
+                                                  'unresolved' if p.get('slot') is None else
+                                                  'estimate' if p.get('provisional') else 'high'),
+                                        'number': p.get('number'), 'numberState': p.get('numberState')}}
                      for pid, p in snap['people']['people'].items()}
             periods = [dict(q, defendsLeft=q.get('attacksRight')) for q in snap['directionPeriods']]
             half = ht.interval(snap['halftime'])
-            built = match_analytics.MatchSamples(path, periods=periods, orient=orient, aliases=aliases, excluded_ids=excluded,
+            built = match_analytics.MatchSamples(path, periods=periods, aliases=aliases, excluded_ids=excluded,
                                                  teams=teams, keep=intel.keep_function(snap, kind),
                                                  breaks_at=sorted(set(half)) if half else (), people=names)
         else:
             aliases, excluded, teams = match_corrections.resolve_aliases(match_corrections.load(folder))
-            built = match_analytics.MatchSamples(path, periods=index['periods'], orient=orient, aliases=aliases,
+            built = match_analytics.MatchSamples(path, periods=index['periods'], aliases=aliases,
                                                  excluded_ids=excluded, teams=teams)
+        built.halves = match_analytics.halves(direction_periods)
         with lock:
             if len(samples_cache) >= 3:
                 samples_cache.pop(next(iter(samples_cache)))
             samples_cache[key] = built
-        return built
+        return match_analytics.Oriented(built, direction_periods) if attack else built
 
     def match_possession(match_id):
         """The match's possession record (assembly/possession.json) as JSON text."""
@@ -858,8 +872,9 @@ def register(app, context):
         index = corrected_index(folder)
         key = (match_id, id(samples), path.stat().st_mtime_ns)
         with lock:
-            if key in shape_cache:
-                return shape_cache[key]
+            hit = shape_cache.get(key)
+        if hit is not None:
+            return shape_possession(hit, folder, intel.snapshot(folder))
         frames = assembly.load_view(folder/'assembly', 'frames.json.gz')
         snap = intel.snapshot(folder)
         if snap is not None:
@@ -890,15 +905,83 @@ def register(app, context):
         with lock:
             shape_cache.clear()
             shape_cache[key] = built
+        return shape_possession(built, folder, snap)
+
+    def shape_possession(built, folder, snap):
+        """The match's possession (record and estimate, fullmatch/possession_match.phase_possession) given to its team
+        shape for the formations with and without the ball; when they are not made yet, the shape says so and their
+        build starts (as the Ball possession tab would start it)."""
+        from . import possession_match as pm
+        poss, why, building = None, None, False
+        try:
+            rec = pm.latest(folder, snap) if snap is not None and snap.get('state') is not None else None
+            poss = pm.phase_possession(rec, pm.latest_estimate(folder, rec)) if rec is not None else None
+        except Exception as error:   # noqa: BLE001 - the shapes over both phases stay
+            why = f'Possession could not be read ({error}), so attacking and defending shapes are not told apart.'
+        if poss is None and why is None:
+            if snap is None or snap.get('state') is None:
+                why = 'The match state is not built yet, so possession (and with it attacking and defending shapes) is not known.'
+            else:
+                with lock:
+                    failed = (possession2_builds.get(str(folder)) or {}).get('state') == 'error'
+                if failed:
+                    why = 'Possession could not be worked out for this match (see Ball possession), so attacking and defending shapes are not told apart.'
+                else:
+                    start_possession2(context['video'](), folder)
+                    why = ('Possession is being worked out for this match (about a minute the first time); the attacking and '
+                           'defending shapes follow it.')
+                    building = True
+        built.set_possession(poss, unavailable=why, building=building)
         return built
 
     context['match_samples'] = match_samples
     context['match_possession'] = match_possession
     context['match_shape'] = match_shape
 
+    analysable_cache = {}
+
+    def analysable_people(folder, snap):
+        """The people /api/analytics answers for (match_samples: fullmatch/analytics.MatchSamples over the samples the
+        movement analysis counts): one of their fragments is a numbered identity of assembly/samples.npz and one has a
+        sample the analysis counts. Read from the file's names and sample times only (a tenth of a second for a whole
+        match); None without the file."""
+        path = folder/'assembly'/'samples.npz'
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            return None
+        import hashlib
+        import numpy as np
+        from . import intel
+        aliases, excluded, _ = intel.aliases_of(snap['people'])
+        people_key = hashlib.sha256(json.dumps([sorted(aliases.items()), sorted(excluded)]).encode()).hexdigest()
+        key = (stamp, intel.masks_fingerprint(snap), people_key)
+        hit = analysable_cache.get(str(path))
+        if hit and hit[0] == key:
+            return hit[1]
+        keep = intel.keep_function(snap, 'movement')
+        with np.load(path) as data:
+            meta = json.loads(bytes(data['__meta__']).decode('utf-8'))
+            named = {aliases.get(pid, pid) for pid in meta['people']
+                     if pid not in excluded and aliases.get(pid, pid) not in excluded}
+            counted = set()
+            for name in data.files:
+                if not name.endswith('|t'):
+                    continue
+                pid = name[:-2]
+                final = aliases.get(pid, pid)
+                if final in counted or final not in named or pid in excluded:
+                    continue
+                if keep is None or keep(np.asarray(data[name], np.float64)).any():
+                    counted.add(final)
+        out = frozenset(counted)
+        analysable_cache[str(path)] = (key, out)
+        return out
+
     def corrected_index(folder):
         """The assembled index with the roster the page shows: the match's people and slots (fullmatch/persons.py)
-        once they are built, else the coach's merges over the stitched roster as before."""
+        once they are built, else the coach's merges over the stitched roster as before. Each person says whether the
+        analytics answers for it (analysable): a slot can be held by a short fragment that has no position samples."""
         from . import corrections as match_corrections, intel, persons
         snap = intel.snapshot(folder)
         index = json.loads((folder/'assembly'/'match.json').read_text(encoding='utf-8'))
@@ -909,6 +992,11 @@ def register(app, context):
             out['teamKits'] = kits
             return out
         out = persons.corrected_index(index, snap['people'], snap['items'])
+        analysable = analysable_people(folder, snap)
+        if analysable is not None:
+            for p in out['roster']:
+                if not p.get('excluded'):
+                    p['analysable'] = p['matchId'] in analysable
         out['halftime'] = snap['halftime']
         out['directionPeriods'] = snap['directionPeriods']
         out['intel'] = {'state': 'ready' if snap.get('state') is not None else 'people'}
@@ -1035,9 +1123,9 @@ def register(app, context):
     possession2_builds = {}      # folder -> {'state', 'progress', 'stage', 'error'}
 
     def possession2_answer(folder, t0=None, t1=None):
-        """The match's possession v2 for the page: ready (the record, the range's stats when t0 / t1 are given, the team
-        labels), building (progress), needs-state (the match state is not built: the build makes it first), missing or
-        error."""
+        """The match's possession v2 for the page: ready (the record, its estimate without the per-run shares, the range's
+        stats and estimate when t0 / t1 are given, the team labels), building (progress), needs-state (the match state
+        is not built: the build makes it first), missing (no record, or a record without its estimate) or error."""
         from soccer import possession_v2 as pv
         from . import intel, possession_match as pm
         key = str(folder)
@@ -1050,11 +1138,13 @@ def register(app, context):
         if snap is None or snap.get('state') is None:
             return base | {'state': 'error' if build.get('state') == 'error' else 'needs-state', 'error': build.get('error')}
         rec = pm.latest(folder, snap)
-        if rec is None:
+        est = pm.latest_estimate(folder, rec) if rec is not None else None
+        if rec is None or est is None:
             return base | {'state': 'error' if build.get('state') == 'error' else 'missing', 'error': build.get('error')}
-        out = base | {'state': 'ready', 'record': rec}
+        out = base | {'state': 'ready', 'record': rec, 'estimate': {k: v for k, v in est.items() if k != 'runs'}}
         if t0 is not None or t1 is not None:
             out['range'] = pv.range_stats(rec, t0, t1) | {'t0': t0, 't1': t1}
+            out['rangeEstimate'] = pv.estimate_range(rec, est['runs'], t0, t1) | {'t0': t0, 't1': t1}
         return out
 
     def start_possession2(v, folder):
@@ -1087,8 +1177,15 @@ def register(app, context):
         threading.Thread(target=work, name='match-possession2', daemon=True).start()
 
     def match_possession2(match_id, t0=None, t1=None):
-        _, folder = assembled(match_id)
-        return possession2_answer(folder, t0, t1)
+        """GET /api/possession2?match=: the answer; a match whose state is built but whose record or estimate is not
+        starts making them (the record's frame table is read once, about a minute; a stored record's estimate takes
+        seconds), so a fully analysed match shows its possession without a click. A failed build is not retried here."""
+        v, folder = assembled(match_id)
+        out = possession2_answer(folder, t0, t1)
+        if out.get('state') == 'missing':
+            start_possession2(v, folder)
+            out = possession2_answer(folder, t0, t1)
+        return out
 
     context['match_possession2'] = match_possession2
 
@@ -1165,6 +1262,38 @@ def register(app, context):
         except ValueError as error:
             return jsonify(error=str(error)), 400
         return jsonify(ok=True, intel=intel_answer(folder))
+
+    # ---------- Player Identity V2 (PLAYER_IDENTITY_V2.md): the review list and the players' reference crops ----------
+    @app.get('/api/match/identity/review')
+    def match_identity_review():
+        """?id=<match>: the ranked review cards (fullmatch/review.py), or state 'not-ready' before the people exist."""
+        from . import intel, reid, review
+        try:
+            _, folder = assembled(request.args.get('id'))
+        except LookupError as error:
+            return jsonify(error=str(error)), 404
+        snap = intel.snapshot(folder)
+        if snap is None:
+            return jsonify(state='not-ready', cards=[])
+        out = review.cards(snap, limit=int(request.args.get('limit', review.LIMIT)))
+        return jsonify(state='ready', cards=out, pictures=reid.stored_fingerprint(folder) is not None,
+                       joins=len(snap['people'].get('joins') or []), conflicts=snap['people'].get('conflicts') or [])
+
+    @app.get('/api/match/identity/thumb')
+    def match_identity_thumb():
+        """?id=<match>&fragment=<fragment>: the fragment's reference crops (a JPEG strip), 404 without them."""
+        from . import reid
+        try:
+            _, folder = assembled(request.args.get('id'))
+        except LookupError as error:
+            return jsonify(error=str(error)), 404
+        data = reid.thumb(folder, str(request.args.get('fragment') or ''))
+        if data is None:
+            return jsonify(error='No pictures of this player yet.'), 404
+        from flask import Response
+        response = Response(data, mimetype='image/jpeg')
+        response.headers['Cache-Control'] = 'private, max-age=3600'
+        return response
 
     @app.get('/api/match/view')
     def match_view():

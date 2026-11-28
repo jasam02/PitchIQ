@@ -105,8 +105,8 @@ function validPosition(p) {
    may have carried before a correction. */
 function finalRoster(result) {
   const roster = new Map();
-  for (const p of result.match.players || []) if (p.team === 'A' || p.team === 'B') roster.set(p.id, {id: p.id, display: p.display || p.id, team: p.team, role: 'PLAYER'});
-  for (const p of result.match.goalkeepers || []) roster.set(p.id, {id: p.id, display: p.display || p.id, team: p.team || null, role: 'GOALKEEPER'});
+  for (const p of result.match.players || []) if (p.team === 'A' || p.team === 'B') roster.set(p.id, {id: p.id, display: typeof p.display === 'string' ? p.display : p.id, team: p.team, role: 'PLAYER'});
+  for (const p of result.match.goalkeepers || []) roster.set(p.id, {id: p.id, display: typeof p.display === 'string' ? p.display : p.id, team: p.team || null, role: 'GOALKEEPER'});
   return roster;
 }
 
@@ -135,8 +135,10 @@ function buildTimeline(result, info) {
     calibrated[i] = f.calibrated ? 1 : 0;
     for (const p of f.people || []) {
       if (!validPosition(p.pitch)) continue;
-      if (!p.id) {
-        // A tracked person with a team but no identity: a real observation, shown as a '?' of that team.
+      if (!p.id || p.adopted) {
+        // A tracked person with a team but no identity: a real observation, shown as a hollow ring of that team. A full
+        // match gives most of them a place (p.adopted, match.js renameView): with a timeline block the identities come
+        // from the block, so the raw positions keep them as rings here.
         if (p.state !== 'uncertain' || (p.team !== 'A' && p.team !== 'B')) continue;
         const key = 'anon:' + p.track;
         let track = tracks.get(key);
@@ -413,7 +415,7 @@ class TacticalView {
     this.status.textContent = !tl ? '' : !tl.calibratedFrames ? 'No pitch coordinates in this result.' :
       `Pitch calibrated on ${Math.round(100 * tl.calibratedFrames / Math.max(1, tl.frames))}% of frames · ${c.identities} players with positions` +
       (c.hasTimeline ? ` · ${c.observed} observed and ${c.estimated} estimated samples` : '') +
-      (c.anonymous ? ` · ${c.anonymous} observations of unidentified people shown as ?` : '') +
+      (c.anonymous ? ` · ${c.anonymous} observations of unidentified people shown as hollow rings` : '') +
       ` · ball placed on ${Math.round(100 * tl.ballFrames / Math.max(1, tl.frames))}% of frames`;
   }
 
@@ -554,12 +556,10 @@ class TacticalView {
       const [x, y] = g.toPx(p.x, p.y), colour = p.team ? this.colours[p.team] : NEUTRAL;
       const q = Number.isFinite(p.quality) ? p.quality : 1, uncertain = q < .5;
       if (p.anonymous) {
-        // An observation without an identity: the team's colour, hollow with a dashed ring and a '?'.
+        // An observation without an identity: the team's colour, hollow with a dashed ring (no number, no '?').
         ctx.globalAlpha = p.alpha * .8 * (selected ? .35 : 1);
         ctx.setLineDash([r * .45, r * .35]); ctx.fillStyle = colour + '66'; ctx.strokeStyle = colour;
         ctx.beginPath(); ctx.arc(x, y, r * .9, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
-        ctx.font = `bold ${Math.round(r * 1.1)}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillStyle = luminance(colour) > .55 ? '#10202a' : '#ffffff'; ctx.fillText('?', x, y + r * .05);
         continue;
       }
       const predicted = p.kind === 'P', interpolated = p.kind === 'I', shaky = predicted && Number.isFinite(p.sigma) && p.sigma > RULES.uncertainSigma;

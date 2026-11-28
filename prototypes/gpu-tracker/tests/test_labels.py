@@ -67,14 +67,14 @@ class LabelTests(unittest.TestCase):
         out = labels.assign(result)
         b = displays(result, 'B')
         self.assertEqual([b[f'B-{k:02d}'] for k in range(1, 11)], [f'B-{k:02d}' for k in range(1, 11)])
-        self.assertEqual((b['B-11'], b['B-12']), ('B-?', 'B-?'))
+        self.assertEqual((b['B-11'], b['B-12']), ('', ''))
         self.assertEqual(core(out['counts']['B']), {'numbered': 10, 'active': 10, 'left': 0, 'unconfirmed': 2})
         self.assertEqual(core(out['counts']['A']), {'numbered': 10, 'active': 10, 'left': 0, 'unconfirmed': 0})
         self.assertEqual(out['counts']['B']['unconfirmedIds'], ['B-11', 'B-12'])
         # The frames and the labels map follow; the internal id stays on every frame.
         for f in result['frames']:
             by = {p['id']: p for p in f['people']}
-            self.assertEqual(by['B-11']['display'], 'B-?')
+            self.assertEqual(by['B-11']['display'], '')
             self.assertEqual(by['B-03']['display'], 'B-03')
             self.assertEqual(by['GK-2']['display'], 'GK-B')
         self.assertEqual(result['labels']['B-05'], 'TeamB_Player_05')
@@ -116,7 +116,7 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(core(result['summary']['labelling']['teams']['B']), {'numbered': 10, 'active': 10, 'left': 0, 'unconfirmed': 0})
         event = [e for e in result['events'] if e['kind'] == 'labels']
         self.assertTrue(event and event[-1]['message'].startswith('PLAYER LABELS RENUMBERED'), [e['message'][:40] for e in result['events']])
-        self.assertIn('B-11: B-? -> B-09', event[-1]['message'])
+        self.assertIn('B-11: (no number) -> B-09', event[-1]['message'])
         self.assertIn('B-09: B-09 -> B-07', event[-1]['message'])
         # Undo (rebuilding from the untouched originals) gives the labels before the deletion back.
         again = copy.deepcopy(raw)
@@ -126,7 +126,7 @@ class LabelTests(unittest.TestCase):
     def test_a_substitute_takes_the_next_number_and_a_player_who_left_keeps_theirs(self):
         result = build(b_players=11)
         labels.assign(result)
-        self.assertEqual(displays(result, 'B')['B-11'], 'B-?')
+        self.assertEqual(displays(result, 'B')['B-11'], '')
         left = next(e for e in result['match']['players'] if e['id'] == 'B-04')
         left['left'] = {'time': 10.6, 'reason': 'substituted or sent off (marked by you)'}
         out = labels.assign(result)
@@ -190,7 +190,7 @@ class ParticipationTests(unittest.TestCase):
         out = labels.assign(result)
         b = displays(result, 'B')
         self.assertEqual(b['B-14'], 'B-10', b)
-        self.assertEqual((b['B-05'], b['B-13']), ('B-?', 'B-?'), b)
+        self.assertEqual((b['B-05'], b['B-13']), ('', ''), b)
         self.assertEqual([b[f'B-{k:02d}'] for k in (1, 2, 3, 4, 6, 7, 8, 9, 10)], ['B-01', 'B-02', 'B-03', 'B-04', 'B-05', 'B-06', 'B-07', 'B-08', 'B-09'])
         self.assertEqual(core(out['counts']['B']), {'numbered': 10, 'active': 10, 'left': 0, 'unconfirmed': 2})
         self.assertEqual(out['counts']['B']['unconfirmedIds'], ['B-05', 'B-13'])
@@ -216,7 +216,7 @@ class ParticipationTests(unittest.TestCase):
         result = build(b_players=12)
         labels.assign(result)
         b = displays(result, 'B')
-        self.assertEqual((b['B-11'], b['B-12']), ('B-?', 'B-?'))
+        self.assertEqual((b['B-11'], b['B-12']), ('', ''))
         self.assertEqual([b[f'B-{k:02d}'] for k in range(1, 11)], [f'B-{k:02d}' for k in range(1, 11)])
 
     def test_a_player_who_left_is_never_demoted_and_frees_the_slot(self):
@@ -228,7 +228,7 @@ class ParticipationTests(unittest.TestCase):
         self.assertEqual(b['B-01'], 'B-01', 'a player who left keeps the number')
         self.assertEqual(b['B-13'], 'B-10', 'the freed slot goes to the next best evidence; numbers follow the creation order')
         self.assertEqual(b['B-14'], 'B-11')
-        self.assertEqual(b['B-05'], 'B-?')
+        self.assertEqual(b['B-05'], '')
 
 
 
@@ -252,7 +252,7 @@ class SmallSceneRankingTests(unittest.TestCase):
         self.assertTrue(labels.small_scene_run(result['frames']))
         out = labels.assign(result)
         b = displays(result, 'B')
-        self.assertEqual((b['B-02'], b['B-05']), ('B-?', 'B-?'), b)
+        self.assertEqual((b['B-02'], b['B-05']), ('', ''), b)
         self.assertEqual(sorted(v for k, v in b.items() if k not in ('B-02', 'B-05')), [f'B-{k:02d}' for k in range(1, 11)])
         self.assertEqual((b['B-11'], b['B-12']), ('B-09', 'B-10'))
         self.assertEqual(out['counts']['B']['unconfirmedIds'], ['B-02', 'B-05'])
@@ -266,7 +266,7 @@ class SmallSceneRankingTests(unittest.TestCase):
         self.assertFalse(labels.small_scene_run(result['frames']))
         out = labels.assign(result)
         b = displays(result, 'B')
-        self.assertEqual((b['B-11'], b['B-12']), ('B-?', 'B-?'))
+        self.assertEqual((b['B-11'], b['B-12']), ('', ''))
         self.assertEqual((b['B-02'], b['B-05']), ('B-02', 'B-05'))
         self.assertNotIn('ranking', out['counts']['B'])
 
@@ -276,3 +276,12 @@ class SmallSceneRankingTests(unittest.TestCase):
             f['profile'] = {'smallScene': i < 4}
         self.assertFalse(labels.small_scene_run(result['frames']))
         self.assertFalse(labels.small_scene_run([]))
+
+
+class TeamSizeTests(unittest.TestCase):
+    def test_the_numbered_slots_follow_the_team_size(self):
+        self.assertEqual(labels.outfield_of({'config': {}}), 10)
+        self.assertEqual(labels.outfield_of({'config': {'maxPerTeam': 11}}), 10)
+        self.assertEqual(labels.outfield_of({'config': {'maxPerTeam': 9}}), 8)
+        self.assertEqual(labels.outfield_of({'config': {'maxPerTeam': 16}}), 10)    # substitutes are not on at once
+        self.assertEqual(labels.outfield_of({'config': {'outfieldPerTeam': 6, 'maxPerTeam': 11}}), 6)

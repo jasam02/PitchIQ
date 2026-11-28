@@ -1,0 +1,454 @@
+"""Goal Analysis V3, the sequence engine (soccer/moments/goal_sequence.py), on hand-made frames: who has the ball (in the
+image, through a challenge), the ball actions and their evidence tiers (a pass, an interception and a pass that ran past
+its target, a challenge, a ball that got away, a change out of sight, a defender's contest that did not win the ball, a
+carry that beat a defender against a sideways one that did not), the goal's strike read on the frames (a saved shot is
+not a goal), and the judged sequence: an early mistake does not hide the later actions, the moments are distinct and in
+time order, the finish is kept, an unseen change is never paused on, the report repeats no sentence, anonymous players
+get no invented identity and no text guesses anyone's gender.
+
+Frames are built at 15 a second from pitch positions with a simple camera (image x = 100 + 33 x, y = 300 + 33 y, every
+player 60 px tall, about 1.8 m), so the ball at a player's feet in the image is the ball at his feet on the pitch.
+
+Run:  python -m unittest test_goal_sequence          (from this directory)
+"""
+import os
+import re
+import sys
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from soccer.moments import goal_sequence as gq  # noqa: E402
+
+HZ = 15.0
+
+
+class Data:
+    """The match data the engine reads: the pitch, the directions (A attacks towards x = 105), people by index."""
+    length, width, fps = 105.0, 68.0, 25.0
+    meta = {'videoSize': [1920, 1080]}
+    index_of = {}
+    people = []
+
+    def sample_at(self, t):
+        return 0
+
+    def direction(self, team, s):
+        return 1 if team == 'A' else -1
+
+
+class Goal:
+    def __init__(self, team='A', strike=None, kind='open_play'):
+        self.team, self.conceding, self.kind = team, ('B' if team == 'A' else 'A'), kind
+        self.t_strike, self.t_in = strike, (strike or 20.0)+.5
+        self.t = self.t_in
+
+    @property
+    def t_end(self):
+        return self.t_strike if self.t_strike is not None else self.t_in
+
+
+def img(x, y):
+    return 100.0+33.0*x, 300.0+33.0*y
+
+
+def frames(t0, t1, players, ball):
+    """A Frames from players {key: (team, role, f(t) -> (x, y) or None)} and ball f(t) -> (x, y) or None (not seen)."""
+    F = gq.Frames.__new__(gq.Frames)
+    F.data, F.t0, F.t1, F.size, F.source = Data(), t0, t1, (1920, 1080), 'test'
+    ts = np.arange(t0, t1+1e-9, 1.0/HZ)
+    F.t = ts
+    F.people, n = [], len(ts)
+    F.ball, F.ball_img, F.ball_ms = np.full((n, 2), np.nan), np.full((n, 2), np.nan), np.full(n, np.nan)
+    F.ball_seen = np.zeros(n, bool)
+    for k, t in enumerate(ts):
+        row = []
+        for key, (team, role, f) in players.items():
+            p = f(t)
+            if p is None:
+                continue
+            ix, iy = img(*p)
+            row.append({'key': key, 'pid': None, 'team': team, 'role': role, 'x': float(p[0]), 'y': float(p[1]),
+                        'box': (ix-12.0, iy-60.0, 24.0, 60.0), 'idConf': .9})
+        F.people.append(row)
+        b = ball(t)
+        if b is not None:
+            F.ball_seen[k] = True
+            F.ball[k] = b
+            F.ball_img[k] = img(*b)
+    F._speeds()
+    F.tracks = F._tracks()
+    return F
+
+
+def lerp(a, b, t0, t1):
+    """Moving from a (at t0) to b (at t1), still before and after."""
+    def f(t):
+        u = min(1.0, max(0.0, (t-t0)/(t1-t0)))
+        return (a[0]+(b[0]-a[0])*u, a[1]+(b[1]-a[1])*u)
+    return f
+
+
+def still(p):
+    return lambda t: p
+
+
+def run_actions(F, team='A', strike=None):
+    geo = gq.Geo(F.data, 0.0, team)
+    hold = gq.holders(F)
+    sp = gq.spells(F, hold)
+    return gq.actions(F, sp, hold, geo, strike_t=strike, scoring=team), sp
+
+
+def kinds(ev):
+    return [e['kind'] for e in ev if e['kind'] != 'carry']
+
+
+class WhoHasTheBall(unittest.TestCase):
+    def test_the_ball_at_a_players_feet_in_the_image(self):
+        F = frames(0, 1, {'a1': ('A', 'PLAYER', still((50, 30))), 'b1': ('B', 'PLAYER', still((53, 30)))}, still((50.2, 30.1)))
+        hold = gq.holders(F)
+        self.assertTrue(all(h[0] == 'a1' for h in hold))
+
+    def test_a_challenge_does_not_move_the_ball_until_the_defender_is_clearly_nearer(self):
+        # the attacker carries on with a defender alongside; for a moment the defender is a little nearer the ball
+        att = lerp((40, 30), (50, 30), 0, 2)
+        dfn = lambda t: (att(t)[0]+.4, 30.9)                                     # noqa: E731
+        ball = lambda t: (att(t)[0]+.25, 30.38 if 1.0 <= t <= 1.2 else 30.1)     # noqa: E731
+        F = frames(0, 2, {'a1': ('A', 'PLAYER', att), 'b1': ('B', 'PLAYER', dfn)}, ball)
+        hold = gq.holders(F)
+        self.assertEqual({h[0] for h in hold}, {'a1'})
+
+
+class BallActions(unittest.TestCase):
+    def test_a_pass_seen_all_the_way_is_observed(self):
+        ball = lambda t: (40+(t-1.0)*12.0, 30) if 1.0 <= t <= 2.0 else ((40, 30) if t < 1.0 else (52.3, 30))   # noqa: E731
+        F = frames(0, 3, {'a1': ('A', 'PLAYER', still((40, 30))), 'a2': ('A', 'PLAYER', still((52, 30))),
+                          'b1': ('B', 'PLAYER', still((46, 40)))}, ball)
+        ev, _ = run_actions(F)
+        p = [e for e in ev if e['kind'] == 'pass']
+        self.assertEqual(len(p), 1)
+        self.assertEqual((p[0]['actor'], p[0]['receiver'], p[0]['tier']), ('a1', 'a2', 'observed'))
+
+    def test_an_interception_and_a_pass_that_ran_past_its_target(self):
+        # a1 passes to a2; the ball runs past a2's feet at speed and b1, behind a2, takes it
+        ball = lambda t: (40+(t-1.0)*14.0, 30) if 1.0 <= t <= 2.0 else ((40, 30) if t < 1.0 else (54.2, 30))   # noqa: E731
+        F = frames(0, 3, {'a1': ('A', 'PLAYER', still((40, 30))), 'a2': ('A', 'PLAYER', still((49, 30.3))),
+                          'b1': ('B', 'PLAYER', still((54, 30)))}, ball)
+        ev, _ = run_actions(F, team='B')
+        e = next(e for e in ev if e['kind'] == 'interception')
+        self.assertEqual((e['actor'], e['opponent'], e['team']), ('b1', 'a1', 'B'))
+        self.assertEqual(e['facts'].get('ranPast'), 'a2')
+
+    def test_a_challenge_is_not_a_loose_ball(self):
+        ball = lambda t: (50, 30) if t < 1.0 else (50.6, 30.4)                    # noqa: E731
+        F = frames(0, 2, {'a1': ('A', 'PLAYER', lambda t: (49.8, 30) if t < 1.0 else (49.0, 29.5)),
+                          'b1': ('B', 'PLAYER', lambda t: (51.6, 30.4) if t < 1.0 else (50.7, 30.4))}, ball)
+        ev, _ = run_actions(F, team='B')
+        self.assertIn('challenge', kinds(ev))
+        self.assertNotIn('loose', kinds(ev))
+
+    def test_a_ball_that_got_away_with_nobody_near(self):
+        # a1 has it, the ball rolls slowly away from him with no opponent near, lies free, then b1 arrives
+        def ball(t):
+            if t < 1.0:
+                return (50.2, 30)
+            return (50.2+min(t-1.0, 1.0)*3.5, 30)
+        F = frames(0, 4, {'a1': ('A', 'PLAYER', still((50, 30))),
+                          'b1': ('B', 'PLAYER', lerp((62, 36), (53.8, 30.2), 0, 3.3))}, ball)
+        ev, _ = run_actions(F, team='B')
+        e = next(e for e in ev if e['kind'] == 'loose')
+        self.assertEqual(e['facts'].get('how'), 'got_away')
+
+    def test_a_change_out_of_sight_is_ambiguous(self):
+        ball = lambda t: (50, 30) if t < .6 else ((70.2, 20) if t > 2.6 else None)     # noqa: E731
+        F = frames(0, 3, {'a1': ('A', 'PLAYER', still((49.8, 30))), 'b1': ('B', 'PLAYER', still((70, 20)))}, ball)
+        ev, _ = run_actions(F, team='B')
+        e = next(e for e in ev if e['team'] == 'B' and e['kind'] != 'carry')
+        self.assertEqual((e['kind'], e['tier']), ('change', 'ambiguous'))
+
+    def test_a_defender_at_the_ball_for_a_moment_is_a_contest_not_a_turnover(self):
+        att = lerp((40, 30), (52, 30), 0, 3)
+        dfn = lambda t: (att(t)[0]+.6, 30.8)                                     # noqa: E731
+
+        def ball(t):
+            if 1.4 <= t <= 1.7:
+                return (att(t)[0]+.6, 30.75)                                     # at the defender's feet
+            if 1.7 < t < 2.0:
+                return None
+            return (att(t)[0]+.2, 30.0)
+        F = frames(0, 3, {'a1': ('A', 'PLAYER', att), 'b1': ('B', 'PLAYER', dfn)}, ball)
+        ev, _ = run_actions(F)
+        self.assertIn('contest', kinds(ev))
+        self.assertFalse([e for e in ev if e['kind'] in gq.TURNOVERS])
+
+    def test_a_carry_past_a_goal_side_defender_beats_him_a_sideways_one_does_not(self):
+        F = frames(0, 3, {'a1': ('A', 'PLAYER', lerp((40, 30), (55, 31), 0, 3)), 'b1': ('B', 'PLAYER', still((47, 31.5)))},
+                   lambda t: (lerp((40, 30), (55, 31), 0, 3)(t)[0]+.3, lerp((40, 30), (55, 31), 0, 3)(t)[1]))
+        ev, _ = run_actions(F)
+        c = next(e for e in ev if e['kind'] == 'carry')
+        self.assertEqual(c['facts']['passed'], ['b1'])
+        side = lerp((50, 20), (50.5, 40), 0, 3)
+        G = frames(0, 3, {'a1': ('A', 'PLAYER', side), 'b1': ('B', 'PLAYER', still((53, 30)))},
+                   lambda t: (side(t)[0]+.3, side(t)[1]))
+        c = next(e for e in run_actions(G)[0] if e['kind'] == 'carry')
+        self.assertEqual(c['facts']['passed'], [])
+
+
+class RunsAndCarries(unittest.TestCase):
+    """What is measured of a player's movement is what the tracking can support: start to end (the summed frame steps
+    add the tracking's jitter), never faster than a player runs, never across a jump of the track."""
+
+    def _sequence(self, runner, carrier=None):
+        # a1 keeps the ball still while a2 moves; B defends far away (so a2 runs into space)
+        keep = carrier or still((50, 30))
+        F = frames(0, 6, {'a1': ('A', 'PLAYER', keep), 'a2': ('A', 'PLAYER', runner), 'b1': ('B', 'PLAYER', still((90, 20)))},
+                   lambda t: (keep(t)[0]+.3, keep(t)[1]))
+        return gq.Sequence(Data(), None, Goal('A', strike=6.0), 0.0, 6.0, frames=F, strike=6.0)
+
+    def test_a_jittery_run_is_measured_start_to_end(self):
+        base = lerp((55, 48), (73, 48), 1.0, 4.0)                                 # 18 m in 3 s: 6 m/s
+
+        def runner(t):
+            x, y = base(t)
+            return (x, y+(.45 if int(round(t*HZ)) % 2 else -.45))                # +-0.45 m of jitter every frame
+        runs = [r for r in self._sequence(runner).runs if r['key'] == 'a2']
+        self.assertEqual(len(runs), 1)
+        self.assertGreater(runs[0]['speedMs'], 4.5)
+        self.assertLess(runs[0]['speedMs'], 7.5)                                  # the summed steps would say about 14
+
+    def test_a_track_that_jumps_is_not_a_run(self):
+        # a2 stands still, then the track jumps 20 m towards goal (another player's position, a re-registration)
+        runs = self._sequence(lambda t: (55, 48) if t < 3.0 else (75, 48)).runs
+        self.assertFalse([r for r in runs if r['key'] == 'a2'])
+
+    def test_a_one_frame_spike_does_not_spoil_a_run(self):
+        base = lerp((55, 48), (73, 48), 1.0, 4.0)
+        runner = lambda t: (base(t)[0]+9.0, 48) if int(round(t*HZ)) == 37 else base(t)   # noqa: E731  (one frame)
+        runs = [r for r in self._sequence(runner).runs if r['key'] == 'a2']
+        self.assertEqual(len(runs), 1)
+        self.assertLess(runs[0]['speedMs'], 7.5)
+
+    def test_a_carry_faster_than_a_player_runs_is_not_measured(self):
+        # a1 has the ball throughout, but the track jumps 25 m in 2.2 s: kept, how far not said
+        F = frames(0, 2.2, {'a1': ('A', 'PLAYER', lambda t: (40, 30) if t < 1.1 else (65, 30)),
+                            'b1': ('B', 'PLAYER', still((90, 20)))},
+                   lambda t: ((40.3, 30) if t < 1.1 else (65.3, 30)))
+        c = next(e for e in run_actions(F)[0] if e['kind'] == 'carry')
+        self.assertTrue(c['facts'].get('unsteady'))
+        self.assertIsNone(c['facts']['metres'])
+
+
+class GoalTiming(unittest.TestCase):
+    def _shot(self, keeper_after):
+        def ball(t):
+            if t < 2.0:
+                return (85.2, 34)
+            if t < 2.8:
+                return (85.2+(t-2.0)*22.0, 34)                                   # struck at 22 m/s towards x = 105
+            return (103.3, 34) if keeper_after else (104.6, 34.2)
+        players = {'a9': ('A', 'PLAYER', still((85, 34)))}
+        if keeper_after:
+            players['k'] = ('B', 'GOALKEEPER', still((103.3, 34)))
+        return frames(0, 6, players, ball)
+
+    def test_the_strike_of_a_goal(self):
+        F = self._shot(False)
+        sp = gq.spells(F, gq.holders(F))
+        st = gq.goal_timing(F, sp, gq.Geo(F.data, 0, 'A'), 'A', 0, 6)
+        self.assertIsNotNone(st)
+        self.assertAlmostEqual(st, 2.0, delta=.15)
+
+    def test_a_strike_out_of_sight_is_placed_where_the_shooter_was(self):
+        # a9 runs on at 5 m/s with the ball, seen at the feet until t = 2.0, strikes it at t = 2.6 (out of sight) at
+        # 25 m/s; the ball is next seen in flight at t = 3.0
+        run = lerp((70, 34), (85, 34), 0, 3)
+
+        def ball(t):
+            if t <= 2.0:
+                return (run(t)[0]+.3, 34)
+            if t < 3.0:
+                return None
+            return (min(104.8, 83.3+(t-2.6)*25.0), 34)
+        F = frames(0, 6, {'a9': ('A', 'PLAYER', run)}, ball)
+        sp = gq.spells(F, gq.holders(F))
+        st = gq.goal_timing(F, sp, gq.Geo(F.data, 0, 'A'), 'A', 0, 6)
+        self.assertIsNotNone(st)
+        self.assertAlmostEqual(st, 2.6, delta=.15)                               # not 2.0, the last frame it was seen
+
+    def test_a_saved_shot_is_not_a_goal(self):
+        F = self._shot(True)
+        sp = gq.spells(F, gq.holders(F))
+        self.assertIsNone(gq.goal_timing(F, sp, gq.Geo(F.data, 0, 'A'), 'A', 0, 6))
+
+
+def scenario():
+    """B loses the ball with a pass that runs past its target; A intercepts, carries 18 m past a defender with nobody else
+    goal-side, a team-mate runs into space, and A scores."""
+    def ball(t):
+        if t < 1.0:
+            return (60, 30)
+        if t <= 1.8:
+            return (60-(t-1.0)*14.0, 30)                     # B's pass towards x = 0 (B attacks left)
+        if t < 2.0:
+            return (48.7, 30)
+        if t <= 5.0:
+            return (lerp((48.5, 30), (66.5, 31), 2.0, 5.0)(t)[0]+.3, lerp((48.5, 30), (66.5, 31), 2.0, 5.0)(t)[1])
+        if t <= 5.6:
+            return (66.8+(t-5.0)*25.0, 31.5)                 # the strike
+        return (104.8, 33.5)
+    att = lambda t: (48.6, 30) if t < 2.0 else lerp((48.5, 30), (66.5, 31), 2.0, 5.0)(t)    # noqa: E731
+    players = {
+        'b1': ('B', 'PLAYER', still((60.2, 30))),            # the passer
+        'b2': ('B', 'PLAYER', still((51.5, 30.3))),          # the receiver the ball ran past
+        'a1': ('A', 'PLAYER', att),                          # the interceptor and carrier
+        'b3': ('B', 'PLAYER', lerp((55, 31.5), (58, 31.5), 2.0, 5.0)),    # goal-side at the start, beaten
+        'b4': ('B', 'PLAYER', lerp((45, 40), (60, 38), 2.0, 5.0)),        # chasing back
+        'a2': ('A', 'PLAYER', lerp((45, 50), (62, 48), 2.0, 4.5)),        # a run into space
+        'k': ('B', 'GOALKEEPER', still((103, 34))),
+    }
+    F = frames(0, 7, players, ball)
+    names = {'a1': 'A-07', 'a2': 'a Team A player', 'b1': 'B-04', 'b2': 'B-08', 'b3': 'a Team B player', 'b4': 'B-05'}
+    seq = gq.Sequence(Data(), None, Goal('A', strike=5.0), 0.0, 5.0, name=lambda k: names.get(k, 'a player'),
+                      team_word=lambda t: f'Team {t}', frames=F, strike=5.0)
+    seq.build()
+    return seq
+
+
+class TheSequence(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.seq = scenario()
+        cls.chosen = cls.seq.moments(4)
+        cls.sec = cls.seq.sections(cls.chosen, 'intermediate', gq.POINTERS)
+
+    def test_the_whole_chain_is_read_not_only_the_first_mistake(self):
+        kinds = {n['kind'] for n in self.seq.nodes}
+        self.assertIn('pass_not_received', kinds)          # how it started (the conceding team's error)
+        self.assertIn('interception_won', kinds)           # the scoring team's good action at the same event
+        self.assertIn('carry_forward', kinds)              # what happened after it
+        self.assertIn('finish', kinds)
+        phases = {n['phase'] for n in self.seq.nodes}
+        self.assertTrue({'creation', 'finish'} <= phases)
+        self.assertTrue({'decisive', 'development'} & phases)
+
+    def test_the_moments_are_distinct_in_time_order_and_keep_the_finish(self):
+        ts = [g['t'] for g in self.chosen]
+        self.assertEqual(ts, sorted(ts))
+        self.assertGreaterEqual(len(self.chosen), 2)
+        prim = [g['primary']['kind'] for g in self.chosen]
+        self.assertEqual(len(prim), len(set(prim)))
+        self.assertTrue(any(m['kind'] == 'finish' for g in self.chosen for m in g['members']))
+        self.assertTrue(any(g['phase'] == 'creation' for g in self.chosen))
+        for g in self.chosen:
+            self.assertNotEqual(min((m['tier'] for m in g['members']), key=gq.TIERS.index), 'ambiguous')
+
+    def test_both_sides_of_the_turnover_are_one_moment(self):
+        g = next(g for g in self.chosen if g['phase'] == 'creation')
+        self.assertEqual({m['side'] for m in g['members']}, {'scoring', 'conceding'})
+
+    def test_the_report_repeats_no_sentence(self):
+        sentences = []
+        for key in ('howStarted', 'howDeveloped', 'decisive', 'scoringWell', 'concedingImprove'):
+            sentences += [s for s in self.sec[key]]
+        self.assertEqual(len(sentences), len(set(sentences)))
+        for s in sentences:
+            self.assertNotIn(s, self.sec['overview'])
+
+    def test_no_identity_is_invented_and_no_gender_guessed(self):
+        text = ' '.join([self.sec['overview']]+[n['observed']+' '+(n['interpretation'] or '')+' '+(n['alternative'] or '')
+                                                 for n in self.seq.nodes])
+        self.assertIsNone(re.search(r'\b(he|she|his|her|him|hers)\b', text, re.I), text)
+        self.assertNotIn('A-?', text)
+        self.assertIn('B-08', text)                        # the named receiver the pass ran past
+
+    def test_no_technical_label_without_the_ball_seen(self):
+        for n in self.seq.nodes:
+            if n['category'] == 'TECHNICAL_EXECUTION_ERROR':
+                self.assertIn(n['tier'], ('observed', 'inferred'))
+
+    def test_an_exchange_before_the_turnover_is_not_judged(self):
+        # a challenge the scoring team won and lost straight back before its own turnover: context, not in the lists
+        early = dict(self.seq.nodes[0], id='x0', t=-.5, t0=-.5, t1=-.5, kind='challenge_won', side='scoring', phase='initial',
+                     category='SUCCESSFUL_TECHNICAL_ACTION', title='Ball won in a challenge', tier='observed',
+                     interpretation='Won the duel and came away with the ball (the early one).', pair=None, players=[])
+        seq = scenario()
+        seq.nodes.insert(0, early)
+        sec = seq.sections(seq.moments(4), 'intermediate', gq.POINTERS)
+        self.assertFalse([s for s in sec['scoringWell'] if 'the early one' in s])
+
+    def test_an_unseen_change_is_told_once(self):
+        # B has the ball, it goes out of sight, A has it next; the possession estimate puts the change in the gap
+        def ball(t):
+            if t < .6:
+                return (50, 30)
+            if t < 2.6:
+                return None
+            if t <= 5.0:
+                return (lerp((62, 30), (80, 31), 2.6, 5.0)(t)[0]+.3, 31)
+            if t <= 5.6:
+                return (80.3+(t-5.0)*25.0, 32)
+            return (104.8, 33.5)
+        att = lambda t: (62, 30) if t < 2.6 else lerp((62, 30), (80, 31), 2.6, 5.0)(t)      # noqa: E731
+        F = frames(0, 7, {'b1': ('B', 'PLAYER', still((49.8, 30))), 'a1': ('A', 'PLAYER', att),
+                          'k': ('B', 'GOALKEEPER', still((103, 34)))}, ball)
+        seq = gq.Sequence(Data(), None, Goal('A', strike=5.0), 0.0, 5.0, frames=F, strike=5.0,
+                          attack={'kind': 'turnover', 't0': 1.6, 'gain': {}})
+        seq.build()
+        self.assertEqual((seq.creation or {}).get('kind'), 'change')
+        sec = seq.sections(seq.moments(4), 'intermediate', gq.POINTERS)
+        self.assertEqual(len(sec['howStarted']), len(set(sec['howStarted'])))
+        self.assertEqual(sum(any(w in s for w in ('not visible', "n't visible", 'out of sight')) for s in sec['howStarted']),
+                         len(sec['howStarted']))
+        self.assertLessEqual(len(sec['howStarted']), 2)                          # the two sides of one change, once each
+        self.assertNotIn('won the ball (', sec['overview'])
+
+    def _free_kick(self, ball_speed=0.0):
+        """a1 stands at the ball 25 m from goal for 6 s (the ball still, or rolling at ball_speed), then strikes it in."""
+        def spot(t):
+            return (80.0+ball_speed*min(t, 6.0), 34.0)
+
+        def ball(t):
+            if t <= 6.0:
+                return (spot(t)[0]+.3, 34.0)
+            if t <= 7.0:
+                return (spot(6.0)[0]+.3+(t-6.0)*24.0, 34.0)                     # the strike
+            return (104.8, 34.0)
+        F = frames(0, 8, {'a1': ('A', 'PLAYER', spot), 'b1': ('B', 'PLAYER', still((90, 33))), 'b2': ('B', 'PLAYER', still((90, 35))),
+                          'k': ('B', 'GOALKEEPER', still((103, 34)))}, ball)
+        seq = gq.Sequence(Data(), None, Goal('A', strike=6.0), 0.0, 6.0, frames=F, strike=6.0,
+                          name=lambda k: {'a1': 'A-10'}.get(k, 'a player'))
+        seq.build()
+        return seq
+
+    def test_a_goal_from_a_dead_ball_is_a_set_piece_not_a_ball_kept(self):
+        seq = self._free_kick()
+        self.assertEqual((seq.creation or {}).get('kind'), 'restart')
+        kinds = {n['kind'] for n in seq.nodes}
+        self.assertIn('set_piece', kinds)
+        self.assertNotIn('kept_ball', kinds)
+        fin = next(n for n in seq.nodes if n['kind'] == 'finish')
+        self.assertEqual(fin['title'], 'Scored from the set piece')
+        chosen = seq.moments(4)
+        self.assertEqual([g['primary']['kind'] for g in chosen], ['set_piece', 'finish'])
+        sec = seq.sections(chosen, 'intermediate', gq.POINTERS)
+        self.assertIn('set piece', sec['overview'])
+        self.assertTrue(sec['concedingImprove'][0].startswith('How the set piece was given away is not visible'))
+
+    def test_a_slow_dribble_is_not_a_dead_ball(self):
+        seq = self._free_kick(ball_speed=1.6)
+        self.assertNotEqual((seq.creation or {}).get('kind'), 'restart')
+        self.assertNotIn('set_piece', {n['kind'] for n in seq.nodes})
+
+    def test_an_unseen_ball_gives_no_ball_actions(self):
+        F = frames(0, 7, {'a1': ('A', 'PLAYER', lerp((40, 30), (60, 30), 0, 6)), 'b1': ('B', 'PLAYER', still((70, 30)))},
+                   lambda t: None)
+        seq = gq.Sequence(Data(), None, Goal('A', strike=6.0), 0.0, 6.0, frames=F, strike=6.0)
+        seq.build()
+        self.assertFalse([e for e in seq.ev if e['kind'] != 'shot'])
+        self.assertEqual(seq.moments(4), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

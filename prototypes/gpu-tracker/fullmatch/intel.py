@@ -41,6 +41,8 @@ def _stamps(folder):
     asm = Path(folder)/'assembly'
     files = [asm/'match.json', asm/'possession.json', asm/match_corrections.FILE, asm/ht.FILE, asm/'intel'/gamestate.FILE]
     files += sorted((asm/'intel').glob('persons-*.json'))
+    files += sorted((asm/'identity').glob('evidence-*.json'))
+    files += sorted((asm/'identity').glob('numbers-*.json'))
     return tuple((str(p), _stamp(p)) for p in files)
 
 
@@ -66,14 +68,40 @@ def people_fingerprint(auto, items):
     return hashlib.sha256(json.dumps([auto.get('fingerprint'), keep], sort_keys=True).encode()).hexdigest()[:16]
 
 
+def identity_evidence(folder, video, progress=None):
+    """The match's identity evidence (fullmatch/reid: crops read from the video, the match's own appearance model):
+    the stored one when it exists (no video needed), else made from the video; None without either or when it cannot
+    be made (the people are then found as before V2). The people's cache is keyed by the stored evidence
+    (persons.latest), so a match that has evidence always uses it. The evidence carries the players' shirt numbers
+    (reid/numbers.py) when they are stored or can be read from the video (a minute or two the first time)."""
+    from . import reid
+    from .reid import numbers
+    say = progress or (lambda f, text: None)
+    if not reid.ENABLED:
+        return None
+    stored = reid.load(folder)
+    if stored is None:
+        if not reid.BUILD or not video or not Path(video).is_file():
+            return None
+        try:
+            stored = reid.cached(folder, video, progress=lambda f, text: say(.8*f, text))
+        except Exception as error:       # an improvement, never a requirement of the match
+            print(f'identity evidence not made: {error}', flush=True)
+            return None
+    return numbers.attach(folder, stored, video=video, build_missing=reid.BUILD,
+                          progress=lambda f, text: say(.8+.2*f, text))
+
+
 def build(folder, video=None, progress=None):
     """Every stage made and cached; returns the snapshot."""
     folder = Path(folder)
     say = progress or (lambda f, text: None)
     say(.02, 'Reading the match data (about a minute the first time)')
-    data = load_data(folder, progress=lambda i, n: say(.02+.5*i/max(1, n), 'Reading the match data'))
-    say(.55, 'Finding the people and their places')
-    persons.cached(folder, data=data)
+    data = load_data(folder, progress=lambda i, n: say(.02+.36*i/max(1, n), 'Reading the match data'))
+    say(.4, "Learning what this match's players look like and reading their shirt numbers (about 7 minutes the first time)")
+    evidence = identity_evidence(folder, video, progress=lambda f, text: say(.4+.35*f, text))
+    say(.76, 'Finding the people and their places')
+    persons.cached(folder, data=data, evidence=evidence)
     say(.8, 'Recognising stoppages, restarts and goals')
     snap = snapshot(folder, video=video, data=data, make_state=True)
     say(1.0, 'Ready')
@@ -151,6 +179,7 @@ def effective(folder):
 
 def aliases_of(people):
     aliases = {f: pid for f, pid in people['person'].items() if pid != f}
+    aliases.update(people.get('anonymous') or {})        # the anonymous tracks given a place (persons.ANON_ADOPT)
     teams = {pid: p['team'] for pid, p in people['people'].items() if p.get('team') in ('A', 'B')}
     return aliases, set(people['excluded']), teams
 

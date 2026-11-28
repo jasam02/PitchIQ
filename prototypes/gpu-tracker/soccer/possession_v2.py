@@ -785,11 +785,12 @@ def _viterbi(Lk, P, init):
     return path
 
 
-def decode(T, M, live, mod, starts=None, S=None):
+def decode(T, M, live, mod, starts=None, S=None, viterbi=True):
     """(post, path): per frame the probability of each state and the most likely sequence, over the frames where live
     is True, in sequences broken where live is False, at camera cuts (when cut_reset) and where consecutive frames are
     more than max_dt apart. starts: {frame index: team index or None}, the restarting team of a sequence that begins
-    there (the init_restart prior mirrored to it); other sequences begin from init_unknown."""
+    there (the init_restart prior mirrored to it); other sequences begin from init_unknown. viterbi=False leaves the
+    path at -1 (the estimate reads the probabilities only)."""
     S = dict(DEFAULTS, **(S or {}))
     n = T['n']
     post = np.full((n, NS), np.nan)
@@ -820,7 +821,8 @@ def decode(T, M, live, mod, starts=None, S=None):
             common = len(set(round(float(min(dt[i], S['max_dt'])), 3) for i in idx)) == 1
             P = Ps[0] if common else Ps
             post[idx] = _forward_backward(Lk, P, init)
-            path[idx] = _viterbi(Lk, P, init)
+            if viterbi:
+                path[idx] = _viterbi(Lk, P, init)
     return post, path
 
 
@@ -1183,13 +1185,28 @@ def analyse(result, stoppages=None, settings=None, params=None, restarts=None, l
     the posterior, the Viterbi path, the classes, their aux arrays and the ball's observation states. stoppages
     (intervals [{'t0', 't1'}]) break the timeline and are left out; live_code (per frame, label()'s convention) replaces
     them when given; restarts {time: 'A'|'B'} start the sequence after a stoppage with that team as a prior."""
+    p = _analyse_parts(result, stoppages, settings, params, restarts, live_code)
+    return p['T'], p['out'], p['post'], p['path'], p['M'], p['aux'], p['bst']
+
+
+def _goal_ends(result):
+    """(team defending the left goal, team defending the right goal) of a result's tactical goalEnds, either None."""
     ends = (result.get('tactical') or {}).get('goalEnds') or {}
     left, right = ends.get('left'), ends.get('right')
     if left in TEAMS and right not in TEAMS:
         right = TEAMS[1-TEAMS.index(left)]
     elif right in TEAMS and left not in TEAMS:
         left = TEAMS[1-TEAMS.index(right)]
-    T = resolve(table(result), ends=(left, right) if left in TEAMS and right in TEAMS and left != right else None, S=settings)
+    if left in TEAMS and right in TEAMS and left != right:
+        return left, right
+    return None, None
+
+
+def _analyse_parts(result, stoppages=None, settings=None, params=None, restarts=None, live_code=None):
+    """analyse()'s work, with the frames decoded (`decoded`) and the sequence starts (`starts`) the estimate decodes
+    again over."""
+    left, right = _goal_ends(result)
+    T = resolve(table(result), ends=(left, right) if left is not None else None, S=settings)
     M, aux = classes(T, settings)
     codes = stoppage_codes(T, stoppages) if live_code is None else np.asarray(live_code, np.int8)
     decoded = (codes == -1) | (codes == POSSIBLE)
@@ -1204,18 +1221,368 @@ def analyse(result, stoppages=None, settings=None, params=None, restarts=None, l
     post, path = decode(T, M, decoded, model(params), starts=starts, S=settings)
     out = label(T, post, path, M, aux, codes, settings)
     bst, _, _ = ball_states(T)
-    return T, out, post, path, M, aux, bst
+    return {'T': T, 'out': out, 'post': post, 'path': path, 'M': M, 'aux': aux, 'bst': bst, 'decoded': decoded, 'starts': starts}
 
 
 def compute(result, stoppages=None, settings=None, params=None, restarts=None):
     """The record of one result (a Segment run): its frames decoded as one timeline, broken at the given stoppages
     (intervals [{'t0', 't1'}]: in Segment mode the dead-ball spells of the run's possession record, which possession-4
     measured at dead precision .98 on Metrica) and at camera cuts; restarts {time: 'A'|'B'} start the sequence after a
-    stoppage with that team as a prior. Returns the record (record()), with source notes."""
-    T, out, post, path, M, aux, bst = analyse(result, stoppages, settings, params, restarts)
+    stoppage with that team as a prior. Returns the record (record()), with source notes and the estimate (estimate():
+    in a Segment run it travels inside the record)."""
+    p = _analyse_parts(result, stoppages, settings, params, restarts)
+    T, out, post, path, M, bst = p['T'], p['out'], p['post'], p['path'], p['M'], p['bst']
     rec = record(T, out, post, path, M, bst, settings=settings)
     rec['source'] = {'kind': 'segment', 'state': "the run's dead-ball spells" if stoppages else 'none (no stoppages known)',
                      'people': 'segment identities'}
     if not stoppages:
         rec['notes'].insert(0, 'No stoppage is known for this run: every frame counts as live play.')
+    post_est = estimate_posterior(T, M, p['decoded'], starts=p['starts'], settings=settings, params=params)
+    left, _ = _goal_ends(result)
+    rec['estimate'] = estimate(T, out, estimate_frames(out, post_est), rec, attack=attack_sign(T, left=left), halves=())
     return rec
+
+
+# ================================================================================================= the estimate
+# The record names a team only where the model is sure (min_posterior), and its shares leave the rest of in-play time
+# out. The ESTIMATE gives every second of in-play time to team A, team B or neither (a duel or a loose ball: the middle
+# figure of a broadcast's "45 / 15 / 40"): named time counts as named (contested and free as neither), and unresolved
+# time is split by the probabilities of a second forward-backward pass over the same evidence whose rates of change are
+# the ones measured on Metrica (GENERATOR without RATE_SCALE). The decoding's faster rates make a hidden ball forget its
+# team within a second or two (right for naming frames, which must be sure), so over a long gap they drift toward the
+# model's even split; the measured rates carry the team across a gap as play does. Checked on 2026-11-23 by hiding the
+# ball in random 2-10 s windows of 15% of live play and decoding again: of the hidden time the full decode had named,
+# BAR-RMA came out 28.6 / 4.6 / 66.9 (A / neither / B) against 30.1 / 4.8 / 65.0 named, the amateur Veo match 60.2 /
+# 6.7 / 33.1 against 60.8 / 5.9 / 33.3 (with the decoding's own rates 36.4 / 6.5 / 57.0 and 46.8 / 8.4 / 44.8). It is
+# not checked against real possession figures: an estimate, and the page says so.
+ESTIMATE_VERSION = 1
+ESTIMATE_PARAMS = {'rate_scale': 1.0}
+ESTIMATE_MIN_LIVE = 30.0      # s of in-play time a range needs for estimated percentages
+ESTIMATE_LEVELS = ((.70, 'solid'), (.45, 'rough'))   # resolved share of in-play time -> how firm the estimate is (else 'very rough')
+SPELL_MIN_S = 1.0             # s: a spell shorter than this is not counted
+SPELL_GAP_S = 3.0             # s: a possession spell runs on through unresolved time this short (a longer gap ends it)
+SUSTAINED_S = 15.0            # s: a spell this long or longer is a sustained possession
+PLACE_GAP_S = 2.0             # s: a frame without a ball position takes the nearest one this close in time (the thirds)
+PERIOD_MINUTES = 15           # the match clock's periods
+ZONES = ('defensive', 'middle', 'attacking')
+NEITHER = 'neither'
+ESTIMATE_METHOD = ('Every second of in-play time goes to a team or to neither (a duel or a loose ball). The time the '
+                   'tracking resolved counts as resolved; the unresolved time is shared out by how likely each team was '
+                   'to have the ball then, judged from the play before and after it at the rates at which possession '
+                   'changes in real matches. Stoppages, half-time and possible stoppages are left out.')
+
+
+def estimate_posterior(T, M, live, starts=None, settings=None, params=None):
+    """The estimate's per-frame state probabilities: decode() again with the measured rates of change (ESTIMATE_PARAMS)
+    over the same frames and sequences, without a Viterbi path."""
+    p = dict(params or {})
+    p.update(ESTIMATE_PARAMS)
+    post, _ = decode(T, M, live, model(p), starts=starts, S=settings, viterbi=False)
+    return post
+
+
+def _stationary():
+    """The model's long-run share of A, B and neither (the measured rates): for a frame without probabilities."""
+    G = np.asarray(GENERATOR, float)
+    pi = np.linalg.lstsq(np.vstack([G.T, np.ones(NS)]), np.r_[np.zeros(NS), 1.0], rcond=None)[0]
+    pi = np.clip(pi, 0.0, None)
+    v = np.array([pi[A], pi[B], pi[CA]+pi[CB]+pi[FA]+pi[FB]])
+    return v/v.sum()
+
+
+def estimate_frames(out, post_est):
+    """(n x 3) per frame the estimate's share of A, B and neither: a named frame counts as named (contested and free as
+    neither), an unresolved one as the estimate's probabilities (post_est), every other frame (excluded) as nothing."""
+    code = np.asarray(out['code'])
+    soft = np.zeros((len(code), 3))
+    soft[code == 0, 0] = 1.0
+    soft[code == 1, 1] = 1.0
+    soft[(code == 2) | (code == 3), 2] = 1.0
+    unk = np.flatnonzero(code == 4)
+    if len(unk):
+        p = np.asarray(post_est, float)[unk]
+        v = np.stack([p[:, A], p[:, B], p[:, CA]+p[:, CB]+p[:, FA]+p[:, FB]], axis=1)
+        s = v.sum(axis=1)
+        ok = np.isfinite(s) & (s > 0)
+        v = np.where(ok[:, None], v/np.where(ok, s, 1.0)[:, None], _stationary()[None, :])
+        soft[unk] = v
+    return soft
+
+
+def attack_sign(T, periods=None, left=None):
+    """Per frame +1 where team A attacks the right goal (pitch x = length), -1 where it attacks the left one, 0 where
+    that is not known: from the match's periods ({'start', 'end', 'attacksRight'}) when given, else from the team
+    defending the left goal (`left`) over the whole timeline."""
+    t = T['t']
+    out = np.zeros(T['n'], np.int8)
+    if periods:
+        for p in periods:
+            ar = p.get('attacksRight')
+            if ar not in TEAMS or not _num(p.get('start')) or not _num(p.get('end')):
+                continue
+            a = int(np.searchsorted(t, float(p['start'])-1e-9))
+            b = int(np.searchsorted(t, float(p['end'])+1e-9, side='right'))
+            out[a:b] = 1 if ar == 'A' else -1
+    elif left in TEAMS:
+        out[:] = 1 if left == 'A' else -1
+    return out
+
+
+def ball_x(T, max_gap=PLACE_GAP_S):
+    """Per frame the ball's pitch x (metres from the left goal line): the tracker's own position where it has one, else
+    the nearest one within max_gap seconds, else NaN."""
+    x = np.asarray(T['bx'], float)
+    ok = np.isfinite(x)
+    if ok.all() or not ok.any():
+        return x.copy()
+    t = np.asarray(T['t'], float)
+    idx = np.flatnonzero(ok)
+    j = np.searchsorted(t[idx], t)
+    prev = idx[np.clip(j-1, 0, len(idx)-1)]
+    nxt = idx[np.clip(j, 0, len(idx)-1)]
+    dp, dn = np.abs(t-t[prev]), np.abs(t[nxt]-t)
+    near = np.where(dp <= dn, prev, nxt)
+    fill = np.where(np.minimum(dp, dn) <= max_gap, x[near], np.nan)
+    return np.where(ok, x, fill)
+
+
+def _zone_of(x, sign, team, length):
+    """Per frame the third of pitch x in `team`'s (index) attacking frame: 0 its defensive third, 1 the middle, 2 its
+    attacking third; -1 where the place or the direction is not known."""
+    s = np.asarray(sign) if team == 0 else -np.asarray(sign)
+    xa = np.where(s > 0, x, length-x)
+    z = np.where(xa < length/3.0, 0, np.where(xa < 2.0*length/3.0, 1, 2))
+    return np.where(np.isfinite(x) & (s != 0), z, -1)
+
+
+def _whole(values):
+    """Whole percentages of the values that add up to 100 (largest remainder)."""
+    v = np.maximum(np.asarray(values, float), 0.0)
+    tot = float(v.sum())
+    if tot <= 0:
+        return [0]*len(v)
+    p = 100.0*v/tot
+    base = np.floor(p+1e-9).astype(int)
+    order = np.argsort(-(p-base), kind='stable')
+    base[order[:max(0, 100-int(base.sum()))]] += 1
+    return [int(b) for b in base]
+
+
+def _level(resolved):
+    for threshold, name in ESTIMATE_LEVELS:
+        if resolved >= threshold:
+            return name
+    return 'very rough'
+
+
+def _share_block(sec, total, named):
+    """The estimate's shares of A, B and neither from their seconds over `total` seconds in play, `named` of them
+    resolved: percentages (to the tenth), whole percentages that add up to 100, the resolved share and its level; no
+    percentages (insufficient) under ESTIMATE_MIN_LIVE seconds."""
+    sec = np.asarray(sec, float)
+    keys = ('A', 'B', NEITHER)
+    out = {'live': round(float(total), 2), 'seconds': {k: round(float(s), 2) for k, s in zip(keys, sec)}}
+    if total < ESTIMATE_MIN_LIVE or sec.sum() <= 0:
+        out.update(percent=None, whole=None, resolved=None, level=None, insufficient=True)
+        return out
+    resolved = float(named)/float(total)
+    out.update(percent={k: round(float(100.0*s/sec.sum()), 1) for k, s in zip(keys, sec)}, whole=dict(zip(keys, _whole(sec))),
+               resolved=round(resolved, 3), level=_level(resolved), insufficient=False)
+    return out
+
+
+def _shares(soft, w, live, named, sel):
+    m = live & sel
+    sec = (soft[m]*w[m, None]).sum(axis=0) if m.any() else np.zeros(3)
+    return _share_block(sec, float(w[m].sum()), float(w[m & named].sum()))
+
+
+def match_periods(halves):
+    """The match clock's periods of PERIOD_MINUTES from each half's start: {'half', 'from', 'to', 'plus', 't0', 't1'}
+    (minutes of the match clock, source seconds). A regular half is 0-15, 15-30 and 30-45, its last period taking the
+    stoppage time ('plus'); a third and a fourth period (extra time) are 90-105 and 105-120; a shorter half (youth
+    football) ends its last period at its own last minute."""
+    out = []
+    step = 60.0*PERIOD_MINUTES
+    for h, half in enumerate(halves or ()):
+        s, e = float(half['t0']), float(half['t1'])
+        if not e > s:
+            continue
+        base, nominal = (45*h, 45) if h < 2 else (90+15*(h-2), 15)
+        length = (e-s)/60.0
+        k = 0
+        while s+step*k < e-1e-6:
+            last = (k+1)*PERIOD_MINUTES >= nominal or s+step*(k+1) >= e-30.0
+            a, b = s+step*k, (e if last else s+step*(k+1))
+            plus = last and length > nominal+.5
+            to = base+nominal if plus else base+min((k+1)*PERIOD_MINUTES, max(k*PERIOD_MINUTES+1, int(math.ceil(length-1e-9))))
+            out.append({'half': h, 'from': base+k*PERIOD_MINUTES, 'to': int(to), 'plus': bool(plus), 't0': round(a, 3), 't1': round(b, 3)})
+            if last:
+                break
+            k += 1
+    return out
+
+
+def _territory(soft, w, live, sel, x, sign, length):
+    """Where each team had the ball under the estimate: its possession seconds with the ball in its own defensive third,
+    the middle third and its attacking third (the ball's place, or the nearest one within PLACE_GAP_S), how much of its
+    possession time has a known place, and the field tilt: each team's share of the two teams' attacking-third
+    possession (None under 10 s of it)."""
+    m = live & sel
+    out, att = {}, {}
+    for k, team in enumerate(TEAMS):
+        z = _zone_of(x, sign, k, length)
+        wk = w*soft[:, k]
+        total = float(wk[m].sum())
+        sec = [float(wk[m & (z == q)].sum()) for q in range(3)]
+        placed = sum(sec)
+        out[team] = {'seconds': {zn: round(s, 2) for zn, s in zip(ZONES, sec)}, 'placed': round(placed, 2), 'total': round(total, 2),
+                     'share': ({zn: round(s/placed, 3) for zn, s in zip(ZONES, sec)} if placed >= ESTIMATE_MIN_LIVE/3 else None)}
+        att[team] = sec[2]
+    both = att['A']+att['B']
+    out['tilt'] = {'A': round(att['A']/both, 3), 'B': round(att['B']/both, 3)} if both >= 10.0 else None
+    return out
+
+
+def _turnovers(changes, T, x, sign, length, lo=None, hi=None):
+    """Where each team won the ball (the record's changes of possession, the ball's place where it was won, in the
+    winner's attacking frame) and where each lost it (the loser's last touch, in its own frame); a place or direction
+    that is not known counts as 'unknown'. Changes won in [lo, hi)."""
+    t = T['t']
+    won = {team: [0, 0, 0, 0] for team in TEAMS}
+    lost = {team: [0, 0, 0, 0] for team in TEAMS}
+    high = {team: 0 for team in TEAMS}
+    for c in changes or ():
+        winner, loser, tw = c.get('to'), c.get('from'), c.get('wonAt')
+        if winner not in TEAMS or loser not in TEAMS or not _num(tw):
+            continue
+        if (lo is not None and tw < lo) or (hi is not None and tw >= hi):
+            continue
+        tl = c['lostAt'] if _num(c.get('lostAt')) else tw
+        for table, team, when in ((won, winner, tw), (lost, loser, tl)):
+            i = int(np.clip(np.searchsorted(t, when), 0, max(0, len(t)-1)))
+            z = int(_zone_of(x[i:i+1], sign[i:i+1], TEAMS.index(team), length)[0]) if len(t) else -1
+            table[team][z if z >= 0 else 3] += 1
+        if c.get('confidence') == 'high':
+            high[winner] += 1
+
+    def fmt(v):
+        return {zn: n for zn, n in zip(ZONES+('unknown',), v)} | {'total': int(sum(v))}
+    return {'won': {k: fmt(v) | {'high': high[k]} for k, v in won.items()}, 'lost': {k: fmt(v) for k, v in lost.items()}}
+
+
+def _spells(runs, lo=None, hi=None, top=3):
+    """Possession spells from the record's runs (t0, t1, code): a team's named time, running on through unresolved time
+    up to SPELL_GAP_S (a longer gap, any other code or a hole in the frames ends it); spells under SPELL_MIN_S are not
+    counted. Per team: how many, how many lasted SUSTAINED_S or more, the longest `top` ({'t0', 't1', 'seconds'}) and
+    the mean length."""
+    spells = []
+    cur = None          # [team code, t0, end of its last named run, unresolved seconds since]
+    prev = None
+
+    def close():
+        if cur is not None and cur[2]-cur[1] >= SPELL_MIN_S:
+            spells.append((cur[0], cur[1], cur[2]))
+    for t0, t1, c in runs:
+        if lo is not None:
+            t0 = max(t0, lo)
+        if hi is not None:
+            t1 = min(t1, hi)
+        if t1 <= t0:
+            continue
+        if prev is not None and t0-prev > .5:
+            close()
+            cur = None
+        prev = t1
+        if c in (0, 1):
+            if cur is not None and cur[0] == c and cur[3] <= SPELL_GAP_S:
+                cur[2], cur[3] = t1, 0.0
+            else:
+                close()
+                cur = [c, t0, t1, 0.0]
+        elif c == 4 and cur is not None:
+            cur[3] += t1-t0
+            if cur[3] > SPELL_GAP_S:
+                close()
+                cur = None
+        else:
+            close()
+            cur = None
+    close()
+    out = {}
+    for k, team in enumerate(TEAMS):
+        mine = sorted((s for s in spells if s[0] == k), key=lambda s: s[1]-s[2])
+        out[team] = {'count': len(mine), 'sustained': sum(1 for s in mine if s[2]-s[1] >= SUSTAINED_S),
+                     'meanSeconds': round(float(np.mean([s[2]-s[1] for s in mine])), 1) if mine else None,
+                     'longest': [{'t0': round(s[1], 2), 't1': round(s[2], 2), 'seconds': round(s[2]-s[1], 1)} for s in mine[:top]]}
+    return out
+
+
+def estimate_runs(T, soft, timeline):
+    """The estimate per run of a record's timeline (its columns): the shares of A and of B in whole percent (neither is
+    the rest), the time-weighted mean over the run's frames; -1 for a run that is not in play."""
+    t0 = np.asarray(timeline['t0'], float)
+    n = len(t0)
+    if not n or not T['n']:
+        return {'a': [], 'b': []}
+    w = weights(T)
+    k = np.clip(np.searchsorted(t0, T['t'], side='right')-1, 0, n-1)
+    sa = np.bincount(k, weights=w*soft[:, 0], minlength=n)
+    sb = np.bincount(k, weights=w*soft[:, 1], minlength=n)
+    sn = np.bincount(k, weights=w*soft[:, 2], minlength=n)
+    tot = sa+sb+sn
+    live = np.isin(np.asarray(timeline['state']), LIVE_CODES) & (tot > 0)
+    div = np.where(tot > 0, tot, 1.0)
+    a = np.where(live, np.rint(100*sa/div), -1).astype(int)
+    b = np.where(live, np.rint(100*sb/div), -1).astype(int)
+    b = np.where(live & (a+b > 100), 100-a, b)
+    return {'a': a.tolist(), 'b': b.tolist()}
+
+
+def estimate_range(record, runs, lo=None, hi=None):
+    """The estimate's shares over [lo, hi) from a record's timeline and its estimate runs (estimate_runs): each run's
+    in-play time clipped to the range, split by the run's shares."""
+    c = record['timeline']
+    t0, t1 = np.asarray(c['t0'], float), np.asarray(c['t1'], float)
+    a, b = np.asarray(runs['a'], float), np.asarray(runs['b'], float)
+    if len(a) != len(t0):
+        raise ValueError('the estimate runs do not match the record timeline')
+    st = np.asarray(c['state'])
+    ov = np.clip(np.minimum(t1, np.inf if hi is None else hi)-np.maximum(t0, -np.inf if lo is None else lo), 0.0, None)
+    d = ov*((a >= 0) & np.isin(st, LIVE_CODES))
+    sec = [float((d*a).sum()/100.0), float((d*b).sum()/100.0), float((d*(100.0-a-b)).sum()/100.0)]
+    return _share_block(sec, float(d.sum()), float((d*np.isin(st, (0, 1, 2, 3))).sum()))
+
+
+def estimate(T, out, soft, rec, attack=None, halves=None):
+    """The estimate of a decoded timeline (see the head of this section), for the record `rec` made from it: over the
+    whole range, each half and each period of the match clock the shares of A, B and neither (`shares`); where each team
+    had the ball (`territory`: thirds, field tilt) and where it won and lost it (`turnovers`) when the attacking
+    directions are known (attack: attack_sign()); its possession spells (`spells`); and per run of the record's
+    timeline the shares (`runs`: ranges, and the team shape's phases)."""
+    n = T['n']
+    code = np.asarray(out['code'])
+    w = weights(T)
+    t = T['t']
+    live = np.isin(code, LIVE_CODES)
+    named = np.isin(code, (0, 1, 2, 3))
+    sign = np.zeros(n, np.int8) if attack is None else np.asarray(attack, np.int8)
+    x = ball_x(T)
+    L = float(T.get('length') or LENGTH)
+    runs = [(r0, r1, c) for r0, r1, c, _ in runs_of(rec)]
+    halves = list(rec.get('halves') or ()) if halves is None else list(halves)
+
+    def block(lo=None, hi=None):
+        sel = np.ones(n, bool) if lo is None else (t >= lo) & (t < hi)
+        return {'shares': _shares(soft, w, live, named, sel), 'territory': _territory(soft, w, live, sel, x, sign, L),
+                'turnovers': _turnovers(rec.get('changes'), T, x, sign, L, lo, hi), 'spells': _spells(runs, lo, hi)}
+    directions = bool((sign[live] != 0).any()) if live.any() else False
+    notes = []
+    if not directions:
+        notes.append('The attacking directions are not known, so where each team had the ball is not worked out.')
+    return {'version': ESTIMATE_VERSION, 'method': ESTIMATE_METHOD, 'match': block(), 'directions': directions,
+            'halves': [{'name': h['name'], 't0': h['t0'], 't1': h['t1']} | block(float(h['t0']), float(h['t1'])) for h in halves],
+            'periods': [p | {'shares': _shares(soft, w, live, named, (t >= p['t0']) & (t < p['t1']))} for p in match_periods(halves)],
+            'rules': {'minLive': ESTIMATE_MIN_LIVE, 'levels': [list(x_) for x_ in ESTIMATE_LEVELS], 'spellGap': SPELL_GAP_S,
+                      'sustained': SUSTAINED_S, 'placeGap': PLACE_GAP_S, 'periodMinutes': PERIOD_MINUTES},
+            'runs': estimate_runs(T, soft, rec['timeline']), 'notes': notes}

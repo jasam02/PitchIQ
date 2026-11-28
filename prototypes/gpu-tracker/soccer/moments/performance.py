@@ -32,16 +32,28 @@ share of situations the rule calls good, never a comparison with professional nu
 fact and never scored. A beginner team is not judged against formation discipline: the development band rates
 spreading out, going to the ball with help, someone staying back and getting back after losing the ball.
 
+THE WORDS. The narrative (a category's summary, why, positives, concerns, pointers and example texts; the overview's
+text and items) reads like a coach reviewing the video, written through voice.py: how consistently in words
+(voice.often of the score, the weighted share), what the team did well and where it went wrong in football terms (the
+reasons of its decided situations: _reason, WORDS), the clearest times to watch, one practical thing to work on,
+tentative wording for a low-confidence rating and a plain 'too few clear situations' when there is no rating; a goal
+named as evidence in words by its finding's type (GOAL_WORDS), its players named as voice.Ref names them. No count,
+distance, share or raw player label: the numbers stay where a coach who wants them looks, in whyDetail (counts,
+weighting, the 80% range and the rule), examples[].detail, overview.detail, the metrics, the confidence record and the
+category's goals.
+
 Not measured (no data for it): passes and passing decisions, body orientation, communication, pressing triggers,
 effort or intent; areas the camera did not show are never judged.
 """
 import math
+from collections import Counter
 
 import numpy as np
 
 from . import context as cx
 from . import geometry as geo
 from . import overlay as ov
+from . import voice as vc
 from .detectors import common as cm
 from .detectors import pressure as pr
 
@@ -159,30 +171,360 @@ RELEVANCE = {
                  'attacking_support': .9, 'transitions': 1.0, 'positional_coordination': .9, 'pressing_cover': 1.0},
 }
 POINTERS = {
-    'team_shape': {'development': 'Spread out when we have the ball, come closer together when we lose it.',
+    'team_shape': {'development': 'Spread out towards the touchlines when we have the ball, come closer together when we lose it.',
                    'intermediate': 'Without the ball, keep the back line and midfield close together; with it, use the width.',
-                   'advanced': 'Compact block without the ball (short distances between units); width and depth with it.'},
-    'defensive_organisation': {'development': 'When they have the ball, get between the ball and our goal.',
+                   'advanced': 'Without the ball, keep the block compact, the back line close to the midfield; with it, give the '
+                               'team width and depth.'},
+    'defensive_organisation': {'development': 'When they have the ball, get goal-side, between the ball and our goal.',
                                'intermediate': 'Get goal-side quickly and keep the middle closed when the ball comes near our goal.',
-                               'advanced': 'Numbers behind the ball and the central lane closed before pressing outward.'},
-    'team_balance': {'development': 'When we attack, someone stays back.',
+                               'advanced': 'Get numbers behind the ball and close the central lane before pressing outward.'},
+    'team_balance': {'development': 'When we attack, someone stays back goal-side of the ball.',
                      'intermediate': 'Keep two players behind the ball while attacking, one of them central.',
-                     'advanced': 'Rest defence: numbers and a central screen behind the ball before committing players forward.'},
-    'ball_control': {'development': 'Keep the ball with a team-mate close by.',
+                     'advanced': 'Set the rest defence, with a central screen behind the ball, before committing players forward.'},
+    'ball_control': {'development': 'Keep the ball with a team-mate close by and pass to them when you are pressed.',
                      'intermediate': 'Keep the ball longer before risking it in our own half.',
-                     'advanced': 'Secure possession in the own half; take risks further up the pitch.'},
+                     'advanced': 'Secure the ball in our own half; take the risks further up the pitch.'},
     'attacking_support': {'development': 'Give the player with the ball someone to pass to.',
-                          'intermediate': 'Two open options around the ball carrier at all times.',
-                          'advanced': 'Support at different distances, including one forward option.'},
-    'transitions': {'development': 'Lose the ball: run back. Win the ball: go forward.',
-                    'intermediate': 'First reaction to a loss: press the ball or get goal-side within 5 seconds.',
+                          'intermediate': 'Make sure the player on the ball always has two open team-mates to pass to.',
+                          'advanced': 'Offer passes at different distances, always including one forward option.'},
+    'transitions': {'development': 'When the ball is lost, run back goal-side; when it is won, go forward.',
+                    'intermediate': 'When we lose the ball, press it or get goal-side within five seconds; when we win it, look '
+                                    'forward first.',
                     'advanced': 'Counter-press immediately or recover the inside line; after a regain, play forward first.'},
-    'positional_coordination': {'development': 'Find your own space: not everyone goes to the ball.',
-                                'intermediate': 'The back line moves together and stays level.',
-                                'advanced': 'Units move together relative to the ball, with distances kept between them.'},
-    'pressing_cover': {'development': 'When a team-mate goes to the ball, help behind them.',
-                       'intermediate': 'Second defender: behind and inside the first, on the way to goal.',
+    'positional_coordination': {'development': 'Find your own space: one or two press the ball, not everyone.',
+                                'intermediate': 'The back line moves together and stays level, and only one or two players '
+                                                'go to the ball.',
+                                'advanced': 'The back line and midfield move together relative to the ball, with the distances between '
+                                            'them kept.'},
+    'pressing_cover': {'development': 'One player presses the ball and the next one helps behind.',
+                       'intermediate': 'The second defender covers behind and inside the first, on the way to goal.',
                        'advanced': 'No press without a cover player on the line to goal.'},
+}
+
+# ---------------------------------------------------------------- the words (see the module doc: THE WORDS)
+# Per category: 'lead' (doing it well, after the team's name), 'scarce' (no rating: too few clear situations; str or by
+# band), 'keep' (by band: what to keep doing when nothing went wrong) and per REASON (_reason: what a decided situation's
+# measurements say): 'core' + 'ctx' (short and joinable: 'stayed compact' + 'without the ball'), 'say' (a full statement
+# after the team's name; str or by band), 'sub' (the kind of situation it happens in, when a category has several:
+# with or without the ball, after a loss or a gain...) and, for a concern, 'fix' (by band: the one practical thing to
+# work on); 'none' says that no lapse stood out. {T} is the team, {O} the opponents. No number anywhere: the numbers
+# stay in whyDetail and the examples' detail.
+WORDS = {
+    'team_shape': {
+        'lead': 'kept a good shape',
+        'none': 'No clear spell stood out where {T} lost their shape.',
+        'scarce': 'There were too few clear spells with most of {T} in view to judge their shape.',
+        'keep': {'development': 'Keep spreading out with the ball and coming back together when the team has lost the ball.',
+                 'intermediate': 'Keep that shape: the back line and midfield close together without the ball, the width '
+                                 'used with it.',
+                 'advanced': 'Keep the back line and midfield that compact without the ball, and keep the width in possession.'},
+        'reasons': {
+            'compact': {'core': 'stayed compact', 'ctx': 'without the ball', 'sub': 'opp',
+                        'say': 'stayed compact without the ball, short from the back line to the front'},
+            'wide': {'core': 'spread wide', 'ctx': 'with the ball', 'sub': 'own', 'say': 'spread wide when they had the ball'},
+            'long': {'core': 'got stretched from back to front', 'ctx': 'without the ball', 'sub': 'opp',
+                     'say': 'got stretched from back to front without the ball',
+                     'fix': {'development': 'When the team has lost the ball, everyone should come back closer together '
+                                            'instead of staying spread out.',
+                             'intermediate': 'When the ball goes back or is lost, the back line should step up and the front '
+                                             'players drop in, so the team stays short.',
+                             'advanced': 'Squeeze the block as the ball goes back: the back line steps up and the front line '
+                                         'drops in, so the distance from back to front stays short.'}},
+            'split': {'core': 'left a big space between the back line and midfield', 'ctx': 'without the ball', 'sub': 'opp',
+                      'say': 'left a big space between the back line and the midfield without the ball',
+                      'fix': {'development': 'The defenders should move up behind the midfielders so there is no big space '
+                                             'between them.',
+                              'intermediate': 'The back line should push up behind the midfield so no opponent can receive the '
+                                              'ball in the space between them.',
+                              'advanced': 'Keep the distance between the back line and the midfield short, so there is no room '
+                                          'to receive between the lines.'}},
+            'narrow': {'core': 'stayed narrow', 'ctx': 'with the ball', 'sub': 'own', 'say': 'stayed narrow when they had the ball',
+                       'fix': {'development': 'When the team has the ball, players should spread out towards both touchlines.',
+                               'intermediate': 'With the ball, the wide players should hold their positions near the '
+                                               'touchlines to stretch the opponents.',
+                               'advanced': 'In possession, keep width on both sides so the opponents have to spread their '
+                                           'block.'}},
+            'deep': {'core': 'got stretched long', 'ctx': 'with the ball', 'sub': 'own',
+                     'say': 'got stretched long when they had the ball, with the back line deep behind the attack',
+                     'fix': {'development': 'When the team attacks, the defenders should move up the pitch too.',
+                             'intermediate': 'When the team attacks, the back line should move up behind it so the team stays '
+                                             'connected.',
+                             'advanced': 'In possession, push the back line up behind the ball to keep the units connected.'}},
+        }},
+    'defensive_organisation': {
+        'lead': 'stayed organised when {O} attacked',
+        'none': 'No clear moment stood out where {T} were short of players goal-side.',
+        'scarce': 'There were too few clear {O} attacks on {T}\'s goal to judge how well {T} defended as a group.',
+        'keep': {'development': 'Keep getting goal-side whenever the other team attacks.',
+                 'intermediate': 'Keep getting back goal-side and keeping the centre closed.',
+                 'advanced': 'Keep the numbers behind the ball and the central lane closed.'},
+        'reasons': {
+            'back': {'core': 'got enough players goal-side', 'ctx': '',
+                     'say': 'got enough players goal-side of the ball when {O} attacked'},
+            'box': {'core': 'had enough bodies in the box', 'ctx': 'with the ball near goal', 'sub': 'box',
+                    'say': 'had enough players back in the penalty area when the ball came close to goal'},
+            'few': {'core': 'had too few players goal-side', 'ctx': 'with the ball in their own half',
+                    'say': 'had too few players goal-side with the ball in their own half',
+                    'fix': {'development': 'When the other team has the ball in our half, run back between the ball and our '
+                                           'goal.',
+                            'intermediate': 'When the opponents bring the ball into our half, the players ahead of it should '
+                                            'sprint back goal-side first.',
+                            'advanced': 'Get numbers behind the ball first: the players ahead of it recover goal-side before '
+                                        'anyone steps out to press.'}},
+            'open_middle': {'core': 'left the centre open', 'ctx': 'with the ball near goal',
+                            'say': 'left nobody covering the centre with the ball near their goal',
+                            'fix': {'development': 'When the ball is near our goal, someone always stays central, right in '
+                                                   'front of it.',
+                                    'intermediate': 'With the ball near our goal, keep a player central in front of it before '
+                                                    'anyone goes wide.',
+                                    'advanced': 'Close the central lane first when the ball is near the box, then press '
+                                                'outward.'}},
+            'box_short': {'core': 'were short of players in the box', 'ctx': 'with the ball near goal', 'sub': 'box',
+                          'say': 'had too few players in the penalty area when the ball came close to goal',
+                          'fix': {'development': 'When the ball is near our goal, everyone nearby gets back into the box to '
+                                                 'help.',
+                                  'intermediate': 'When the ball gets close to our goal, get players back into the penalty '
+                                                  'area.',
+                                  'advanced': 'With the ball near the box, recover into the penalty area and defend it with '
+                                              'numbers.'}},
+        }},
+    'team_balance': {
+        'lead': 'kept their balance when attacking',
+        'none': 'No clear attack left {T} short of cover behind the ball.',
+        'scarce': 'There were too few clear {T} attacks, with enough of the team in view, to judge the cover they left '
+                  'behind the ball.',
+        'keep': {'development': 'Keep leaving someone goal-side whenever the team attacks.',
+                 'intermediate': 'Keep two players behind the ball while attacking, one of them central.',
+                 'advanced': 'Keep the rest defence and its central screen in place as players join the attack.'},
+        'reasons': {
+            'cover': {'core': 'kept cover behind the attack', 'ctx': '',
+                      'say': {'development': 'kept a player goal-side of the ball while attacking',
+                              'intermediate': 'kept players goal-side of the ball while attacking, one of them in the centre',
+                              'advanced': 'kept a rest defence behind the ball while attacking, with a central screen'}},
+            'exposed': {'core': 'left too few players behind the ball', 'ctx': '',
+                        'say': 'left too few players behind the ball while attacking, with more opponents than defenders '
+                               'waiting there',
+                        'fix': {'development': 'When the team attacks, someone should always stay goal-side of the ball.',
+                                'intermediate': 'Before players push on, make sure two stay behind the ball, one of them '
+                                                'central.',
+                                'advanced': 'Set the rest defence before committing players forward: enough numbers and a '
+                                            'central screen behind the ball.'}},
+        }},
+    'ball_control': {
+        'lead': 'looked after the ball',
+        'none': 'No spell stood out where {T} lost the ball cheaply in their own half.',
+        'scarce': 'There were too few clear spells of {T} possession to judge how well they kept the ball.',
+        'keep': {'development': 'Keep the ball close to a team-mate in our own half.',
+                 'intermediate': 'Keep looking after the ball in our own half before taking risks.',
+                 'advanced': 'Keep securing the ball in our own half and taking the risks higher up.'},
+        'reasons': {
+            'kept': {'core': 'kept the ball for long spells', 'ctx': '', 'say': 'kept the ball for long spells'},
+            'forward': {'core': 'moved the ball well up the pitch', 'ctx': '',
+                        'say': 'moved the ball well forward during their spells on it'},
+            'cheap': {'core': 'lost the ball within moments', 'ctx': 'in their own half',
+                      'say': 'lost the ball within moments of getting it in their own half',
+                      'fix': {'development': 'In our own half, keep the ball with a team-mate close by before trying to go '
+                                             'forward.',
+                              'intermediate': 'In our own half, keep the ball a little longer and take the safe pass before '
+                                              'taking a risk.',
+                              'advanced': 'Secure possession in our own half and save the riskier passes for further up the '
+                                          'pitch.'}},
+        }},
+    'attacking_support': {
+        'lead': 'supported the player on the ball',
+        'none': 'No clear moment stood out where the player on the ball was left without a pass.',
+        'scarce': 'There were too few clear moments of a {T} player on the ball, with team-mates in view, to judge the '
+                  'support around them.',
+        'keep': {'development': 'Keep giving the player with the ball someone to pass to.',
+                 'intermediate': 'Keep two open passing options around the ball.',
+                 'advanced': 'Keep offering passes at different distances, including one forward.'},
+        'reasons': {
+            'options': {'core': 'gave the player on the ball someone to pass to', 'ctx': '',
+                        'say': 'gave the player on the ball open team-mates to pass to'},
+            'isolated': {'core': 'left the player on the ball with nobody to pass to', 'ctx': 'under pressure',
+                         'say': 'left the player on the ball under pressure with nobody open to pass to',
+                         'fix': {'development': 'When a team-mate has the ball, get close and free so they can pass to you.',
+                                 'intermediate': 'When a team-mate is pressed, move into a space where the pass to you is '
+                                                 'open, close enough to help.',
+                                 'advanced': 'Give a pressed team-mate two options on different lines, with the passing '
+                                             'lanes open.'}},
+            'one_option': {'core': 'left the player on the ball with only one pass', 'ctx': 'under pressure',
+                           'say': 'left the player on the ball under pressure with only one passing option',
+                           'fix': {'development': 'Help the player with the ball: be close and free for a pass.',
+                                   'intermediate': 'Get a second player close to a pressed team-mate, so there is more than '
+                                                   'one pass on.',
+                                   'advanced': 'Around a pressed team-mate, offer a second option on a different line so the '
+                                               'press can be played through.'}},
+            'no_option': {'core': 'left the player on the ball with nobody to pass to', 'ctx': '',
+                          'say': 'left the player on the ball with nobody open to pass to',
+                          'fix': {'development': 'Move away from your marker so the player with the ball can pass to you.',
+                                  'intermediate': 'Move off your marker into an open lane so the player on the ball always '
+                                                  'has a pass.',
+                                  'advanced': 'Make the passing lanes: move off markers so the ball can always be played '
+                                              'on.'}},
+        }},
+    'transitions': {
+        'lead': 'reacted well when the ball changed hands',
+        'none': 'No change of possession stood out where {T} were slow to react.',
+        'scarce': 'There were too few clear changes of possession to judge how {T} reacted when they won the ball or lost '
+                  'the ball.',
+        'keep': {'development': 'Keep reacting the same way: back when the team has lost the ball, forward when it has won '
+                                'the ball.',
+                 'intermediate': 'Keep that speed of reaction, with the nearest player pressing as soon as the ball is lost.',
+                 'advanced': 'Keep counter-pressing or recovering at once on a loss, and playing forward quickly after a '
+                             'regain.'},
+        'reasons': {
+            'press': {'sub': 'loss', 'core': 'pressed the ball straight away', 'ctx': 'after a loss',
+                      'say': 'pressed the ball straight after losing it'},
+            'recover': {'sub': 'loss', 'core': 'got goal-side quickly', 'ctx': 'after a loss',
+                        'say': 'got players back goal-side within seconds of losing the ball'},
+            'forward': {'sub': 'gain', 'core': 'went forward quickly', 'ctx': 'once they won the ball',
+                        'say': 'moved the ball forward quickly once they had won the ball'},
+            'support_run': {'sub': 'gain', 'core': 'had players running forward', 'ctx': 'once they won the ball',
+                            'say': 'had players running forward as soon as they won the ball'},
+            'slow': {'sub': 'loss', 'core': 'were slow to get goal-side', 'ctx': 'after a loss',
+                     'say': 'were slow to get back goal-side after losing the ball, as the opponents broke forward',
+                     'fix': {'development': 'When the team has lost the ball, run back towards our goal straight away.',
+                             'intermediate': 'Once the ball is lost, the nearest player presses it and everyone else gets '
+                                             'goal-side within five seconds.',
+                             'advanced': 'On a loss, decide at once: counter-press the ball or recover goal-side on the '
+                                         'inside line.'}},
+            'gave_back': {'sub': 'gain', 'core': 'gave the ball straight back', 'ctx': 'after winning it in their own half',
+                          'say': 'lost the ball again straight after winning it in their own half',
+                          'fix': {'development': 'When the team has won the ball, keep it first with a short pass to a '
+                                                 'team-mate.',
+                                  'intermediate': 'After winning the ball in our own half, make the first pass a safe one.',
+                                  'advanced': 'After a regain, secure the first pass before looking to play forward.'}},
+        }},
+    'positional_coordination': {
+        'lead': {'development': 'spread out instead of all chasing the ball', 'intermediate': 'moved together as a unit',
+                 'advanced': 'moved together as a unit'},
+        'none': 'No clear moment stood out where the back line split or players crowded the ball.',
+        'scarce': {'development': 'There were too few clear moments with enough of {T} in view to judge how they spread out '
+                                  'around the ball.',
+                   'intermediate': 'There were too few clear moments with {T}\'s back line in view to judge how they moved '
+                                   'as a unit.',
+                   'advanced': 'There were too few clear moments with {T}\'s back line in view to judge how they moved as '
+                               'a unit.'},
+        'keep': {'development': 'Keep finding your own space, with only one or two pressing the ball.',
+                 'intermediate': 'Keep the back line moving together and level.',
+                 'advanced': 'Keep the back line and the other units moving together relative to the ball.'},
+        'reasons': {
+            'level': {'core': 'kept the back line level', 'ctx': '',
+                      'say': 'kept the back line level, moving up and back together'},
+            'spaced': {'sub': 'crowd', 'core': 'spread out around the ball', 'ctx': '',
+                       'say': 'spread out, with only a few players going to the ball'},
+            'uneven': {'core': 'let the back line split', 'ctx': '',
+                       'say': 'let the back line split, with defenders at different heights while the ball was in front '
+                              'of them',
+                       'fix': {'development': 'The defenders should stay in a line together.',
+                               'intermediate': 'The back line should move up and back together and stay level.',
+                               'advanced': 'Move the back line as one unit relative to the ball, keeping the distances '
+                                           'between defenders.'}},
+            'crowded': {'sub': 'crowd', 'core': 'crowded around the ball', 'ctx': '',
+                        'say': 'crowded too many players around the ball',
+                        'fix': {'development': 'When the ball comes near, only the closest one or two go to it; everyone '
+                                               'else stays spread out, ready for a pass.',
+                                'intermediate': 'One or two players go to the ball; the others hold their positions and keep '
+                                                'the passing lanes open.',
+                                'advanced': 'Hold the distances between team-mates: only the nearest players engage the '
+                                            'ball, the rest keep the shape and the passing lanes.'}},
+        }},
+    'pressing_cover': {
+        'lead': 'backed up their pressing with cover',
+        'none': 'No press stood out without a team-mate covering behind it.',
+        'scarce': 'There were too few clear moments of {T} pressing the ball to judge the cover behind the presser.',
+        'keep': {'development': 'Keep helping behind a team-mate who presses the ball.',
+                 'intermediate': 'Keep the second player covering behind the first whenever the team presses.',
+                 'advanced': 'Keep every press supported by a cover player on the line to goal.'},
+        'reasons': {
+            'covered': {'core': 'pressed with a team-mate covering behind', 'ctx': '',
+                        'say': 'pressed the ball with a team-mate covering behind'},
+            'alone': {'core': 'pressed without cover', 'ctx': '', 'say': 'pressed the ball with nobody covering behind',
+                      'fix': {'development': 'When a team-mate presses the ball, the next player helps behind them.',
+                              'intermediate': 'When one player presses, the next should take a covering position behind '
+                                              'and inside them, on the way to goal.',
+                              'advanced': 'No press without cover: the second player sits behind the presser on the line '
+                                          'to goal.'}},
+            'doubled': {'core': 'sent two players to the same opponent', 'ctx': '',
+                        'say': 'sent two players to the same opponent and left another one free',
+                        'fix': {'development': 'One player presses the ball, the other helps behind.',
+                                'intermediate': 'One presses and the next covers: two on the ball leaves an opponent free.',
+                                'advanced': 'Pressing roles: one presses, the next covers the nearest passing option.'}},
+        }},
+}
+# A goal whose breakdown is evidence for a category, in words, by the breakdown finding's type: (stated plainly, worded
+# with care for a finding the breakdown only estimated or None). {T} the team, {O} the opponents, {goal} the goal's
+# clock, {at} ' at mm:ss' of the finding (or nothing), {who} / {Who} the player it names (never a raw label).
+GOAL_WORDS = {
+    'scored': {
+        'quick_transition': ("{T}'s goal at {goal} came from a quick break, scored soon after they won the ball and before "
+                             "{O} could get back.",
+                             "{T}'s goal at {goal} appears to have come from a quick break, scored soon after they won the "
+                             "ball and before {O} could get back."),
+        'direct_progression': ("{T}'s goal at {goal} came from a direct attack that moved the ball quickly towards goal.", None),
+        'carry': ("{Who} carried the ball well forward{at}, in the build-up to their goal at {goal}.",
+                  "{Who} appears to have carried the ball well forward{at}, in the build-up to their goal at {goal}."),
+        'sustained': ("{T}'s goal at {goal} came at the end of a long spell on the ball.",
+                      "{T}'s goal at {goal} appears to have come at the end of a long spell on the ball."),
+        'run_beyond': ("{Who} made a forward run{at}, in the build-up to their goal at {goal}.", None),
+        'numbers': ("At the decisive moment of {T}'s goal at {goal}, they had at least as many players around the ball as "
+                    "{O}.", None),
+        'space_strike': ("{T}'s goal at {goal} was struck with no {O} outfield player close to the ball.",
+                         "{T}'s goal at {goal} seems to have been struck with no {O} outfield player close to the ball."),
+        'support_options': ("In the build-up to {T}'s goal at {goal}, the player on the ball had team-mates open to pass to.",
+                            "In the build-up to {T}'s goal at {goal}, the player on the ball appears to have had team-mates "
+                            "open to pass to."),
+        'width': ("The attack that led to {T}'s goal at {goal} used the width of the pitch.", None),
+        'penalty_won': ("The penalty for {T}'s goal at {goal} came from an attack that was stopped{at}; watch the challenge "
+                        "there on the video.", None),
+        'won_loose_ball': ("{T}'s goal at {goal} began with {who} winning a loose ball{at}.",
+                           "{T}'s goal at {goal} appears to have begun with {who} winning a loose ball{at}."),
+    },
+    'conceded': {
+        'rest_defence': ("When {T} lost the ball before {O}'s goal at {goal}, too few of their players were behind it.", None),
+        'slow_recovery': ("After {T} lost the ball before {O}'s goal at {goal}, their recovery runs did not catch up.", None),
+        'no_pressure': ("There was little pressure on the ball as {O} built the attack for their goal at {goal}.", None),
+        'cover_beaten': ("{T}'s cover broke down{at}, before {O}'s goal at {goal}: defenders who had been goal-side ended "
+                         "up behind the ball.", None),
+        'untracked_run': ("A run by {who} was not followed{at}, before {O}'s goal at {goal}.", None),
+        'strike_not_closed': ("The shot for {O}'s goal at {goal} was not closed down: no {T} outfield player was close to "
+                              "the ball.",
+                              "The shot for {O}'s goal at {goal} seems not to have been closed down, with no {T} outfield "
+                              "player close to the ball."),
+        'outnumbered': ("At the decisive moment of {O}'s goal at {goal}, {T} were outnumbered or only matched around the "
+                        "ball.", None),
+        'penalty_conceded': ("The penalty for {O}'s goal at {goal} was given away when their attack was stopped{at}; "
+                             "PitchIQ cannot see the contact, so watch the challenge on the video.", None),
+        'organised_beaten': ("{O}'s goal at {goal} beat an organised {T} defence: the tracking shows no clear breakdown, so "
+                             "credit the attack.", None),
+        'loose_ball_lost': ("Before {O}'s goal at {goal}, {who} got close to a loose ball{at} but did not keep it or clear "
+                            "it.", None),
+        'caught_high': ("{T} were caught too far forward before {O}'s goal at {goal}, with hardly anyone between the ball "
+                        "and their goal when {O} won it.", None),
+    },
+}
+# A key moment named by a goal's breakdown: what its focus player did ('who', the detector's focus is the actor) or what
+# happened ('clause', the focus is not the one the words are about).
+MOMENT_WORDS = {
+    'run_in_behind': ('who', 'ran in behind the defence'),
+    'created_separation': ('who', 'got away from a marker into space'),
+    'offered_support': ('who', 'moved to give the player on the ball a passing option'),
+    'free_between_lines': ('clause', "an opponent was left free between {T}'s defence and midfield"),
+    'press_and_cover': ('who', 'pressed the ball with a team-mate covering behind'),
+    'stepped_up_together': ('clause', "{T}'s back line stepped up together"),
+    'stepped_out_covered': ('who', 'stepped out of the back line with cover behind'),
+    'rotated_to_cover': ('who', 'went forward while a team-mate rotated to cover the space behind'),
+    'covered_advance': ('who', 'pushed on with the space behind covered'),
+    'recovery_run': ('who', 'made a recovery run'),
+    'gap_attacker': ('clause', "a gap opened in {T}'s back line with an attacker in it"),
+    'stepped_out_open': ('who', 'stepped out of the back line and nobody filled the space behind'),
+    'dropped_off': ('who', 'dropped deeper than the rest of the back line with a runner in front'),
+    'carrier_isolated': ('who', 'was pressed on the ball with no team-mate close enough to help'),
+    'exposed_channel': ('who', 'pushed on and left the channel behind open'),
+    'unseen_channel': ('who', 'pushed on and may have left the channel behind open (partly out of view)'),
+    'press_no_cover': ('who', 'pressed the ball with nobody covering behind'),
+    'double_press_free': ('clause', "two {T} players pressed the same opponent and left another one free"),
 }
 
 
@@ -682,6 +1024,385 @@ def _example_text(cat, note, positive):
     return ''
 
 
+def _fmt(text, tw, ow):
+    """A WORDS text with {T} the team and {O} the opponents (plain replace: no other brace is read)."""
+    return text.replace('{T}', tw).replace('{O}', ow)
+
+
+def _by_band(value, band):
+    return (value.get(band) or value.get('intermediate')) if isinstance(value, dict) else value
+
+
+def _mmss(t):
+    t = max(0.0, float(t))
+    return f'{int(t//60):02d}:{int(t % 60):02d}'
+
+
+def _and(items, word='and'):
+    """'a', 'a and b', 'a, b and c'."""
+    items = [x for x in items if x]
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} {word} {items[-1]}" if items else ''
+
+
+def _reason(cat, note, st, band):
+    """What a decided sample's measurements say, by the same rule that decided it: a key of WORDS[cat]['reasons'] (None
+    for a neutral sample)."""
+    if not st or note is None:
+        return None
+    if cat == 'team_shape':
+        phase, length, width, gap = note
+        if phase == 'opp':
+            return 'compact' if st > 0 else ('long' if length >= _th('shape_len_bad', band) else 'split')
+        return 'wide' if st > 0 else ('narrow' if width <= _th('shape_wid_bad', band) else 'deep')
+    if cat == 'defensive_organisation':
+        g, central, bd = note
+        if g is None:
+            return 'box' if st > 0 else 'box_short'
+        if st > 0:
+            return 'back'
+        return 'few' if g <= _th('def_goal_side_bad', band) and bd <= 52.5 else 'open_middle'
+    if cat == 'team_balance':
+        return 'cover' if st > 0 else 'exposed'
+    if cat == 'ball_control':
+        prog = note[1]
+        return ('forward' if prog is not None and prog >= 15 else 'kept') if st > 0 else 'cheap'
+    if cat == 'attacking_support':
+        opts, fwd, pressed, cdep = note
+        if st > 0:
+            return 'options'
+        return 'isolated' if opts == 0 and pressed else ('one_option' if pressed else 'no_option')
+    if cat == 'transitions':
+        kind, m = note
+        if kind == 'loss':
+            return ('press' if m['press'] else 'recover') if st > 0 else 'slow'
+        return ('forward' if m['progress'] >= 10 and m['kept'] else 'support_run') if st > 0 else 'gave_back'
+    if cat == 'positional_coordination':
+        if note[0] == 'crowd':
+            return 'spaced' if st > 0 else 'crowded'
+        return 'level' if st > 0 else 'uneven'
+    if cat == 'pressing_cover':
+        return 'covered' if st > 0 else ('doubled' if note[0] == 'double_press_free' else 'alone')
+    return None
+
+
+def _zone(depth):
+    """Where the team had the ball, from its distance to the team's own goal (m), in words."""
+    if depth is None:
+        return ''
+    return ('close to their own box' if depth < 20 else 'deep in their own half' if depth < 35 else 'in their own half'
+            if depth <= 52.5 else "in the opponents' half" if depth < 70 else 'in the attacking third')
+
+
+def _ball_where(bd, ow):
+    """Where the opponents had the ball, from its distance to the defending team's goal (m), in words."""
+    return ('with the ball close to their box' if bd < 25 else 'with the ball in their defensive third' if bd <= 35 else
+            'with the ball in their own half' if bd <= 52.5 else f'with {ow} still in their own half')
+
+
+def _example_words(cat, note, positive, band, ow='the opponents', tw='the team'):
+    """An example in words: examples[].text and the caption its evidence carries (the numbers: _example_text)."""
+    if cat == 'team_shape':
+        phase, length, width, gap = note
+        if phase == 'opp':
+            if positive:
+                return ('Compact without the ball, the back line close behind the midfield.' if gap is not None else
+                        'Compact without the ball, short from the back line to the front.')
+            return ('Stretched without the ball, a long way from the back line to the front.'
+                    if length >= _th('shape_len_bad', band) else
+                    'A big space between the back line and the midfield without the ball.')
+        if positive:
+            return 'Spread wide with the ball, out towards the touchlines.'
+        return ('Narrow with the ball, with little width on the wings.' if width <= _th('shape_wid_bad', band) else
+                'Stretched long with the ball, the back line deep behind the attack.')
+    if cat == 'defensive_organisation':
+        g, central, bd = note
+        if g is None:
+            return f"{'Enough' if positive else 'Too few'} players back in the penalty area with the ball close to goal."
+        where = _ball_where(bd, ow)
+        if positive:
+            return f"Players goal-side of the ball{' and the centre covered' if central is not None else ''}, {where}."
+        if g <= _th('def_goal_side_bad', band) and bd <= 52.5:
+            return f'Too few players goal-side, {where}.'
+        return f'Nobody covering the centre, {where}.'
+    if cat == 'team_balance':
+        rest, central, opp_high, bd = note
+        if positive:
+            return ('Cover kept behind the attack, one player central.' if central and band != 'development' else
+                    'A player kept goal-side of the ball during the attack.')
+        return 'Too few players behind the ball, with more opponents waiting there.'
+    if cat == 'attacking_support':
+        opts, fwd, pressed, cdep = note
+        if positive:
+            return ('Open passing options around the player on the ball' + (', one of them further forward' if fwd else '')
+                    + (', even under pressure' if pressed else '') + '.')
+        if opts == 0:
+            return 'Under pressure with nobody open to pass to.' if pressed else 'Nobody open to pass to.'
+        return 'Under pressure with only one passing option.'
+    if cat == 'pressing_cover':
+        kind, cdep = note
+        where = ', in their defensive third' if cdep <= 35 else ''
+        return {'press_and_cover': f'Pressure on the ball with a team-mate covering behind{where}.',
+                'press_no_cover': f'Pressure on the ball with nobody covering behind{where}.',
+                'double_press_free': f'Two players pressed the same opponent and left another free{where}.'}.get(
+                    kind, f'Pressure on the ball{where}.')
+    if cat == 'positional_coordination':
+        if note[0] == 'crowd':
+            return (f'A few {tw} players near the ball, the rest in their own space.' if positive else
+                    f'Too many {tw} players crowded around the ball.')
+        return ('Back line level, moving as one unit.' if positive else
+                'Back line split, defenders at different heights with the ball in front.')
+    if cat == 'ball_control':
+        dur, prog, end, d_end = note[:4]
+        where = _zone(d_end)
+        if not positive:
+            return f"Lost the ball within moments{', ' + where if where else ''}."
+        lead = 'Moved the ball well up the pitch' if prog is not None and prog >= 15 else 'Kept the ball for a long spell'
+        if where and end == 'lost':
+            return f'{lead}, then lost it {where}.'
+        if where and end == 'stop':
+            return f'{lead}, until it went out of play {where}.'
+        return f'{lead}, ending {where}.' if where else f'{lead}.'
+    if cat == 'transitions':
+        kind, m = note
+        if kind == 'loss':
+            if positive:
+                return ('Pressure on the ball straight after losing it.' if m['press'] else
+                        'Players back goal-side within seconds of losing the ball.')
+            return 'Too few players back goal-side as the opponents broke forward after a loss.'
+        if positive:
+            return ('Moved the ball forward quickly once the team won the ball.' if m['progress'] >= 10 and m['kept'] else
+                    'Players ran forward as soon as the team won the ball.')
+        where = _zone(m.get('depth'))
+        return f"Lost the ball again moments after winning it{', ' + where if where else ''}."
+    return ''
+
+
+def _often(subject, pred, share, front=False):
+    """How consistently, in words where a coach puts them: 'Team A almost always kept ...', 'Team A kept ... most of
+    the time', or (front) 'Most of the time, Team A kept ...'."""
+    w = vc.often(share)
+    if w in ('almost always', 'rarely'):
+        return f'{subject} {w} {pred}'
+    return f'{vc.cap(w)}, {subject} {pred}' if front else f'{subject} {pred} {w}'
+
+
+def _often_pred(pred, share):
+    """The same without a subject (after 'and', 'but', 'though they')."""
+    w = vc.often(share)
+    return f'{w} {pred}' if w in ('almost always', 'rarely') else f'{pred} {w}'
+
+
+def _tentative(sentence):
+    """A low-confidence claim: 'From the little we could see, Team A ...'."""
+    head = sentence if sentence.startswith('Team ') else sentence[:1].lower()+sentence[1:]
+    return f'From the little we could see, {head}'
+
+
+def _join(parts, word='and'):
+    """Short statements ((core, context) pairs) joined as a coach says them: two in the same situation as alternatives
+    ('pressed the ball straight away or got goal-side quickly after a loss'), two different ones with word ('stayed
+    compact without the ball and spread wide with the ball')."""
+    parts = list(dict.fromkeys(parts))
+    if not parts:
+        return ''
+    if len(parts) == 1:
+        return ' '.join(x for x in parts[0] if x)
+    (c1, x1), (c2, x2) = parts[:2]
+    if c1 == c2:
+        return c1                                          # the same thing in two situations: said once
+    if x1 == x2:
+        w1, w2 = c1.split(), c2.split()
+        k = 0
+        while k < min(len(w1), len(w2))-1 and w1[k] == w2[k]:
+            k += 1
+        core = f"{c1} or {' '.join(w2[k:])}" if k >= 2 else f'{c1} or {c2}'
+        return f'{core} {x1}'.strip()
+    return f'{c1} {x1}'.strip() + f' {word} ' + f'{c2} {x2}'.strip()
+
+
+def _top(counts):
+    """The reasons worth naming: the commonest, and the next when it was a real part of the picture."""
+    ranked = counts.most_common()
+    if not ranked:
+        return []
+    total = sum(counts.values())
+    return [ranked[0][0]] + ([ranked[1][0]] if len(ranked) > 1 and ranked[1][1] >= max(2, .2*total) else [])
+
+
+def _clocks(ts, clock, most=2):
+    return [clock(t) for t in sorted(ts)[:most]] if clock else []
+
+
+def _category_words(cat, title, res, band, tw, ow, pos_ex, con_ex, clock, cols):
+    """A category's narrative (see THE WORDS in the module doc): {'summary', 'why', 'positives', 'concerns'}, without a
+    number or a raw label. What went well and what went wrong are the reasons (_reason) of its decided situations; how
+    consistently is voice.often of the score for the category as a whole, of the share of its kind of situation (with or
+    without the ball, after a loss or a gain ...) for what went well, and of the share of all decided situations for what
+    went wrong, each weighted like the score; the times are its examples'."""
+    W = WORDS[cat]
+    R = W['reasons']
+    n_pos, n_con, w_pos, w_con = Counter(), Counter(), Counter(), Counter()
+    for t0, t1, k, st, w, n in res['situations']:
+        r = _reason(cat, res['samples'][k][4], st, band)
+        if r in R:
+            (n_pos if st > 0 else n_con)[r] += 1
+            (w_pos if st > 0 else w_con)[r] += w
+    at = {}
+    for polarity, items in ((1, pos_ex), (-1, con_ex)):
+        for t, s, note in items:
+            at.setdefault(_reason(cat, note, polarity, band), []).append(t)
+    pos, con = _top(n_pos), _top(n_con)
+    c = res['counts']
+    total = sum(w_pos.values())+sum(w_con.values())
+    few = res['score'] is None
+
+    def kind(r):
+        return R[r].get('sub', '')
+
+    def done_well(r):
+        """The weighted share of r's kind of situation in which the team did what is named of it (pos)."""
+        named = sum(v for x, v in w_pos.items() if kind(x) == kind(r) and x in pos)
+        p = sum(v for x, v in w_pos.items() if kind(x) == kind(r))
+        q = sum(v for x, v in w_con.items() if kind(x) == kind(r))
+        return named/(p+q) if p+q > 0 else 1.0
+
+    def share_of(weights, rs):
+        """The weighted share of all decided situations that rs were."""
+        return sum(weights[r] for r in rs)/total if total > 0 else 0.0
+
+    def short(rs, word):
+        return _fmt(_join([(R[r]['core'], R[r]['ctx']) for r in rs], word), tw, ow)
+
+    def when(rs):
+        lists = [sorted(at.get(r, [])) for r in rs]
+        ts = [x[0] for x in lists if x]                    # one time for each thing named, then a second
+        ts += [t for x in lists for t in x[1:]][:max(0, 2-len(ts))]
+        return f', as at {_and(_clocks(ts, clock))}' if ts and clock else ''
+
+    def bullets(top, counts):
+        out = []
+        for r in (top+[r for r, _ in counts.most_common() if r not in top and at.get(r)])[:2 if few else 3]:
+            ts = _clocks(at.get(r, []), clock)
+            text = f"{tw} {_fmt(_by_band(R[r]['say'], band), tw, ow)}" + (f" ({', '.join(ts)})" if ts else '') + '.'
+            out.append(f'In the few clear moments, {text}' if few else text)
+        return out
+    words = {'positives': bullets(pos, n_pos), 'concerns': bullets(con, n_con)}
+    if few:
+        words['summary'] = _fmt(_by_band(W['scarce'], band), tw, ow)
+        if pos and con:
+            seen = (f"The few there were went both ways: {tw} sometimes {short(pos[:1], 'and')}{when(pos[:1])}, and "
+                    f"sometimes {short(con[:1], 'or')}{when(con[:1])}.")
+        elif pos or con:
+            seen = f"In the few there were, {tw} {short(pos or con, 'and' if pos else 'or')}{when(pos or con)}."
+        else:
+            seen = ''
+        words['why'] = (f"{seen} That is too little to rate {tw}'s {title.lower()}, so no rating is given." if seen
+                        else words['summary'])
+        return words
+    score = res['score']
+    share = score/100.0
+    level = 'high' if res['status'] == 'scored' else 'low'
+    summary = _often(tw, _fmt(_by_band(W['lead'], band), tw, ow), share)
+    if con and score < 90:
+        bad, bad_share = short(con, 'or'), share_of(w_con, con)
+        if score < 40:
+            summary = _often(tw, bad, bad_share)
+        elif score < 75:
+            summary += f', but {_often_pred(bad, bad_share)}'
+        elif vc.often(bad_share) != 'rarely':
+            summary += f', though they {_often_pred(bad, bad_share)}'
+    summary += '.'
+    words['summary'] = vc.soft(level, summary, summary, _tentative(summary))
+    good = bad = ''
+    if pos:
+        what = short(pos, 'and')
+        if score < 50:                                     # the other side of a weak rating
+            gw, at_ = vc.often(share_of(w_pos, pos)), when(pos)
+            who = 'they' if at_ else tw
+            good = (f'The only good moment came when {who} {what}{at_}.' if c['positive'] == 1 else
+                    f'The few good moments came when {who} {what}{at_}.' if gw == 'rarely' else
+                    f'{vc.cap(gw)}, though, {who} {what}{at_}.')
+        elif len(pos) == 2 and kind(pos[0]) != kind(pos[1]) and vc.often(done_well(pos[0])) != vc.often(done_well(pos[1])):
+            good = (f"{_often(tw, short(pos[:1], 'and'), done_well(pos[0]))}, and "
+                    f"{_often_pred(short(pos[1:], 'and'), done_well(pos[1]))}.")
+        else:                                              # (not fronted after 'From the little we could see,')
+            good = _often(tw, what, done_well(pos[0]), front=level == 'high')+'.'
+    if con:
+        what, cw, at_ = short(con, 'or'), vc.often(share_of(w_con, con)), when(con)
+        who = 'they' if at_ and pos else tw
+        if score < 50:
+            bad = _often(tw, what, share_of(w_con, con), front=level == 'high')+at_+'.'
+        elif c['concern'] == 1:
+            bad = f'The only lapse came when {who} {what}{at_}.'
+        elif cw == 'rarely':
+            bad = f'The few lapses came when {who} {what}{at_}.'
+        else:
+            bad = f'{vc.cap(cw)}, though, {who} {what}{at_}.'
+    else:
+        bad = _fmt(W['none'], tw, ow)
+    parts = [x for x in ((bad, good) if score < 50 else (good, bad)) if x]
+    if cat == 'ball_control' and (cols.get('possession') or {}).get('share') is not None:
+        p = cols['possession']['share']
+        rel = 'less of the ball than' if p < .45 else 'more of the ball than' if p > .55 else 'about as much of the ball as'
+        parts.append(f'{tw} had {rel} {ow}, which is a fact rather than part of this rating.')
+    parts.append(_fmt(R[con[0]]['fix'][band] if con else W['keep'][band], tw, ow))
+    parts[0] = vc.soft(level, parts[0], parts[0], _tentative(parts[0]))
+    words['why'] = ' '.join(parts)
+    return words
+
+
+def _who(names, pids, t, fallback):
+    """The player a goal's finding names, as the report names people (voice.Ref: never a raw label), else fallback."""
+    index = getattr(getattr(names, 'data', None), 'index_of', None) or {}
+    for pid in pids or ():
+        if pid in index:
+            try:
+                return names.ref(int(index[pid]), t).first()
+            except Exception:   # noqa: BLE001 - a reference that cannot be made is the team's, never a label
+                break
+    return fallback
+
+
+def _goal_line(group, item, goal_t, names, when, kinds, tw, ow):
+    """One goal's finding as evidence for a category, in words (GOAL_WORDS, MOMENT_WORDS): the goal's breakdown keeps the
+    measured version, c['goals'] its text."""
+    t = item.get('t')
+    at = f' at {when(t)}' if isinstance(t, (int, float)) else ''
+    goal = when(math.floor(goal_t+.5))                 # rounded, as the goal cards show it
+    pids = item.get('players') or []
+    kind = item.get('type')
+    who = _who(names, pids, t, f'a {ow} player' if kind == 'untracked_run' else f'a {tw} player')
+    if kind == 'loose_ball_lost' and len(pids) > 1:
+        who += ' and a team-mate' if len(pids) == 2 else ' and other team-mates'
+    if kind == 'won_loose_ball' and who.startswith(f"{tw}'s "):
+        who = 'their '+who[len(tw)+3:]                 # "Team A's goal ... began with their striker winning ..."
+    end =f", in the build-up to their goal at {goal}." if group == 'scored' else f", before {ow}'s goal at {goal}."
+    if kind == 'episode':
+        how = MOMENT_WORDS.get(kinds.get(item.get('moment')))
+        if how:
+            head = f'{vc.cap(who)} {how[1]}' if how[0] == 'who' else vc.cap(_fmt(how[1], tw, ow))
+            return f'{head}{at}{end}'
+    pair = GOAL_WORDS[group].get(kind)
+    if not pair:
+        scorer = tw if group == 'scored' else ow
+        return f"{scorer}'s goal at {goal} is another example of this; its breakdown has the details."
+    text = pair[0] if pair[1] is None else vc.soft(item.get('sure'), pair[0], pair[1])
+    for key, value in (('{T}', tw), ('{O}', ow), ('{goal}', goal), ('{at}', at), ('{Who}', vc.cap(who)), ('{who}', who)):
+        text = text.replace(key, value)
+    return text
+
+
+def _goal_lines(cat, goals_section, names, clock, kinds, tw, ow):
+    """The category's goal evidence in words: ([lines for its positives], [lines for its concerns])."""
+    out = {'scored': [], 'conceded': []}
+    for group, side in (('scored', 'positives'), ('conceded', 'improvements')):
+        for g in (goals_section or {}).get(group) or []:
+            for item in (g.get('breakdown') or {}).get(side) or []:
+                if item.get('category') == cat:
+                    out[group].append(_goal_line(group, item, float(g.get('t') or 0.0), names, clock or _mmss, kinds, tw, ow))
+    return out['scored'], out['conceded']
+
+
 def _examples(cat, samples, sits, polarity):
     """The clearest situations of one polarity, EXAMPLE_SPACING_S apart: [(t, key sample, note)]."""
     picked = []
@@ -832,6 +1553,9 @@ def analyse(engine, scan_out, team, prof, eps=(), goals_section=None, names=None
     band = prof.get('band') or 'intermediate'
     cols = scan_out['teams'][team]
     live_s = float(cols.get('liveSeconds') or 0.0)
+    tw = names.team_name(team) if hasattr(names, 'team_name') else vc.team(team)
+    ow = vc.team(vc.other(team))
+    kinds = {e.get('id'): e.get('kind') for e in eps or () if isinstance(e, dict)}
     cats = []
     for cat, title in CATEGORIES:
         res = rate(cat, cols, band, live_s)
@@ -841,38 +1565,32 @@ def analyse(engine, scan_out, team, prof, eps=(), goals_section=None, names=None
         examples = []
         for polarity, items in ((1, pos_ex), (-1, con_ex)):
             for t, s, note in items:
-                text = _example_text(cat, note, polarity > 0)
+                text = _example_words(cat, note, polarity > 0, band, ow, tw)
                 ev = _evidence(engine, team, cat, t, s, text if len(text) <= 90 else title, f"ev-fm-{cat}-{t:.1f}")
                 examples.append({'t': round(float(t), 2), 'kind': 'positive' if polarity > 0 else 'concern', 'text': text,
-                                 'clock': clock(t) if clock else None, 'evidence': ev})
+                                 'detail': _example_text(cat, note, polarity > 0), 'clock': clock(t) if clock else None,
+                                 'evidence': ev})
         epis = _episodes_for(cat, eps, team)
         moments = [{'id': e.get('id'), 'kind': e.get('kind'), 'category': e.get('category'), 't': round(float(e['tKey']), 2)}
                    for e in sorted(epis, key=lambda e: -float(e.get('score') or 0))[:4]]
         goals = _goal_refs(cat, goals_section, team)
         c = res['counts']
-        positives, concerns = [], []
-        if c['positive']:
-            positives.append(f"{c['positive']} situation{'s' if c['positive'] != 1 else ''} met the rule: "
-                             + (pos_ex and _example_text(cat, pos_ex[0][2], True) or ''))
-        if c['concern']:
-            concerns.append(f"{c['concern']} situation{'s' if c['concern'] != 1 else ''} fell short: "
-                            + (con_ex and _example_text(cat, con_ex[0][2], False) or ''))
-        for g in goals:
-            when = clock(math.floor(float(g['t'])+.5)) if clock else g['t']     # rounded, as the goal cards show it
-            line = f"{'Scored' if g['group'] == 'scored' else 'Conceded'} goal at {when}: {g['text']}"
-            (positives if g['group'] == 'scored' else concerns).append(line)
+        words = _category_words(cat, title, res, band, tw, ow, pos_ex, con_ex, clock, cols)
+        goal_pos, goal_con = _goal_lines(cat, goals_section, names, clock, kinds, tw, ow)
         if res['status'] == 'not_enough_data':
-            why = (f"Only {c['decided']} situation{'s' if c['decided'] != 1 else ''} could be judged with enough of the team in "
-                   f"view (at least {MIN_DECIDED} are needed): no rating is given.")
+            detail = (f"Only {c['decided']} situation{'s' if c['decided'] != 1 else ''} could be judged with enough of the team in "
+                      f"view (at least {MIN_DECIDED} are needed): no rating is given.")
         else:
             iv = res['interval']
-            why = (f"{c['positive']} positive and {c['concern']} concern situations ({c['neutral']} neutral) out of {c['eligible']} "
-                   f"eligible; weighted for how much of the team was in view and how close to goal, {res['score']}% of the decided "
-                   f"ones met the rule (80% range {iv[0]:.0f}-{iv[1]:.0f}%). Rule: {rule}")
+            detail = (f"{_summary_line(title, res, band)} "
+                      f"{c['positive']} positive and {c['concern']} concern situations ({c['neutral']} neutral) out of {c['eligible']} "
+                      f"eligible; weighted for how much of the team was in view and how close to goal, {res['score']}% of the decided "
+                      f"ones met the rule (80% range {iv[0]:.0f}-{iv[1]:.0f}%). Rule: {rule}")
         d_rec, d_note = drill(DRILL_KIND.get(cat)) if drill else (None, None)
         cats.append({'id': cat, 'title': title, 'measures': MEASURES[cat][band], 'score': res['score'], 'status': res['status'],
                      'label': label_of(res['score']) if res['score'] is not None else 'Not enough data',
-                     'summary': _summary_line(title, res, band), 'why': why, 'positives': positives, 'concerns': concerns,
+                     'summary': words['summary'], 'why': words['why'], 'whyDetail': detail,
+                     'positives': words['positives']+goal_pos, 'concerns': words['concerns']+goal_con,
                      'metrics': _metrics(cat, cols, res['samples'], band), 'examples': examples, 'moments': moments, 'goals': goals,
                      'pointers': [POINTERS[cat][band]] if res['score'] is not None and (res['score'] < 75 or c['concern'] >= 3) else [],
                      'drill': d_rec if (res['score'] is not None and res['score'] < 75) else None, 'drillNote': d_note,
@@ -886,9 +1604,10 @@ def analyse(engine, scan_out, team, prof, eps=(), goals_section=None, names=None
             'team': team, 'band': band, 'level': prof.get('level'), 'liveSeconds': live_s, 'overview': overview, 'categories': cats,
             'possession': cols.get('possession'),
             'bands': [{'from': lo, 'label': word} for lo, word in LABELS],
-            'note': ('Ratings are the share of judged situations that met PitchIQ\u2019s rule for this level, weighted for how much was '
-                     'in view: proposals, not validated standards, and never a comparison with professional numbers. Goals are '
-                     'shown as examples and do not change a rating. Possession share is a fact, not a score.')}
+            'note': ('Each rating is the share of clear situations that went the way PitchIQ\u2019s rule for this level asks, with '
+                     'more weight on moments when more of the team was in view. The rules are PitchIQ\u2019s proposals, not '
+                     'validated standards, and never a comparison with professional numbers. Goals are shown as examples and do '
+                     'not change a rating; possession share is a fact, not a score.')}
 
 
 def _overview(cats, band, team_word, live_s, cols):
@@ -913,6 +1632,24 @@ def _overview(cats, band, team_word, live_s, cols):
     missing = [c['title'].lower() for c in cats if c['score'] is None]
     if missing:
         lines.append('Not rated (too little reliable data): ' + ', '.join(missing) + '.')
+    team = team_word.split(' (')[0]
+    span = vc.minutes(live_s)
+
+    def titles(cs):
+        return _and([c['title'].lower() for c in cs])
+    if not rated:
+        words = [f"Over {span} of live play there were too few clear moments to rate any part of {team_word}'s game."]
+    else:
+        top, low, work = strengths[:2], [c for c in strengths[:2] if c['status'] == 'low_confidence'], priorities[:2]
+        words = [f"Over {span} of live play, {team_word} were at their best in {titles(top)}." if top else
+                 f"Over {span} of live play, no part of {team_word}'s game stood out as a clear strength."]
+        if low:
+            words.append(f"{team}'s {titles(low)} rating{'s rest' if len(low) > 1 else ' rests'} on only a few clear moments, so "
+                         f"treat {'them' if len(low) > 1 else 'it'} as a first impression.")
+        words.append(f"The main {'areas' if len(work) > 1 else 'area'} for {team} to work on {'are' if len(work) > 1 else 'is'} "
+                     f"{titles(work)}." if work else f"No rated part of {team}'s game stood out as a clear weakness.")
+        if missing:
+            words.append(f"There were too few clear moments to judge {team}'s {_and(missing, 'or')}.")
 
     def item(c, side):
         ex = next((x for x in c['examples'] if x['kind'] == ('positive' if side == 'strength' else 'concern')), None)
@@ -920,5 +1657,5 @@ def _overview(cats, band, team_word, live_s, cols):
                 'text': (c['positives'][0] if side == 'strength' and c['positives'] else c['concerns'][0] if c['concerns'] else c['summary']),
                 'pointer': c['pointers'][0] if side == 'priority' and c['pointers'] else None,
                 't': ex['t'] if ex else None, 'confidence': c['confidence']['level']}
-    return {'text': ' '.join(lines), 'strengths': [item(c, 'strength') for c in strengths[:3]],
+    return {'text': ' '.join(words), 'detail': ' '.join(lines), 'strengths': [item(c, 'strength') for c in strengths[:3]],
             'priorities': [item(c, 'priority') for c in priorities[:3]]}

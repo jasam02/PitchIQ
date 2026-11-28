@@ -1514,9 +1514,9 @@ class AnalyticsList(unittest.TestCase):
             if p.get('excluded') or p.get('team') != team or p['display'].endswith('-?'):
                 continue
             if p['display'].endswith('?'):
-                out[p['matchId']] = f"{p['display']} (estimate) {DOT} {clock(p['firstSeen'])}{NDASH}{clock(p['lastSeen'])} {DOT} {p['matchId']}"
+                out[p['matchId']] = f"{p['display']} (estimate) {DOT} {clock(p['firstSeen'])}{NDASH}{clock(p['lastSeen'])}"
             else:
-                out[p['matchId']] = f"{p['display']} {DOT} {p['matchId']}"
+                out[p['matchId']] = p['display']        # the label alone (the internal id is the option's tooltip)
         return out
 
     def test_the_list_holds_the_estimates_and_not_the_unresolved(self):
@@ -1532,14 +1532,31 @@ class AnalyticsList(unittest.TestCase):
                 self.assertFalse(set(got) & {p['matchId'] for p in INDEX['roster'] if p.get('excluded')}, 'nobody left out')
         self.assertEqual(errors(self.out['last']), [])
 
+    def test_people_without_samples_are_left_out(self):
+        # a slot can be held by a short fragment without position samples (the server marks it analysable false):
+        # the list leaves it out; people the server has not marked stay in
+        roster = [dict(p) for p in INDEX['roster']]
+        for p in roster:
+            if p['matchId'] == 'A-P04':
+                p['analysable'] = False
+            elif not p.get('excluded'):
+                p['analysable'] = True
+        out = run(job(realAnalytics=True, answers={'index': [{'@index': {'roster': roster}}]}))[0]
+        got = dict(out['first']['analytics']['options'])
+        want = self.expected('A')
+        want.pop('A-P04')
+        self.assertEqual(got, want)
+        self.assertNotEqual(out['first']['analytics']['options'][0][0], 'A-P04', 'the default is a person with samples')
+        self.assertEqual(errors(out['last']), [])
+
     def test_grouped_by_slot_sure_first(self):
         texts = [t for _, t in self.out['first']['analytics']['options']]
         slots = [int(t[2:4]) for t in texts if re.match(r'A-\d\d', t)]
         self.assertEqual(slots, sorted(slots), 'the people of a slot together, slot by slot')
-        self.assertEqual(texts.index(f"A-01 {DOT} A-P04"), 0, 'the sure player before the estimates of the slot')
+        self.assertEqual(texts.index("A-01"), 0, 'the sure player before the estimates of the slot')
         keepers = [t for t in texts if t.startswith('GK-')]
         self.assertEqual(texts[-len(keepers):], keepers, 'the goalkeepers after the outfield players')
-        self.assertTrue(keepers[0].startswith('GK-A ') and any(t.startswith('GK-A? (estimate)') for t in keepers))
+        self.assertTrue(keepers[0] == 'GK-A' and any(t.startswith('GK-A? (estimate)') for t in keepers))
 
 
 BOARD = r"""

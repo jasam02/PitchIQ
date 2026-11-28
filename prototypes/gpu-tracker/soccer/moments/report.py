@@ -36,6 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import coach_words as cw
 from . import data as md
 from . import engine as en
 from . import geometry as geo
@@ -46,10 +47,11 @@ from . import overlay as ov
 from . import performance as pf
 from . import roles as rl
 from . import suggest as sg
-from .detectors import common as cm
+from . import value as vl
+from .detectors import LEGACY, common as cm
 from .detectors import detect_all
 
-ENGINE_VERSION = '1'
+ENGINE_VERSION = '2'          # 2: Coaching Intelligence V5 (the action detectors, the coaching-value gate, value.py)
 KIND = 'coaching-moments'
 MAIN_RELIABILITY = ('high', 'medium')
 MAIN_INTERPRETATION = ('clear', 'plausible')
@@ -73,7 +75,24 @@ SKILLS = {'exposed_channel': ('wide_defender_support', 'someone_back_when_attack
           'slow_reorganisation': ('someone_back_when_attacking', 'pressure_and_cover'),
           'recovery_run': ('someone_back_when_attacking', 'pressure_and_cover'),
           'carrier_isolated': ('spread_when_attacking',), 'offered_support': ('spread_when_attacking',),
-          'run_in_behind': ('spread_when_attacking',), 'created_separation': ('spread_when_attacking',)}
+          'run_in_behind': ('spread_when_attacking',), 'created_separation': ('spread_when_attacking',),
+          # Goal Analysis V4's pointers (goal_sequence.POINTERS) that the library has a skill for: support and width in
+          # the attack, and the defending of runs; a run's timing, a through ball or a third-man run have no exercise in it
+          'support_run': ('spread_when_attacking',), 'overlap': ('spread_when_attacking', 'wide_defender_support'),
+          'track_runner': ('back_line_coordination', 'pressure_and_cover'), 'line_step': ('back_line_coordination',),
+          'cover': ('pressure_and_cover', 'far_side_protection'), 'recover': ('someone_back_when_attacking', 'pressure_and_cover'),
+          'rest_defence': ('someone_back_when_attacking',), 'press_carrier': ('pressure_and_cover',),
+          # Coaching Intelligence V5's action moments: the library's nearest skills (it has no exercise for off-ball runs
+          # or for recognising them; support and width is the closest)
+          'run_found': ('spread_when_attacking',), 'run_unrewarded': ('spread_when_attacking',),
+          'run_not_found': ('spread_when_attacking',), 'support_found': ('spread_when_attacking',),
+          'support_unused': ('spread_when_attacking', 'pressure_and_cover'), 'press_won': ('pressure_and_cover',),
+          'press_forced_back': ('pressure_and_cover',), 'press_delayed': ('pressure_and_cover',),
+          'press_exposed': ('pressure_and_cover', 'back_line_coordination'), 'press_overcommit': ('pressure_and_cover',),
+          'interception': ('pressure_and_cover',), 'tackle_won': ('pressure_and_cover',),
+          'recovery_sprint': ('pressure_and_cover', 'someone_back_when_attacking'),
+          'slow_recovery': ('someone_back_when_attacking', 'pressure_and_cover'), 'quick_attack': ('spread_when_attacking',),
+          'lost_again': ('spread_when_attacking', 'someone_back_when_attacking')}
 
 
 # ---------------------------------------------------------------- stages
@@ -161,6 +180,7 @@ def analyse(folder, progress=None, cache=True, rec2=None):
     timings = {}
     started = time.perf_counter()
     data = md.match_data(folder, progress=progress)
+    data.folder = folder               # the goal review reads the goal windows' frames again from the views (goal_sequence.py)
     timings['data'] = round(time.perf_counter()-started, 2)
     items, aliases, excluded, teams, snap = _corrections(folder)
     md.apply_corrections(data, aliases, excluded, teams)
@@ -267,6 +287,68 @@ def _pick(eps, limit, pattern_of):
 _norm, _frame_facts, _project, _tier, _trail = ov.norm, ov.frame_facts, ov.project, ov.tier, ov.trail
 
 
+def _draw_elements(data, e, draw, convert, size=None):
+    """The page's elements for a V5 moment's drawing intents (v5base.py), converted by `convert` (pitch metres -> the
+    diagram's normalized coordinates, or the frame's pixels; None when a projection fails): the observed run or recovery
+    as an arrow, the space it attacked or protected as a channel ('space' green; 'exposed' amber for a space left open),
+    the ball's observed path, the defenders' line, and a passing option that was not played as a DASHED pass line
+    labelled 'option' (never drawn as a ball that travelled). On the video, an element whose points fall off the frame
+    is left out."""
+    out = []
+
+    def ok(pts):
+        if pts is None or size is None:
+            return pts is not None
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return 0 <= sum(xs)/len(xs) <= size[0] and 0 <= sum(ys)/len(ys) <= size[1]
+    for d in draw:
+        kind = d.get('type')
+        if kind == 'trail':
+            g, i = (d.get('who') or ['focus', 0])
+            group = e['players'].get(g) or []
+            known = _known(d.get('points'))
+            pts = convert(known) if len(known) >= 2 else None
+            if i < len(group) and ok(pts):
+                out.append({'type': 'arrow', 'id': group[i], 'points': pts})
+        elif kind in ('space', 'area'):
+            known = _known(d.get('polygon'))
+            pts = convert(known) if len(known) >= 3 else None
+            if ok(pts):
+                exposed = bool(d.get('exposed')) or (kind == 'space' and e['category'] == 'improvement')
+                out.append({'type': 'channel', 'semantic': 'exposed' if exposed else 'space', 'polygon': pts})
+        elif kind == 'lane':
+            known = _known([d.get('from'), d.get('to')])
+            pts = convert(known) if len(known) == 2 else None
+            if ok(pts):
+                el = {'type': 'passLine', 'from': pts[0], 'to': pts[1]}
+                if d.get('suggested'):
+                    el.update(suggested=True, label='option')
+                out.append(el)
+        elif kind in ('ballPath', 'defLine'):
+            known = _known(d.get('points'))
+            pts = convert(known) if len(known) >= 2 else None
+            if ok(pts):
+                out.append({'type': kind, 'points': pts})
+    return out
+
+
+def _known(points):
+    """The points of a drawing intent that have a position (two finite numbers): a ball sample whose pitch position
+    could not be computed is stored as [NaN, NaN] (null in a cached report) and is left out rather than drawn (the
+    amateur re-run of 2026-11-23: one such sample at the end of a pressing moment's ball path stopped team B's whole
+    key-moments report)."""
+    out = []
+    for p in points or ():
+        try:
+            x, y = float(p[0]), float(p[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if math.isfinite(x) and math.isfinite(y):
+            out.append([x, y])
+    return out
+
+
 def evidence(data, team, e, suggestion, caption):
     """The moment's evidence record for the page (see the module doc)."""
     s = int(e['sKey'])
@@ -306,11 +388,13 @@ def evidence(data, team, e, suggestion, caption):
     zones = e.get('zones') or {}
     if isinstance(zones.get('channel'), list) and len(zones['channel']) >= 3 and e['category'] == 'improvement':
         diagram.append({'type': 'channel', 'polygon': [_norm(data, x, y) for x, y in zones['channel']]})
+    draw = e.get('draw') or []                 # V5: the action's own geometry (v5base.py), pitch metres
     for pid in e['players']['focus'][:1]:
-        if pid in idx:
+        if pid in idx and not any(d.get('type') == 'trail' for d in draw):
             tr = _trail(data, idx[pid], s)
             if tr:
                 diagram.append({'type': 'arrow', 'id': pid, 'points': [_norm(data, x, y) for x, y in tr]})
+    diagram.extend(_draw_elements(data, e, draw, lambda pts: [_norm(data, x, y) for x, y in pts]))
     if suggestion:
         diagram.append({'type': 'suggestedZone', 'polygon': [_norm(data, x, y) for x, y in suggestion['zone']],
                         'kind': 'zone', 'label': 'suggested area'})
@@ -336,7 +420,7 @@ def evidence(data, team, e, suggestion, caption):
         overlay.extend(r_ for r_ in rel[:3] if r_['a'] in people and r_['b'] in people)
     if tier == 'world':
         polys = []
-        if any(d['type'] == 'channel' for d in diagram):
+        if any(d['type'] == 'channel' and not d.get('semantic') for d in diagram) and zones.get('channel'):
             polys.append(('channel', zones['channel']))
         if suggestion:
             polys.append(('suggestedZone', suggestion['zone']))
@@ -352,6 +436,11 @@ def evidence(data, team, e, suggestion, caption):
             if q is not None:
                 overlay.append({'type': 'moveArrow', 'from': [round(float(q[0][0]), 1), round(float(q[0][1]), 1)],
                                 'to': [round(float(q[1][0]), 1), round(float(q[1][1]), 1)]})
+
+        def to_px(pts):
+            q = _project(H, pts)
+            return None if q is None else [[round(float(a), 1), round(float(b), 1)] for a, b in q]
+        overlay.extend(_draw_elements(data, e, draw, to_px, size=size))
     overlay.append({'type': 'caption', 'text': caption})
     t_key = float(e['tKey'])
     fps = data.fps
@@ -484,20 +573,27 @@ def coverage(engine, team, eps_team):
 
 
 def _summary(team_word, strengths, improvements, patterns, level, minutes):
-    parts = [f"{team_word}: {minutes:.0f} minutes reviewed." if level >= 2 else f"{team_word}: the whole match reviewed."]
+    """The coach's summary in two or three sentences: what the team did best (the strengths' most common kinds), the
+    main thing to work on (the repeated improvement patterns, how often in words; none at level 1) or what is worth a
+    look when nothing repeated, and an honest line when nothing came through. The minutes stay in the match periods."""
+    parts = []
     if strengths:
-        tops = Counter(e['kind'] for e in strengths).most_common(2)
-        parts.append('Best: ' + '; '.join(lg.PATTERN_TITLES.get(k, k).lower() for k, _ in tops) + '.')
+        tops = [k for k, _ in Counter(e['kind'] for e in strengths).most_common(2)]
+        good = [cw.SUMMARY_GOOD.get(k) or lg.SUMMARY_GOOD.get(k, lg.PATTERN_TITLES.get(k, k).lower()) for k in tops]
+        good = list(dict.fromkeys(good))
+        parts.append(f"Across the match, what {team_word} did best was {lg.join(good)}.")
     else:
-        parts.append('No strength met the evidence bar.')
-    imp = [p for p in patterns if p['category'] == 'improvement']
+        parts.append(f"Across the match, no strength of {team_word} came through clearly enough on the video to report.")
+    imp = [p for p in patterns if p['category'] == 'improvement'][:2]
+    work = lambda k: cw.SUMMARY_WORK.get(k) or lg.SUMMARY_WORK.get(k, lg.PATTERN_TITLES.get(k, k).lower())   # noqa: E731
     if imp:
-        parts.append('To work on: ' + '; '.join(p['title'].lower() for p in imp[:2]) + '.')
+        items = [work(p['kind']) + ('' if level <= 1 else f" ({lg.times(p['count'])} in the match)") for p in imp]
+        parts.append(f"The main {'thing' if len(items) == 1 else 'things'} to work on: {lg.join(items)}.")
     elif improvements:
-        tops = Counter(e['kind'] for e in improvements).most_common(2)
-        parts.append('To look at: ' + '; '.join(lg.PATTERN_TITLES.get(k, k).lower() for k, _ in tops) + '.')
+        tops = [k for k, _ in Counter(e['kind'] for e in improvements).most_common(2)]
+        parts.append(f"No problem kept coming back. Worth a look: {lg.join([work(k) for k in tops])}.")
     else:
-        parts.append('Nothing to improve met the evidence bar (that is not proof that everything went well).')
+        parts.append('Nothing to improve came through clearly enough to report, which is not proof that everything went well.')
     return ' '.join(parts)
 
 
@@ -601,11 +697,14 @@ def build(folder, team, profile=None, progress=None, cache=True, match_index=Non
     goals_section = None
     snap = _corrections(folder)[4]
     rec2 = live_rec
+    # the goal analysis and the full match analysis read the V2 detectors' episodes as before (V5's action moments are
+    # the key-moments report's): their results do not change with V5
+    legacy = [e for e in eps_all if e['detector'] in LEGACY]
     if snap is not None and snap.get('state') is not None:
         # every goal of the match state: what the team did well before the goals it scored, what went wrong before those
         # it conceded (soccer/moments/goals.py, goal_story.py)
-        found = gl.analyse(data, engine, eps_all, snap['state'], rec2)
-        goals_section = gl.for_team(found, team, lg.Names(data, team, kits, {}), lg.clock, prof['band'], prof['level'])
+        found = gl.analyse(data, engine, legacy, snap['state'], rec2)
+        goals_section = gl.for_team(found, team, lg.Names(data, team, kits, {}, engine), lg.clock, prof['band'], prof['level'])
         attach_drills(goals_section, prof)
         for group in ('scored', 'conceded'):          # what each goal review was built from (its cache key's parts)
             for g in goals_section.get(group) or []:
@@ -617,7 +716,7 @@ def build(folder, team, profile=None, progress=None, cache=True, match_index=Non
     match_analysis = None
     try:
         sc = performance_scan(folder, engine, rec2, akey, cache=cache)
-        match_analysis = pf.analyse(engine, sc, team, prof, eps_all, goals_section, lg.Names(data, team, kits, {}), lg.clock,
+        match_analysis = pf.analyse(engine, sc, team, prof, legacy, goals_section, lg.Names(data, team, kits, {}, engine), lg.clock,
                                     drill=lambda kind: _drill(kind, prof))
         match_analysis = _jsonable(match_analysis)
     except Exception as error:   # noqa: BLE001 - the rest of the report stands; the section says what failed
@@ -625,6 +724,8 @@ def build(folder, team, profile=None, progress=None, cache=True, match_index=Non
     timings['performance'] = round(time.perf_counter()-t_perf, 2)
     report = assemble(data, engine, eps_all, team, prof, kits, timings, akey, started, goals_section=goals_section,
                       match_analysis=match_analysis)
+    from . import voice as vc
+    report['writingCheck'] = vc.report_check(report)   # raw labels, measurements, robotic or generic sentences left in the words
     if cache:
         _write(path, report)
     return report
@@ -636,12 +737,20 @@ def goal_review_version():
 
 
 def attach_drills(goals_section, prof):
-    """Each goal breakdown's coaching pointers with the drill the library has for them at this level (or why none)."""
+    """Each goal breakdown's coaching pointers with the drill the library has for them at this level (or why none), and
+    the goal review's pointers (Goal Analysis V3/V4: summary.pointers with their kind) the same way."""
     for group in ('scored', 'conceded'):
         for g in (goals_section or {}).get(group) or []:
             for ptr in ((g.get('breakdown') or {}).get('pointers') or {}).values():
                 drill, note = _drill(ptr.get('kind'), prof)
                 ptr['drill'], ptr['drillNote'] = drill, note
+            for ptr in ((g.get('review') or {}).get('summary') or {}).get('pointers') or []:
+                if not isinstance(ptr, dict) or not ptr.get('kind'):
+                    continue
+                if ptr['kind'] in SKILLS:
+                    ptr['drill'], ptr['drillNote'] = _drill(ptr['kind'], prof)
+                else:
+                    ptr['drill'], ptr['drillNote'] = None, 'The drill library has no exercise for this yet.'
     return goals_section
 
 
@@ -716,32 +825,39 @@ def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', sta
     rkey = report_key(akey, team, prof)
     t_report = time.perf_counter()
     roles_now = {}
-    eps = [e for e in eps_all if e['team'] == team and e['category'] in ('positive', 'improvement')]
-    eps = _dedup(eps)
-    good = [e for e in eps if e['reliability'] in MAIN_RELIABILITY]
-    main = [e for e in good if e['interpretation'] in MAIN_INTERPRETATION]
-    pats = _patterns(main)
+    eps = [dict(e) for e in eps_all if e['team'] == team and e['category'] in ('positive', 'improvement')]
+    # Coaching Intelligence V5 (value.py): only moments with an action, its context, a consequence, words, a lesson and a
+    # clear video example are featured; the rest is supporting data
+    strengths, improvements, supporting, vcounts = vl.select(
+        eps, data, prof['band'], lambda k: k in cw.KINDS or k in lg.WRITERS,
+        lambda k: bool(cw.POINTERS.get(k) or lg.POINTERS.get(k)))
+    pats = vl.patterns(eps)
     pattern_of = {}
     for kind, items in pats.items():
         for e in items:
             pattern_of[e['id']] = f'pt-{kind}'
-    strengths = _pick([e for e in main if e['category'] == 'positive'], MAX_STRENGTHS, pattern_of)
-    improvements = _pick([e for e in main if e['category'] == 'improvement'], MAX_IMPROVEMENTS, pattern_of)
     shown = {e['id'] for e in strengths+improvements}
     for items in pats.values():
-        for e in sorted(items, key=lambda e: -e['score'])[:3]:
+        for e in sorted(items, key=lambda e: -e['value']['score'])[:3]:
             shown.add(e['id'])
-    more = sorted([e for e in good if e['id'] not in shown], key=lambda e: -e['score'])[:MAX_MORE]
+    by_id = {e['id']: e for e in eps}
+    featured_ids = {e['id'] for e in strengths+improvements}
+    good = [e for e in eps if e['reliability'] in MAIN_RELIABILITY]
+    # supporting data: the action moments that passed the gate but were not chosen, then the V2 situations seen well
+    more = [e for e in supporting if e['id'] not in shown]
+    more += sorted([e for e in good if not e.get('v5') and e['id'] not in shown and not e['value']['gate']],
+                   key=lambda e: -e['score'])
+    more = more[:MAX_MORE]
     moments = {}
-    for e in [e for e in good if e['id'] in shown]+more:
+    for e in [by_id[i] for i in sorted(shown, key=lambda i: by_id[i]['tKey'])]+more:
         ep = dict(e)
         for p, v in (ep.get('roles') or {}).items():
             if p in data.index_of:
                 roles_now[data.index_of[p]] = v
-        names = lg.Names(data, team, kits, roles_now)
+        names = lg.Names(data, team, kits, roles_now, engine)
         ep_idx = dict(ep, players={g: [data.index_of[p] for p in v if p in data.index_of] for g, v in ep['players'].items()})
         suggestion, alternatives = None, []
-        if ep['category'] == 'improvement':
+        if ep['category'] == 'improvement' and not ep.get('v5'):
             ep_eng = dict(ep_idx, zones={k: (tuple(v) if isinstance(v, list) and len(v) == 2 and not isinstance(v[0], list) else v)
                                          for k, v in (ep.get('zones') or {}).items()})
             try:
@@ -749,7 +865,10 @@ def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', sta
             except Exception:   # noqa: BLE001 - a suggestion that cannot be computed is left out, never guessed
                 opts = []
             suggestion, alternatives = sg.choose(opts, prof['level'])
-        words = lg.moment_text(ep_idx, names, prof['level'], suggestion, alternatives)
+        if ep.get('v5'):
+            words = cw.moment_text(ep_idx, names, prof['level'])
+        else:
+            words = lg.moment_text(ep_idx, names, prof['level'], suggestion, alternatives)
         sug_out = None
         if suggestion:
             sug_out = {'text': words['suggestion'], 'mover': data.people[suggestion['mover']]['id'],
@@ -762,7 +881,8 @@ def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', sta
         moments[ep['id']] = _jsonable({
             'id': ep['id'], 'detector': ep['detector'], 'kind': ep['kind'], 'category': ep['category'], 'team': team,
             'title': words['title'], 'finding': words['finding'], 'what': words['what'], 'why': words['why'],
-            'assessment': words['assessment'], 'after': words.get('after'), 'suggestion': sug_out,
+            'assessment': words['assessment'], 'after': words.get('after'), 'details': words.get('details') or [],
+            'suggestion': sug_out,
             'noSuggestion': (ep['category'] == 'improvement' and not sug_out) or None,
             'pointer': words['pointer'], 'players': ep['players'],
             'roles': {p: rl.role_word(v['role']) for p, v in (ep.get('roles') or {}).items()},
@@ -772,32 +892,55 @@ def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', sta
             'reliability': {'observation': ep['reliability'], 'interpretation': ep['interpretation'],
                             'text': words['reliability'], 'reasons': ep.get('reasons') or []},
             'pattern': pattern_of.get(ep['id']), 'related': ep.get('related') or [], 'score': ep['score'],
-            'uncertainContext': ep['interpretation'] not in MAIN_INTERPRETATION, 'evidence': ev})
-    names = lg.Names(data, team, kits, roles_now)
+            'uncertainContext': ep['interpretation'] not in MAIN_INTERPRETATION, 'evidence': ev,
+            # V5: the coaching class, the decision kept apart from the outcome, what the action changed, and the gate
+            'v5': bool(ep.get('v5')) or None, 'taxonomy': vl.taxonomy_of(ep), 'dimension': vl.dimension_of(ep),
+            'decision': ep.get('decision'), 'consequence': ep.get('consequence'),
+            'value': ep.get('value'), 'featured': ep['id'] in featured_ids or None,
+            'supporting': (ep['id'] not in featured_ids and not (ep.get('value') or {}).get('gate')) or None})
+    names = lg.Names(data, team, kits, roles_now, engine)
     team_word = names.team_word()
+    def pointer(kind):
+        return (cw.POINTERS.get(kind) or lg.POINTERS.get(kind) or {}).get(prof['band'], '')
+
+    def ptitle(kind):
+        return cw.PATTERN_TITLES.get(kind) or lg.PATTERN_TITLES.get(kind, kind)
     patterns = []
-    for kind, items in sorted(pats.items(), key=lambda kv: -sum(e['score'] for e in kv[1])):
+    for kind, items in sorted(pats.items(), key=lambda kv: -sum(e['value']['score'] for e in kv[1])):
         cat = items[0]['category']
         halves = (sum(1 for e in items if (data.periods[0]['end'] >= e['tKey'])),
                   sum(1 for e in items if (data.periods[0]['end'] < e['tKey'])))
-        title = lg.PATTERN_TITLES.get(kind, kind)
-        count_text = (f"{len(items)} times" + (f" ({halves[0]} in the first half, {halves[1]} in the second)" if all(halves) else '')
-                      if prof['level'] >= 2 else 'Several times')
-        examples = [e['id'] for e in sorted(items, key=lambda e: -e['score'])[:3] if e['id'] in moments]
+        halves = halves if len(data.periods) >= 2 else (0, 0)
+        # how often, in words ("Five times in the match, twice in the first half and three times in the second."), then
+        # the coaching point; the halves are named only when the match has two periods
+        if kind in cw.KINDS:
+            title, count_text = cw.pattern_text(kind, names.team_name(), len(items), halves, prof['level'])
+        else:
+            title, count_text = lg.pattern_text(kind, names.team_name(), len(items), halves, prof['level'])
+        examples = [e['id'] for e in sorted(items, key=lambda e: -e['value']['score'])[:3] if e['id'] in moments]
         drill, note = _drill(kind, prof) if cat == 'improvement' else (None, None)
         patterns.append({'id': f'pt-{kind}', 'kind': kind, 'category': cat, 'title': title,
-                         'text': f"{count_text}. {lg.POINTERS.get(kind, {}).get(prof['band'], '')}", 'count': len(items),
+                         'text': f"{count_text} {pointer(kind)}".strip(), 'count': len(items),
                          'halves': list(halves), 'examples': examples, 'drill': drill, 'drillNote': note})
     patterns = patterns[:MAX_PATTERNS]
+    # training: from what kept happening (improvement patterns), then the most valuable improvement moments, then what
+    # the team did well often enough to build on (a positive pattern); never from a low category score alone
     training = []
     sources = [p for p in patterns if p['category'] == 'improvement']
-    if not sources:
-        sources = [{'kind': k, 'title': lg.PATTERN_TITLES.get(k, k), 'id': None}
-                   for k, _ in Counter(e['kind'] for e in improvements).most_common(MAX_TRAINING)]
+    seen_kinds = {p['kind'] for p in sources}
+    for e in improvements:
+        if e['kind'] not in seen_kinds:
+            sources.append({'kind': e['kind'], 'title': ptitle(e['kind']), 'id': None})
+            seen_kinds.add(e['kind'])
+    for p in patterns:
+        if p['category'] == 'positive' and p['kind'] not in seen_kinds:
+            sources.append({'kind': p['kind'], 'title': p['title'], 'id': p['id'], 'buildOn': True})
+            seen_kinds.add(p['kind'])
     for p in sources[:MAX_TRAINING]:
         drill, note = _drill(p['kind'], prof)
         training.append({'id': f"tr-{p['kind']}", 'title': p['title'], 'pattern': p.get('id'),
-                         'objective': lg.POINTERS.get(p['kind'], {}).get(prof['band'], ''), 'drill': drill, 'drillNote': note})
+                         'objective': pointer(p['kind']), 'drill': drill, 'drillNote': note,
+                         'buildOn': p.get('buildOn') or None})
     key_moments = sorted([e['id'] for e in strengths[:MAX_KEY//2]+improvements[:MAX_KEY//2]],
                          key=lambda i: moments[i]['time'])
     minutes = sum(float(p['end'])-float(p['start']) for p in data.periods)/60
@@ -816,8 +959,9 @@ def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', sta
         'labels': dict(_labels(data, moments), **{p: data.people[data.index_of[p]].get('display') or p
                                                   for p in sorted(_people_named([goals_section, match_analysis], set()))
                                                   if p in data.index_of}),
-        'counts': {'episodesAllTeams': len(eps_all), 'episodesTeam': len(eps), 'main': len(main), 'more': len(more),
-                   'strengths': len(strengths), 'improvements': len(improvements), 'patterns': len(patterns)},
+        'counts': {'episodesAllTeams': len(eps_all), 'episodesTeam': len(eps), 'main': vcounts['passedGate'], 'more': len(more),
+                   'strengths': len(strengths), 'improvements': len(improvements), 'patterns': len(patterns),
+                   'coachingValue': vcounts},
         'runtime': timings | {'report': round(time.perf_counter()-t_report, 2), 'total': round(time.perf_counter()-started, 2)},
         'generated': time.strftime('%Y-%m-%dT%H:%M:%S')}
     return _jsonable(report)

@@ -47,6 +47,20 @@ for _p in (ROOT, HERE):
 from test_coaching_panel import CATALOG, page  # noqa: E402
 from test_moments_panel import GOALS_A, INFO, PROFILE, REPORT_A as OLD_A, RUN, SECTIONS as OLD_SECTIONS, SETTINGS, with_goals  # noqa: E402
 
+
+def readable(label, short=False):
+    """coaching.js readableLabel: 'Team A \u00b7 Player 9', '... (unconfirmed)' for a label with '?'; short: without the team."""
+    import re as _re
+    m = _re.match(r'^([AB])-0*(\d{1,3})(\?)?$', label)
+    if m:
+        full = f"Team {m.group(1)} \u00b7 Player {m.group(2)}" + (' (unconfirmed)' if m.group(3) else '')
+    elif _re.match(r'^[AB]-\?', label):
+        full = f"Team {label[0]} \u00b7 unidentified player"
+    else:
+        full = label
+    return _re.sub(r'^Team [AB] \u00b7 ', '', full) if short else full
+
+
 NODE = shutil.which('node')
 FILES = {name: os.path.join(ROOT, name) for name in ('tactical.js', 'coaching.js')}
 MATCH_ID = RUN[len('match-'):]
@@ -115,6 +129,7 @@ function recorder(log) {
                         set: (o, k, v) => { o[k] = v; log.push(['set', k, round(v)]); return true; }});
 }
 const scrolled = [];
+
 class Node {
   constructor(tag) {
     this.tagName = String(tag).toUpperCase(); this.children = []; this.parentElement = null; this.attrs = {}; this.dataset = {}; this.style = {};
@@ -632,7 +647,7 @@ class GoalBreakdown(unittest.TestCase):
         rows = by(box, 'km-gp-row')
         self.assertEqual([data(r, 'person') for r in rows], ['A-P067', 'A-P088', 'A-P052', 'B-P066', 'B-P095'], 'one line per player, in the order given')
         first_row = text(rows[0])
-        self.assertTrue(first_row.startswith(LABELS['A-P067'] + ' ' + DOT + ' on the ball: on the ball about 1 s'), first_row)
+        self.assertTrue(first_row.startswith(readable(LABELS['A-P067']) + ' ' + DOT + ' on the ball: on the ball about 1 s'), first_row)
         self.assertIn('; run: ran about 18 m towards goal', first_row)
         self.assertIn('; struck: the player nearest the ball when it was struck', first_row)
         self.assertNotIn('A-P067', first_row, "the page's label, never the internal id")

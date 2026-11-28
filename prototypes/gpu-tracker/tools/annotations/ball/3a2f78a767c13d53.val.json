@@ -1,0 +1,303 @@
+{
+"fps": 29.970030513141158,
+"frames": {
+"116282": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 922.0,
+"y": 477.8
+},
+"116288": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 926.5,
+"y": 475.2
+},
+"116294": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 927.4,
+"y": 474.3
+},
+"116300": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 931.9,
+"y": 474.4
+},
+"116306": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 934.1,
+"y": 474.4
+},
+"116312": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 933.0,
+"y": 474.5
+},
+"116318": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 931.9,
+"y": 474.5
+},
+"116324": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 930.3,
+"y": 474.3
+},
+"116330": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 929.8,
+"y": 473.6
+},
+"116336": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 929.3,
+"y": 473.7
+},
+"153264": {
+"d": 9.0,
+"src": "eye",
+"state": "visible",
+"x": 1157.4,
+"y": 562.7
+},
+"153270": {
+"d": 9.0,
+"src": "eye",
+"state": "visible",
+"x": 1155.2,
+"y": 561.5
+},
+"153276": {
+"d": 9.0,
+"src": "eye",
+"state": "visible",
+"x": 1153.9,
+"y": 559.2
+},
+"153282": {
+"d": 9.0,
+"src": "eye",
+"state": "visible",
+"x": 1155.9,
+"y": 557.1
+},
+"153288": {
+"d": 9.0,
+"src": "eye",
+"state": "visible",
+"x": 1160.9,
+"y": 554.5
+},
+"153294": {
+"d": 9.0,
+"src": "eye",
+"state": "visible",
+"x": 1161.0,
+"y": 550.7
+},
+"153300": {
+"d": 9.0,
+"src": "eye",
+"state": "visible",
+"x": 1141.8,
+"y": 545.1
+},
+"153306": {
+"d": 9.0,
+"src": "eye",
+"state": "visible",
+"x": 1136.5,
+"y": 543.5
+},
+"153312": {
+"d": 9.0,
+"src": "eye",
+"state": "visible",
+"x": 1139.3,
+"y": 543.5
+},
+"153318": {
+"d": 9.0,
+"src": "eye",
+"state": "visible",
+"x": 1143.5,
+"y": 544.2
+},
+"22545": {
+"src": "eye",
+"state": "hidden",
+"x": 1620.0,
+"y": 510.0
+},
+"22551": {
+"src": "eye",
+"state": "hidden",
+"x": 1620.0,
+"y": 509.0
+},
+"22557": {
+"src": "eye",
+"state": "hidden",
+"x": 1621.0,
+"y": 510.0
+},
+"22563": {
+"src": "eye",
+"state": "hidden",
+"x": 1623.0,
+"y": 511.0
+},
+"22569": {
+"src": "eye",
+"state": "hidden",
+"x": 1626.0,
+"y": 511.0
+},
+"22575": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 1626.4,
+"y": 511.0
+},
+"22581": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 1625.4,
+"y": 510.7
+},
+"22587": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 1624.3,
+"y": 511.4
+},
+"22593": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 1621.6,
+"y": 511.7
+},
+"22599": {
+"d": 7.0,
+"src": "eye",
+"state": "visible",
+"x": 1617.3,
+"y": 512.7
+},
+"47398": {
+"d": 7.5,
+"src": "eye",
+"state": "visible",
+"x": 1160.0,
+"y": 400.8
+},
+"47404": {
+"d": 7.5,
+"src": "eye",
+"state": "visible",
+"x": 1142.2,
+"y": 403.3
+},
+"47410": {
+"d": 7.5,
+"src": "eye",
+"state": "visible",
+"x": 1122.3,
+"y": 419.6
+},
+"47416": {
+"d": 7.5,
+"src": "eye",
+"state": "visible",
+"x": 1099.8,
+"y": 448.1
+},
+"47422": {
+"src": "eye",
+"state": "hidden",
+"x": 1080.0,
+"y": 487.0
+},
+"47428": {
+"d": 7.5,
+"src": "eye",
+"state": "visible",
+"x": 1095.0,
+"y": 483.8
+},
+"47434": {
+"d": 7.5,
+"src": "eye",
+"state": "visible",
+"x": 1105.1,
+"y": 482.5
+},
+"47440": {
+"d": 7.5,
+"src": "eye",
+"state": "visible",
+"x": 1113.7,
+"y": 481.0
+},
+"47446": {
+"src": "eye",
+"state": "hidden",
+"x": 1124.0,
+"y": 479.0
+},
+"47452": {
+"d": 7.5,
+"src": "eye",
+"state": "visible",
+"x": 1136.5,
+"y": 478.0
+}
+},
+"height": 1080,
+"notScored": [],
+"note": "Labelled by eye without a model (tools/ballnet_eye.py): the ball looked for in the picture, followed through the window, every mark checked on a centred crop.",
+"split": "val",
+"step": 6,
+"video": "3a2f78a767c13d53",
+"width": 1920,
+"windows": [
+[
+22545,
+22604
+],
+[
+47398,
+47457
+],
+[
+116282,
+116341
+],
+[
+153264,
+153323
+]
+]
+}

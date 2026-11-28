@@ -29,6 +29,10 @@ def read_frames(video, indices):
                 break
             out[pos] = img
             k += 1
+        elif want[k]-pos > 150:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, want[k])   # far ahead: a seek is cheaper than decoding everything between
+            pos = want[k]
+            continue
         else:
             if not cap.grab():
                 break

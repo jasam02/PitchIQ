@@ -685,6 +685,25 @@ function labelMap(result) {
   for (const e of m.retired || []) if (e && e.id && !out.has(e.id)) out.set(e.id, out.get(e.retiredInto) || e.retiredInto || e.id);
   return out;
 }
+// A player's label as the report reads it (voice.py's chips): 'Team A \u00b7 Player 9' for a confirmed roster label, the
+// same with '(unconfirmed)' when the label carries '?', 'Team A \u00b7 unidentified player' for an unresolved one, 'Team B \u00b7
+// goalkeeper'. The number is PitchIQ's roster label, never a shirt number; the raw label stays in the tooltip.
+function readableLabel(label, short) {
+  // short: without the team (a line that already names it): 'Player 9', 'Player 9 (unconfirmed)', 'unidentified player'
+  const s = String(label === undefined || label === null ? '' : label), full = readableFull(s);
+  return short ? full.replace(/^Team [AB] \u00b7 /, '') : full;
+}
+function readableFull(s) {
+  let m = s.match(/^([AB])-0*(\d{1,3})$/);
+  if (m) return `Team ${m[1]} \u00b7 Player ${m[2]}`;
+  m = s.match(/^([AB])-0*(\d{1,3})\?$/);
+  if (m) return `Team ${m[1]} \u00b7 Player ${m[2]} (unconfirmed)`;
+  m = s.match(/^([AB])-\?/);
+  if (m) return `Team ${m[1]} \u00b7 unidentified player`;
+  m = s.match(/^GK-?([AB])?/i);
+  if (m) return m[1] ? `Team ${m[1].toUpperCase()} \u00b7 goalkeeper` : 'Goalkeeper';
+  return s;
+}
 function plainLabels(text, labels) {
   return String(text === undefined || text === null ? '' : text).replace(ID_PATTERN, id => labels.has(id) ? labels.get(id) : id);
 }
@@ -766,12 +785,16 @@ function alongAxis(points) {
 
 // Drawing order: areas under lines, lines under markers, text last. The v2 annotation types (DESIGN 5.5) slot in so
 // that a suggested area never hides the players and the relation lines run under the markers they join.
-const ORDER = ['band', 'zone', 'channel', 'suggestedZone', 'unit', 'measure', 'bracket', 'relation', 'arrow', 'moveArrow', 'suggested', 'ballPath', 'player', 'support',
-               'focus', 'ball', 'label', 'caption'];
+const ORDER = ['band', 'zone', 'channel', 'suggestedZone', 'defLine', 'unit', 'measure', 'bracket', 'relation', 'arrow', 'passLine', 'moveArrow', 'suggested', 'ballPath',
+               'player', 'support', 'focus', 'runMark', 'ball', 'label', 'caption'];
 // The ball and its observed path (soccer/moments/overlay.py, in a goal phase's evidence: the path solid, under the players;
 // the ball above them) are drawn where the backend draws them: on a diagram, and over the video only through a pitch-accurate
 // registration ('world'). They are not in TIER_ELEMENTS, which is schema.TIER_ELEMENTS (coaching v2 has no ball).
 const BALL_TIERS = {ball: ['world', 'diagram'], ballPath: ['world', 'diagram']};
+// Goal Analysis V4 (soccer/moments/overlay.py): the observed pass from its release to its reception and a run's marks are
+// past or later positions, drawn over the video only through a pitch-accurate registration ('world'); the back line runs
+// through the defenders' own feet on the frame, so 'pinned' carries it too.
+const GOAL_TIERS = {passLine: ['world', 'diagram'], runMark: ['world', 'diagram'], defLine: ['world', 'pinned', 'diagram']};
 const BALL_LIGHT = '#f4f7f4';
 const centroid = q => q.length ? [q.reduce((a, p) => a + p[0], 0) / q.length, q.reduce((a, p) => a + p[1], 0) / q.length] : null;
 function hatch(q, spacing) {
@@ -828,7 +851,7 @@ function paint(pen, spec, o) {
   // The tier this drawing is gated by: the overlay's own (or the caller's), 'diagram' for top-down drawings. A video
   // overlay of unknown tier keeps the v1 elements (made tier-aware by the v1 engine) and only the image-tier v2 ones.
   const gate = video ? (['world', 'pinned', 'image'].includes(spec.tier) ? spec.tier : ['world', 'pinned', 'image'].includes(o.tier) ? o.tier : null) : 'diagram';
-  const allowed = type => { const t = TIER_ELEMENTS[type] || BALL_TIERS[type]; return !t || (gate ? t.includes(gate) : !V2_TYPES.has(type) || t.includes('image')); };
+  const allowed = type => { const t = TIER_ELEMENTS[type] || BALL_TIERS[type] || GOAL_TIERS[type]; return !t || (gate ? t.includes(gate) : !V2_TYPES.has(type) || t.includes('image')); };
   const v2spec = els.some(e => e.type === 'focus' || e.type === 'support'), used = {};
   const haloDash = pal.reviewFallback ? [o.line * 1.6, o.line * 1.2] : null;
   const marker = (id, x, y, faint) => {
@@ -1066,7 +1089,8 @@ function paint(pen, spec, o) {
       // The area the finding is about (a vacated channel, a gap, the far side): the review colour, faint. A goal review's
       // exposed defensive space: a translucent amber region with a thin solid edge (seen, not suggested).
       const q = e.polygon.map(pt).filter(Boolean);
-      if (q.length >= 3 && e.semantic === 'exposed') pen.poly(q, {close: true, fill: sem().caution, fillOpacity: .2, stroke: sem().caution, strokeOpacity: .8, width: o.line * .7});
+      if (q.length >= 3 && e.semantic === 'space') pen.poly(q, {close: true, fill: sem().good, fillOpacity: .16, stroke: sem().good, strokeOpacity: .7, width: o.line * .7});
+      else if (q.length >= 3 && e.semantic === 'exposed') pen.poly(q, {close: true, fill: sem().caution, fillOpacity: .2, stroke: sem().caution, strokeOpacity: .8, width: o.line * .7});
       else if (q.length >= 3) pen.poly(q, {close: true, fill: pal.review, fillOpacity: .12, stroke: pal.review, strokeOpacity: .75, width: o.line * .8, dash: [o.line * 2.5, o.line * 2]});
     } else if (type === 'suggestedZone' && Array.isArray(e.polygon)) {
       area(e.polygon, e.kind, pal.zone, pal.zoneFallback ? 1.6 : 1, e.label);
@@ -1076,6 +1100,23 @@ function paint(pen, spec, o) {
     } else if (type === 'moveArrow') {
       const a = pt(e.from), b = pt(e.to);
       if (a && b) arrowLine([a, b], pal.zone, true);
+    } else if (type === 'passLine') {
+      // Goal Analysis V4: the pass as it was played, from the release to where it was received (solid: observed).
+      // Coaching V5: a passing option that was NOT played is dashed and labelled (a suggestion, never a ball that travelled)
+      const a = pt(e.from), b = pt(e.to);
+      if (a && b) {
+        arrowLine([a, b], e.suggested ? pal.zone : sem().lane, !!e.suggested);
+        if (e.suggested && e.label) pen.text((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - o.font * .55, String(e.label), {size: o.font * .7, halo: TOKENS.halo, fill: TOKENS.text});
+      }
+    } else if (type === 'defLine' && Array.isArray(e.points)) {
+      // the defensive line at the moment: a thin light polyline through the defenders (never assumed straight)
+      const q = e.points.map(pt).filter(Boolean);
+      if (q.length >= 2) { pen.poly(q, {...halo, strokeOpacity: .6, width: o.line * 1.8}); pen.poly(q, {stroke: TOKENS.text, strokeOpacity: .75, width: o.line * .8, dash: [o.line * 2, o.line * 1.4]}); }
+    } else if (type === 'runMark' && isNum(e.x) && isNum(e.y)) {
+      // a run's start, where the runner was at the pass, the reception: small marks on the observed path
+      const [x, y] = P(e.x, e.y);
+      pen.circle(x, y, o.radius * .32, {fill: sem().good, stroke: TOKENS.halo, width: o.line * .6});
+      if (e.label) pen.text(x, y - o.radius * .6 - o.font * .2, String(e.label), {size: o.font * .62, halo: TOKENS.halo, fill: TOKENS.text});
     } else if (type === 'support') {
       support(e);
     } else if (type === 'focus') {
@@ -4378,6 +4419,8 @@ class CoachingView {
       row.append(b);
     } else row.append(el('span', 'km-gf-t none'));
     main.append(...labelNodes(f.text, this.labels));
+    // the numbers behind the words (goal_story / goals keep them out of the text)
+    if (typeof f.detail === 'string' && f.detail) { const d = el('span', 'km-gf-num', f.detail); d.dataset.km = 'detail'; main.append(d); }
     if (source || sure) {
       const chip = el('span', `km-gf-src s-${KM_SURE_TONE[sure] || 'est'}`, [source, sure].filter(Boolean).join(' \u00b7 '));
       chip.dataset.km = 'source'; chip.title = `Source: ${source || 'not said'}. How sure: ${sure || 'not said'}.`;
@@ -5058,7 +5101,7 @@ class CoachingView {
     // the players of a moment as the page labels them now (a full match's person ids; the review's own labels else)
     const known = new Map((Array.isArray(km.players) ? km.players : []).filter(p => p && typeof p.id === 'string').map(p => [p.id, p.label]));
     const named = this.grCtx && this.grCtx.r && this.grCtx.r.labels && typeof this.grCtx.r.labels === 'object' ? this.grCtx.r.labels : {};
-    const name = id => this.labels.get(id) || known.get(id) || (typeof named[id] === 'string' ? named[id] : null) || id;
+    const name = id => readableLabel(this.labels.get(id) || known.get(id) || (typeof named[id] === 'string' ? named[id] : null) || id);
     const ids = (Array.isArray(km.primaryPlayers) ? km.primaryPlayers : []).filter(p => typeof p === 'string');
     const related = (Array.isArray(km.relatedPlayers) ? km.relatedPlayers : []).filter(p => typeof p === 'string' && !ids.includes(p));
     if (ids.length) return ids.map(name).join(', ') + (related.length ? ` (with ${related.map(name).join(', ')})` : '');
@@ -5072,7 +5115,8 @@ class CoachingView {
     box.dataset.gr = 'legend'; box.setAttribute('aria-label', 'What is drawn');
     for (const x of items) {
       const chip = el('span', `gr-lg k-${x.kind}`), sw = el('i', 'gr-sw');
-      const colour = {good: sem.good, error: tone === 'caution' ? sem.caution : sem.error, caution: sem.caution, exposed: sem.caution, pressure: sem.caution, lane: sem.lane}[x.kind] || TOKENS.text;
+      const colour = {good: sem.good, error: tone === 'caution' ? sem.caution : sem.error, caution: sem.caution, exposed: sem.caution, pressure: sem.caution, lane: sem.lane,
+                      space: sem.good}[x.kind] || TOKENS.text;
       sw.setAttribute('aria-hidden', 'true'); sw.style.color = colour;
       chip.dataset.kind = x.kind;
       chip.append(sw, document.createTextNode(String(x.label || x.kind)));
@@ -5113,12 +5157,13 @@ class CoachingView {
     const who = this.grPlayers(km, pp), conf = [km.evidenceConfidence ? `evidence ${km.evidenceConfidence}` : '', km.interpretationConfidence ? `interpretation ${km.interpretationConfidence}` : ''].filter(Boolean).join(', ');
     const meta = el('p', 'gr-meta');
     meta.dataset.gr = 'meta';
-    for (const [k2, v] of [['players', who ? `Players: ${who}` : ''], ['role', km.roleLabel || ''], ['confidence', conf ? capFirst(conf) : '']]) if (v) { const s = el('span', null, v); s.dataset.gr = k2; meta.append(s); }
+    for (const [k2, v] of [['players', who ? `Players: ${who}` : ''], ['role', km.phaseLabel || km.roleLabel || ''], ['confidence', conf ? capFirst(conf) : '']]) if (v) { const s = el('span', null, v); s.dataset.gr = k2; meta.append(s); }
     if (meta.children.length) box.append(meta);
     const row = (key, lead, text) => { if (typeof text !== 'string' || !text) return; const p = el('p', `gr-row gr-${key}`), b = el('b', null, lead + ' '); p.dataset.gr = key; p.append(b, ...labelNodes(text, this.labels)); box.append(p); };
     row('what', 'What happened.', pp.what || km.observed);
-    row('why', 'Why it mattered.', pp.why);
+    row('why', typeof pp.whyLabel === 'string' && pp.whyLabel ? pp.whyLabel : 'Why it mattered.', pp.why);       // V4: 'Why it worked.'
     if (typeof pp.other === 'string' && pp.other) row('other', km.other && km.other.label ? `${km.other.label} (other side).` : 'The other side.', pp.other);
+    row('better', 'What could be better.', pp.better);       // Goal Analysis V3: a coaching alternative where one is supported
     row('pointer', 'Coaching pointer.', pp.pointer || km.pointer);
     const legend = this.grLegend(km, tone);
     if (legend) box.append(legend);
@@ -5207,10 +5252,44 @@ class CoachingView {
     };
     const side = (list, want) => (Array.isArray(list) ? list : []).filter(f => f && f.side === want && typeof f.title === 'string');
     para(part('developed', 'How the goal developed'), sum.developed);
-    const pos = part('scoring', `${p.scorerName} \u2014 key positives`);
-    para(pos, sum.scoring); links(pos, side(rv.positiveFindings, 'scoring'), false);
-    const imp = part('conceding', `${capFirst(p.concederName)} \u2014 key improvements`);
-    para(imp, sum.conceding); links(imp, side(rv.improvementFindings, 'conceding'), false); links(imp, side(rv.positiveFindings, 'conceding'), true);
+    // Goal Analysis V3 (soccer/moments/goal_sequence.py): the sequence's own sections, each a different part of the chain
+    const sx = sum.sections && typeof sum.sections === 'object' ? sum.sections : null;
+    const items = (s, list) => {
+      const arr = (Array.isArray(list) ? list : []).filter(x => typeof x === 'string' && x);
+      if (!arr.length) return false;
+      const ul = el('ul', 'gr-points');
+      for (const x of arr) ul.append(el('li', null, lab(x)));
+      s.append(ul);
+      return true;
+    };
+    if (sx) {
+      for (const [key, title, list] of [['started', 'How the chance started', sx.howStarted], ['attack', 'How the attack developed', sx.howDeveloped],
+                                        ['decisive', 'The decisive moment', sx.decisive]]) {
+        if (Array.isArray(list) && list.some(x => typeof x === 'string' && x)) items(part(key, title), list);
+      }
+      // Goal Analysis V4 (soccer/moments/attack_moves.py): the attacking findings under their headings (a run and the pass
+      // into it under one only), each with its measured details: timing, space, the pass, the defenders, the evidence
+      for (const h of Array.isArray(sx.attacking) ? sx.attacking : []) {
+        if (!h || typeof h.heading !== 'string' || !Array.isArray(h.items)) continue;
+        const ul = el('ul', 'gr-points');
+        for (const it of h.items) {
+          if (!it || typeof it.title !== 'string') continue;
+          const li = el('li'), who = (Array.isArray(it.players) ? it.players : []).filter(x => typeof x === 'string' && x).join(', ');
+          li.append(el('b', null, `${lab(it.title)}${typeof it.clock === 'string' ? ` (${it.clock})` : ''}${who ? ` \u2014 ${lab(who)}` : ''}`));
+          const sub = el('ul', 'gr-sub');
+          for (const line of Array.isArray(it.lines) ? it.lines : []) if (typeof line === 'string' && line) sub.append(el('li', null, lab(line)));
+          if (sub.children.length) li.append(sub);
+          ul.append(li);
+        }
+        if (ul.children.length) { const sec = part('attacking', h.heading); sec.dataset.heading = h.heading; sec.append(ul); }
+      }
+    }
+    const pos = part('scoring', `${p.scorerName} \u2014 what went well`);
+    if (!(sx && items(pos, sx.scoringWell))) para(pos, sum.scoring);
+    links(pos, side(rv.positiveFindings, 'scoring'), false);
+    const imp = part('conceding', `${capFirst(p.concederName)} \u2014 what could improve`);
+    if (!(sx && items(imp, sx.concedingImprove))) para(imp, sum.conceding);
+    links(imp, side(rv.improvementFindings, 'conceding'), false); links(imp, side(rv.positiveFindings, 'conceding'), true);
     const cls = part('classification', 'Technical / tactical classification');
     para(cls, sum.classification);
     const f = rv.factors && typeof rv.factors === 'object' ? rv.factors : {}, fl = el('ul', 'gr-links');
@@ -5228,6 +5307,9 @@ class CoachingView {
       if (!x || typeof x.text !== 'string' || !x.text) continue;
       const li = el('li'), team = x.team === 'A' || x.team === 'B' ? this.kmTeamLabel(x.team) : x.side === 'scoring' ? p.scorerName : capFirst(p.concederName);
       li.append(el('b', null, `${team}: `), document.createTextNode(lab(x.text)));
+      // the drill the library has for the pointer at this level (soccer/moments/report.attach_drills), or why none
+      if (x.drill && typeof x.drill.name === 'string') li.append(el('span', 'gr-drill', ` Drill: ${x.drill.name}${isNum(x.drill.minutes) ? ` (${x.drill.minutes} min)` : ''}.`));
+      else if (typeof x.drillNote === 'string' && x.drillNote) li.append(el('span', 'gr-drill none', ` ${x.drillNote}`));
       pl.append(li);
     }
     if (pl.children.length) ptr.append(pl); else ptr.append(el('p', 'cr-none', 'No pointer for this goal.'));
@@ -5342,6 +5424,7 @@ class CoachingView {
     head.append(el('b', 'km-gph-name', name), t);
     body.append(head);
     if (typeof p.text === 'string' && p.text) body.append(this.para(null, p.text, 'km-gph-text'));
+    if (typeof p.detail === 'string' && p.detail) { const d = this.para(null, p.detail, 'km-gph-num'); d.dataset.km = 'phase-detail'; body.append(d); }
     const shot = this.kmShot(p.evidence, open, `${name}, ${range}`);
     if (shot) { row.append(shot); row.classList.add('has-shot'); }
     row.append(body);
@@ -5402,12 +5485,12 @@ class CoachingView {
     } else if (!defended) box.append(el('p', 'cr-none', 'Nothing PitchIQ measured stood out.'));
     return box;
   }
-  kmPerson(r, id, cls) {
+  kmPerson(r, id, cls, short) {
     // a person by the page's label map (a full match's person ids, 'A-P281', are not the track-id shape labelNodes rewrites
     // in a text), else by the label the report gives them (r.labels), the id in the tooltip
     const named = r && r.labels && typeof r.labels === 'object' ? r.labels : {}, s = el('span', cls), shown = this.labels.get(id) || (typeof named[id] === 'string' && named[id]) || null;
-    if (shown && shown !== id) { const n = el('span', 'cr-id', shown); n.title = `${shown} (internal id ${id})`; s.append(n); }
-    else s.append(...labelNodes(id, this.labels));
+    if (shown && shown !== id) { const n = el('span', 'cr-id', readableLabel(shown, short)); n.title = `${shown} (internal id ${id})`; s.append(n); }
+    else { const n = el('span', 'cr-id', readableLabel(id, short)); n.title = id; s.append(n); }
     return s;
   }
   kmGoalPlayers(r, b) {
@@ -5528,8 +5611,8 @@ class CoachingView {
     line.append(el('span', 'km-team', this.kmTeamLabel(m.team === 'A' || m.team === 'B' ? m.team : r.team)));
     // each person by the page's label map, else by the report's (kmPerson), with the role the moment gives them
     const person = (id, cls) => {
-      const s = this.kmPerson(r, id, cls);
-      if (typeof roles[id] === 'string' && roles[id]) s.append(document.createTextNode(` ${roles[id]}`));
+      const s = this.kmPerson(r, id, cls, cls !== 'km-opp');           // the line names the team: own players without it
+      if (typeof roles[id] === 'string' && roles[id] && roles[id] !== 'player') s.append(document.createTextNode(` (${roles[id]})`));
       return s;
     };
     const group = (lead, list, cls) => { if (!list.length) return; line.append(document.createTextNode(lead)); list.forEach((id, k) => { if (k) line.append(document.createTextNode(', ')); line.append(person(id, cls)); }); };
@@ -5555,6 +5638,17 @@ class CoachingView {
   kmDetailRows(m, withSuggestion) {
     // [lead, text] of a moment's explanation: the card's details and the moment player's chip.
     const out = [], s = m.suggestion && typeof m.suggestion === 'object' ? m.suggestion : null, rel = m.reliability;
+    if (m.v5) {
+      // Coaching V5 (soccer/moments/coach_words.py): one coach's paragraph - what the player did, why it mattered, what
+      // happened next and how the decision compares with the outcome - then the practical point, then how sure it is
+      const story = [m.what, m.why, m.after, m.assessment].filter(t => typeof t === 'string' && t).join(' ');
+      if (story) out.push(['', story]);
+      if (m.pointer) out.push([m.category === 'improvement' ? 'To work on.' : 'Keep doing.', m.pointer]);
+      if (rel && typeof rel.text === 'string' && rel.text) out.push(['How sure.', rel.text]);
+      const nums5 = (Array.isArray(m.details) ? m.details : []).filter(x => typeof x === 'string' && x);
+      if (nums5.length) out.push(['In numbers.', nums5.join(' ')]);
+      return out.filter(([, t]) => typeof t === 'string' && t);
+    }
     if (m.what) out.push(['What happened.', m.what]);
     if (m.why) out.push(['Why it mattered.', m.why]);
     if (m.assessment) out.push(['Assessment.', m.assessment]);
@@ -5565,6 +5659,9 @@ class CoachingView {
     if (m.pointer) out.push(['Coaching pointer.', m.pointer]);
     if (rel && typeof rel.text === 'string' && rel.text) out.push(['Data reliability.', rel.text]);
     if (m.after) out.push(['After.', m.after]);
+    // the measurements behind the words (soccer/moments/voice.py keeps them out of the narrative)
+    const nums = (Array.isArray(m.details) ? m.details : []).filter(x => typeof x === 'string' && x);
+    if (nums.length) out.push(['In numbers.', nums.join(' ')]);
     return out.filter(([, t]) => typeof t === 'string' && t);
   }
   kmFillDetails(det, m, compact) {
@@ -5793,6 +5890,7 @@ class CoachingView {
     if (typeof ma.note === 'string' && ma.note) s.append(this.para(null, ma.note, 'cr-intro'));
     const ov = ma.overview && typeof ma.overview === 'object' ? ma.overview : {};
     if (typeof ov.text === 'string' && ov.text) { const p = this.para(null, ov.text, 'km-ma-ov'); p.dataset.km = 'overview'; s.append(p); }
+    if (typeof ov.detail === 'string' && ov.detail) { const d = this.para(null, ov.detail, 'km-cat-num'); d.dataset.km = 'overview-detail'; s.append(d); }   // the numbers behind it
     const tops = [this.kmAnalysisTop(r, ov.strengths, 'strengths', 'Top strengths'), this.kmAnalysisTop(r, ov.priorities, 'priorities', 'Improvement priorities')].filter(Boolean);
     if (tops.length) { const row = el('div', 'km-ma-top'); row.append(...tops); s.append(row); }
     const cats = this.kmCategories(ma);
@@ -5896,6 +5994,7 @@ class CoachingView {
     if (strs(c.positives).length) part('positives', 'What the team did well', this.list(strs(c.positives)));
     if (strs(c.concerns).length) part('concerns', 'What needs improvement', this.list(strs(c.concerns)));
     part('statistics', 'Supporting statistics', this.kmCategoryStats(c));
+    if (typeof c.whyDetail === 'string' && c.whyDetail) { const d = this.para(null, c.whyDetail, 'km-cat-num'); d.dataset.km = 'why-detail'; body.lastElementChild && body.lastElementChild.dataset.part === 'statistics' ? body.lastElementChild.append(d) : part('statistics', 'Supporting statistics', d); }
     const ex = this.kmExamples(c);
     if (ex.length) part('examples', 'Key video examples', this.kmExampleList(r, c, ex));
     const ids = uniqueBy((Array.isArray(c.moments) ? c.moments : []).filter(m => m && typeof m.id === 'string' && r.moments[m.id] && typeof r.moments[m.id] === 'object'), m => m.id).map(m => m.id);
@@ -5948,6 +6047,7 @@ class CoachingView {
       head.append(b, el('span', `km-ex-kind ${good ? 's-ok' : 's-est'}`, good ? 'Went well' : 'Concern'));
       body.append(head);
       if (typeof x.text === 'string' && x.text) body.append(this.para(null, x.text, 'km-ex-text'));
+      if (typeof x.detail === 'string' && x.detail) { const d = this.para(null, x.detail, 'km-ex-num'); d.dataset.km = 'example-detail'; body.append(d); }
       const shot = this.kmShot(x.evidence, open, `${title}, ${when}`);
       if (shot) { li.append(shot); li.classList.add('has-shot'); }
       li.append(body);
@@ -6183,7 +6283,7 @@ class CoachingView {
   }
 }
 
-global.Coaching = {create: (options) => new CoachingView(options), drawBoard, drawVideo, drawFollow, followOf, svgDiagram, svgOverlay, labelMap, plainLabels, clock,
+global.Coaching = {create: (options) => new CoachingView(options), drawBoard, drawVideo, drawFollow, followOf, svgDiagram, svgOverlay, labelMap, plainLabels, readableLabel, clock,
                    annotationPalette, ciede2000, labOf, contrastRatio, TIER_ELEMENTS, ELEMENT_BUDGET, CATALOGUE, formatDefault, typicalLevel, relativeSlots, cleanBlock,
                    cleanSpans, placeSpan, spanRecord, MEASURE_UI, GoalReplay, goalPlan, semanticPalette, GR_CATEGORIES, GR_SECONDS_KEY};
 })(window);

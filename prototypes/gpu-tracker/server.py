@@ -13,9 +13,11 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote
 
-from flask import Flask, abort, jsonify, request, send_file
+from flask import Flask, Response, abort, jsonify, request, send_file
 from waitress import serve
 import corrections
+import footage
+import home
 from download_model import get_model
 from fullmatch import routes as match_routes
 from pipeline import RESOURCES, ROOT, gpu_info, metadata, run
@@ -118,10 +120,18 @@ def validate(payload, meta):
                 'calibrations': sorted(marks, key=lambda a: a['time']), 'fieldFilter': bool(payload.get('fieldFilter', True)),
                 'touchlineMargin': margin, 'maxPerTeam': per_team, 'continueIdentities': bool(payload.get('continueIdentities', False)),
                 'debug': bool(payload.get('debug', True))}
-    if payload.get('ballModel'):
-        # The ball model (soccer/ballnet.py): BallNet finds the ball on every frame and replaces the final ball path
-        # (pipeline.finalize_ballnet). Stored only when on, so runs without it keep exactly their old settings and results.
-        settings['ballModel'] = True
+    if payload.get('footage'):
+        # The page's footage switch (footage.py) decides the models: the settings keep the choice and what it turned on
+        # (ballModel / playerModel, which the run reads); a model setting sent beside a choice is ignored.
+        settings.update(footage.apply({'footage': payload['footage']}))
+    else:
+        if payload.get('playerModel'):
+            # The detector fine-tuned on amateur footage (models/players.pt). Stored only when on, like ballModel.
+            settings['playerModel'] = True
+        if payload.get('ballModel'):
+            # The ball model (soccer/ballnet.py): BallNet finds the ball on every frame and replaces the final ball path
+            # (pipeline.finalize_ballnet). Stored only when on, so runs without it keep exactly their old settings and results.
+            settings['ballModel'] = True
     if 'detectBatch' in payload:
         # Frames per whole-frame detector call on the prefetch worker; the page does not set it (pipeline.DETECT_BATCH applies).
         settings['detectBatch'] = int(_number(payload, 'detectBatch', 1, 1, 16, 'Detector batch must be between 1 and 16 frames.'))
@@ -218,14 +228,34 @@ def release_models():
         pass
 
 
+# A view-only demo (--demo, tools/demo_gateway.py puts a password and one link in front of one server per match): the
+# page can be looked at but nothing can be uploaded, analysed or changed. Requests that only compute a layer the page
+# reads (and caches it) are let through, so the views open even where a cache was not made beforehand.
+DEMO_POST_OK = ('/api/match/intel/build', '/api/possession2/build', '/api/coaching/build',
+                '/api/coaching/moments/build')    # builds that only compute (the demo copy's caches), never a change
+DEMO_REFUSED = 'This is a view-only demo: nothing can be uploaded, analysed or changed here.'
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--video', help='Optional: open this video at start. Videos can also be uploaded in the page.')
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--run', action='store_true', help='Process the first 60 seconds immediately (needs --video).')
+    parser.add_argument('--demo', action='store_true',
+                        help='View-only demo of the --video match: no uploads, runs or corrections; no model is loaded.')
+    parser.add_argument('--demo-title', default='', help='The demo banner\'s title for this match.')
+    parser.add_argument('--demo-start', type=float, default=None,
+                        help='Where the demo opens the full match (seconds of video): a moment of open play, so that '
+                             'every view starts on the game rather than before the kick-off.')
     args = parser.parse_args()
+    if args.demo and not args.video:
+        parser.error('--demo needs --video (the match the demo shows).')
     gpu = gpu_info()
-    preload_models()
+    if not args.demo:
+        preload_models()
+    else:
+        from fullmatch import reid
+        reid.BUILD = False     # a demo uses the identity evidence made beforehand, never trains on the GPU
     active = {'video': None}
     if args.video:
         source = Path(args.video)
@@ -258,6 +288,8 @@ def main():
     def local_only():
         if request.host not in {f'127.0.0.1:{args.port}', f'localhost:{args.port}'}:
             abort(403)
+        if args.demo and request.method not in ('GET', 'HEAD') and request.path not in DEMO_POST_OK:
+            return jsonify(error=DEMO_REFUSED), 403
         origin = request.headers.get('Origin')
         if origin and origin not in {f'http://127.0.0.1:{args.port}', f'http://localhost:{args.port}'}:
             abort(403)
@@ -279,7 +311,21 @@ def main():
 
     @app.get('/')
     def index():
-        return send_file(ROOT/'index.html')
+        if not args.demo:
+            return send_file(ROOT/'index.html')
+        # the demo page: the same page with demo.js (banner, no editing controls, the full match opened)
+        page = (ROOT/'index.html').read_text(encoding='utf-8')
+        page = page.replace('<html lang="en">', '<html lang="en" data-demo="1">', 1)   # home.js: no home page here
+        config = json.dumps({'title': args.demo_title or (active['video'].meta.get('name') if active['video'] else ''),
+                             'home': '/__demo/home', 'start': args.demo_start}).replace('<', '\\u003c')
+        tag = f'<script>window.PITCHIQ_DEMO={config};</script><script src="/demo.js"></script>'
+        return Response(page.replace('</body>', tag+'</body>', 1) if '</body>' in page else page+tag, mimetype='text/html')
+
+    @app.get('/demo.js')
+    def demo_script():
+        if not args.demo:
+            abort(404)
+        return send_file(ROOT/'demo.js', mimetype='application/javascript')
 
     @app.get('/tactical.js')
     def tactical():
@@ -304,6 +350,10 @@ def main():
     @app.get('/possession_stats.js')
     def possession_stats_script():
         return send_file(ROOT/'possession_stats.js', mimetype='application/javascript')
+
+    @app.get('/home.js')
+    def home_script():
+        return send_file(ROOT/'home.js', mimetype='application/javascript')
 
     # The observed samples of the shown result, extracted once per result file (a correction rewrites the file, so its
     # modification time changes and the samples are rebuilt with the corrected roster).
@@ -444,7 +494,25 @@ def main():
                 return jsonify(match['match_shape'](request.args['match'], a['mode']).report(a['team'], a.get('t0'), a.get('t1')))
             except LookupError as error:
                 return jsonify(error=str(error)), 404
-        return jsonify(shape_of(v, a['mode']).report(a['team'], a.get('t0'), a.get('t1')))
+        return jsonify(segment_shape_possession(shape_of(v, a['mode']), v).report(a['team'], a.get('t0'), a.get('t1')))
+
+    def segment_shape_possession(built, v):
+        """A Segment run's team shape with the run's possession (its possession v2 record and estimate, worked out in
+        memory as the Ball possession tab works it out) for the formations with and without the ball."""
+        path = v.result_dir/'result.json'
+        try:
+            st = path.stat()
+            record = possession2_segment(path)
+            from fullmatch import possession_match
+            poss = possession_match.phase_possession(record, record.get('estimate'))
+            if poss is not None:
+                poss['fingerprint'] = f'segment:{path}:{st.st_mtime_ns}:{st.st_size}'
+            built.set_possession(poss, unavailable=None if poss else 'This run has no possession estimate, so attacking and '
+                                                                    'defending shapes are not told apart.')
+        except (Refused, OSError, ValueError, KeyError) as error:
+            built.set_possession(None, unavailable=f'Possession could not be worked out for this run ({error}), so attacking '
+                                                   'and defending shapes are not told apart.')
+        return built
 
     @app.get('/api/team-shape/snapshot')
     def team_shape_snapshot():
@@ -571,7 +639,8 @@ def main():
         except (TypeError, ValueError):
             return jsonify(error='t0 and t1 must be seconds'), 400
         if request.args.get('match'):
-            # Full Match Mode: the whole match's samples (fullmatch/analytics.py), every owned frame once.
+            # Full Match Mode: the whole match's samples (fullmatch/analytics.py), every owned frame once; orient=attack
+            # lays each team out attacking the same way in both halves, and a range over both halves gets a map per half.
             try:
                 samples = match['match_samples'](request.args['match'], request.args.get('orient'))
             except LookupError as error:
@@ -579,7 +648,10 @@ def main():
         else:
             samples = samples_of(v)
         a, b = analytics.clamp_range(samples, t0, t1)
-        return jsonify(analytics.report(samples, player, a, b, scope))
+        # trail=1: the page's trail tab (the answer carries the movement trail, per half over both halves, laid out as the
+        # rest); without it a full match's answer leaves the trail out (megabytes) and a segment's carries it, as before
+        trails = True if request.args.get('trail') == '1' else None
+        return jsonify(analytics.report(samples, player, a, b, scope, parts=getattr(samples, 'halves', None), trails=trails))
 
     # ---------- possession (soccer/possession.py, imported by the first request: see possession_engine) ----------
     # The record is computed from the whole saved result (the frames with their people and ball, the timeline) once per
@@ -727,10 +799,15 @@ def main():
         except Refused as error:
             return jsonify(error=str(error)), error.status
         from soccer import possession_v2
-        out = {'state': 'ready', 'record': record, 'definition': possession_v2.DEFINITION,
+        est = record.get('estimate')
+        out = {'state': 'ready', 'record': {k: v for k, v in record.items() if k != 'estimate'}, 'definition': possession_v2.DEFINITION,
                'teams': {t: {'kit': None, 'label': f'Team {t}'} for t in ('A', 'B')}}
+        if isinstance(est, dict):
+            out['estimate'] = {k: v for k, v in est.items() if k != 'runs'}
         if t0 is not None or t1 is not None:
             out['range'] = possession_v2.range_stats(record, t0, t1) | {'t0': t0, 't1': t1}
+            if isinstance(est, dict) and isinstance(est.get('runs'), dict):
+                out['rangeEstimate'] = possession_v2.estimate_range(record, est['runs'], t0, t1) | {'t0': t0, 't1': t1}
         return jsonify(out)
 
     # ---------- the coaching report (soccer/coaching; storage, fingerprint and feedback in soccer/coaching/store.py) ----------
@@ -1656,6 +1733,59 @@ def main():
         except (ValueError, AttributeError) as error:
             return jsonify(error=str(error)), 400
 
+    # ---------- the home page (home.py, home.js): the matches, their thumbnails, the setup before a full match ----------
+    def home_entry(file):
+        """(upload entry, run folder) of an uploaded video's file name, or a LookupError."""
+        entry = next((u for u in uploaded_videos() if u['file'] == str(file or '')), None)
+        key = home.key_of(file) if entry else None
+        if key is None:
+            raise LookupError('That uploaded video no longer exists.')
+        return entry, ROOT/'runs'/key
+
+    @app.get('/api/matches')
+    def home_matches():
+        """Every uploaded video as a match (home.listing): its name, size, duration, thumbnail and analysis; which one
+        is open, and whether a run or a full match is processing (then no other video can be opened)."""
+        v = active['video']
+        with gate:
+            running = state.get('state') == 'running'
+        return jsonify(matches=home.listing(UPLOADS, ROOT/'runs', uploaded_videos()), open=v.key[:16] if v else None,
+                       busy=bool(running or match['match_busy']()), readOnly=bool(args.demo))
+
+    @app.get('/api/home/thumb')
+    def home_thumb():
+        try:
+            entry, run_dir = home_entry(request.args.get('file'))
+        except LookupError:
+            abort(404)
+        data = home.thumb(UPLOADS/entry['file'], run_dir/'home')
+        if data is None:
+            abort(404)
+        return Response(data, mimetype='image/jpeg')
+
+    @app.get('/api/home/setup')
+    def home_setup_get():
+        try:
+            _, run_dir = home_entry(request.args.get('file'))
+            return jsonify(setup=home.read_setup(run_dir))
+        except LookupError as error:
+            return jsonify(error=str(error)), 404
+
+    @app.post('/api/home/setup')
+    def home_setup_post():
+        """The setup asked before a full-match analysis (home.save_setup): both teams' coaching settings and the footage."""
+        body = request.get_json()
+        if not isinstance(body, dict):
+            return jsonify(error='Expected the setup.'), 400
+        try:
+            entry, run_dir = home_entry(body.get('file'))
+            return jsonify(ok=True, setup=home.save_setup(run_dir, body, validate, metadata(UPLOADS/entry['file'])))
+        except LookupError as error:
+            return jsonify(error=str(error)), 404
+        except (ValueError, TypeError) as error:
+            problems = getattr(error, 'problems', None)
+            return jsonify(error=f'The setup was not saved: {error}', problems=problems), 400
+
     @app.get('/api/status')
     def status():
         with gate:
@@ -1709,10 +1839,28 @@ def main():
             with gate:
                 state.update(values)
 
+        # Where the camera stands, when a full match (or an earlier run) of this video found it
+        # (fullmatch/calibration.known_camera): the run fits every evidence tick from it at once instead of looking for it
+        # in its own frames. Not saved with the settings.
+        from fullmatch import calibration as match_calibration
+        run_config = dict(config)
+        try:
+            camera = match_calibration.known_camera(v.directory)
+        except OSError:
+            camera = None
+        if camera is not None:
+            run_config['matchCamera'] = camera
+
         def worker():
             try:
-                report = run(v.source, destination, config, progress, cancel.is_set, previous)
+                report = run(v.source, destination, run_config, progress, cancel.is_set, previous)
                 report['sourceSHA256'] = v.key
+                found = (((report.get('summary') or {}).get('pitch') or {}).get('registration') or {}).get('cameraDiscovery') or {}
+                if camera is None and found.get('camera'):
+                    try:
+                        match_calibration.keep_camera(v.directory, found['camera'])   # later runs of this video start from it
+                    except OSError:
+                        pass
                 (destination/'result.json').write_text(json.dumps(report, separators=(',', ':'), allow_nan=False), encoding='utf-8')
                 v.last.write_text(json.dumps({'run': run_name}), encoding='utf-8')
                 progress({'state': report['status']})
@@ -1781,7 +1929,7 @@ def main():
     # Full Match Mode (fullmatch/routes.py): its own routes, the shared GPU guard, and a stop when the server exits.
     match = match_routes.register(app, {'video': lambda: active['video'], 'single_busy': lambda: state.get('state') == 'running',
                                         'validate': validate, 'release_models': release_models, 'preload_models': preload_models,
-                                        'runs': ROOT/'runs', 'root': ROOT,
+                                        'runs': ROOT/'runs', 'root': ROOT, 'read_only': args.demo,
                                         'seeds': lambda v: corrections.seed_state(None, corrections.load(v.directory))})
     import atexit
     atexit.register(match['match_close'])

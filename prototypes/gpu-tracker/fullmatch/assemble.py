@@ -373,10 +373,22 @@ def assemble(manifest, progress=None, deep=True, intel_stage=True):
         try:
             from . import intel
             intel.build(manifest.folder, video=(manifest.data.get('source') or {}).get('path'),
-                        progress=lambda f, text: say(.97+.03*f, text))
+                        progress=lambda f, text: say(.97+.02*f, text))
             manifest.data['assembly']['intel'] = 'ready'
         except Exception as error:   # noqa: BLE001 - reported in the manifest
             manifest.data['assembly']['intel'] = f'not made: {error}'
+        manifest.save()
+        # 8. possession over the whole match and its estimate (fullmatch/possession_match.py), from that state: made now so
+        # a finished match opens with its possession figures; a failure never fails the assembly (the page makes them on
+        # its first open)
+        try:
+            from . import intel, possession_match
+            snap = intel.snapshot(manifest.folder)
+            if snap is not None and snap.get('state') is not None:
+                possession_match.build(manifest.folder, snap, progress=lambda f, text: say(.99+.01*f, text))
+                manifest.data['assembly']['possession2'] = 'ready'
+        except Exception as error:   # noqa: BLE001 - reported in the manifest
+            manifest.data['assembly']['possession2'] = f'not made: {error}'
         manifest.save()
     say(1.0, 'Ready')
     return index

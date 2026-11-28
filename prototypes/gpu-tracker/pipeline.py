@@ -23,7 +23,7 @@ import torch
 from ultralytics import YOLO, settings
 from torchvision.ops import nms
 from download_model import get_model
-from soccer import ball_path, ball_track, imputation, labels, lens, pitch_model, registration, roster, stabilized, tracklets, visibility
+from soccer import ball_path, ball_track, camera_fit, imputation, labels, lens, pitch_model, registration, roster, stabilized, tracklets, visibility
 from soccer.identity import long_id
 from soccer.local import BotSortTracker
 from soccer.tracker import SoccerTracker, config_from
@@ -45,6 +45,8 @@ NEAR_FILL_SHARE = .3  # ... that no whole-frame person row covers this share of 
                       # (or one over two of) about 2 more, which cut their local tracks (amateur 3 118-182 s: 357 -> 524 local
                       # tracks; 38 sampled frames: 6 rows of 60 px or more that the other passes miss, 2 under it)
 BALL_TILE_PX = 800    # px: the ball tile side, shrunk to 640 (0.8x, at 1080p; scaled with a low-resolution source)
+PLAYER_MODEL = ROOT/'models'/'players.pt'   # the person/ball detector fine-tuned on amateur footage (tools/players_train.py) a run
+                      # uses instead of the default one when the setting playerModel is on (same classes)
 BALLNET_MODEL = ROOT/'models'/'ballnet.pt'   # the ball model (soccer/ballnet.py, tools/ballnet_train.py) a run uses when the
                       # setting ballModel is on: BallNet over every frame replaces the final ball path (BALL_TRACKING.md)
 # The ball candidates' source, the last column of the rows handed to the tracker (diagnostic: no decision reads it).
@@ -576,7 +578,9 @@ def run(video_path, output, config, progress, cancelled, previous=None, resource
     width, height, fps = meta['width'], meta['height'], meta['fps']
     start = float(config.get('start', 0))
     finish = min(meta['duration'], start+float(config.get('seconds', 60)))
-    model_path = get_model()
+    model_path = player_model_path(config) or get_model()
+    if config.get('playerModel') and player_model_path(config) is None:
+        progress({'stage': f'Player model is on but its file is missing ({PLAYER_MODEL}); the default detector is used'})
     shared = resources if resources is not None else RESOURCES
     if not shared.loaded:
         progress({'stage': 'Loading soccer detector and player appearance model', 'progress': 0, 'gpu': gpu})
@@ -587,6 +591,25 @@ def run(video_path, output, config, progress, cancelled, previous=None, resource
     # for camera motion and pitch evidence only (pre-roll), and after the end up to such a keyframe (post-roll).
     keyframe_times = sorted(float(c['time']) for c in (config.get('calibrations') or []))
     tracker.auto_landmarks = auto_landmarks(keyframe_times, start, finish)
+    # The place the match's camera stands: every evidence tick is then fitted to its own paint (soccer/camera_fit.py)
+    # instead of the per-segment routes. A full match's segment gets it from the match's calibration discovery (the key
+    # is always in its config, None without one); a single run (the page's segment mode) finds it in its own frames.
+    camera_config = config.get('matchCamera')
+    tracker.camera_discovery = None
+    if 'matchCamera' not in config and config.get('cameraDiscovery', True):
+        from fullmatch import calibration as match_calibration
+        stage = 'Finding where the camera stands (the centre circle in this window)'
+        progress({'stage': stage, 'progress': 0.0, 'gpu': gpu})
+        t0 = time.perf_counter()
+        try:
+            camera_config = match_calibration.window_camera(video_path, start, finish, width, height, tracker.keyframes.size, cancelled,
+                                                            lambda p: progress({'stage': stage, 'progress': p, 'gpu': gpu}))
+        except Exception as error:   # noqa: BLE001 - an aid: the run goes on with the per-segment routes
+            camera_config, failure = None, f'{type(error).__name__}: {error}'
+        else:
+            failure = None
+        tracker.camera_discovery = {'seconds': round(time.perf_counter()-t0, 1), 'camera': camera_config} | ({'error': failure} if failure else {})
+    tracker.match_camera = camera_fit.MatchCamera.from_config(camera_config, width, height, tracker.keyframes.size)
     roll_from = min((t for t in keyframe_times if start-ROLL_SECONDS <= t < start), default=None)
     roll_until = max((t for t in keyframe_times if finish <= t <= finish+ROLL_SECONDS), default=None)
     first_frame = int(round((start if roll_from is None else roll_from)*fps))
@@ -702,7 +725,7 @@ def run(video_path, output, config, progress, cancelled, previous=None, resource
     ballnet_model = ballnet_path(config)
     if config.get('ballModel') and ballnet_model is None:
         # The setting is on but the model cannot run: say so (the usual ball path is kept), never silently.
-        why = 'no CUDA GPU' if not torch.cuda.is_available() else f'the model file is missing ({BALLNET_MODEL})'
+        why = 'no CUDA GPU' if not torch.cuda.is_available() else f'the model file is missing ({ballnet_file(config)})'
         ballnet_report = {'skipped': why}
         progress({'stage': f'Ball model (BallNet) is on but skipped: {why}; the usual ball path is kept'})
     if ballnet_model is not None and not cancelled():
@@ -797,7 +820,8 @@ def registration_record(tracker, meta, config):
                         'reliable': bool(e['reliable']), 'cut': bool(e['cut']), 'quality': e.get('quality') or 'none'} for e in tracker.frame_log],
             'anchors': [{'index': a.index, 'time': round(a.time, 6), 'H': np.asarray(a.H, np.float64).ravel().tolist(), 'observability': float(a.observability),
                          'source': a.source, 'root': a.root, 'details': a.details} for a in tracker.anchors],
-            'keyframes': keyframes}
+            'keyframes': keyframes,
+            'matchCamera': tracker.match_camera.to_json() if getattr(tracker, 'match_camera', None) is not None else None}
 
 
 def finalize_pitch(frames, tracker):
@@ -851,6 +875,8 @@ def finalize_pitch(frames, tracker):
     curvatures = [p['curvature'] for p in ticks if p.get('curvature') is not None]
     tracker.registration = registration.summarize(timeline, tracker.anchors, offset, size) | metrics | {
         'propagatedFrames': filled, 'ballFramesBridged': bridged, 'registrations': dict(getattr(tracker, 'registrations', {})),
+        'camera': (tracker.match_camera.to_json() | {'fits': dict(tracker.camera_stats)}) if getattr(tracker, 'match_camera', None) is not None else None,
+        'cameraDiscovery': getattr(tracker, 'camera_discovery', None),
         'lens': lens.summarize(getattr(tracker, 'lens_samples', [])),
         'lensCurvature': round(float(np.median(curvatures)), 2) if curvatures else None,
         'vanishingPointShare': round(sum(1 for p in ticks if p.get('vanishing'))/len(ticks), 3) if ticks else 0.0,
@@ -928,14 +954,31 @@ def finalize_ball(frames, tracker, timeline):
     return report
 
 
-def ballnet_path(config):
-    """The ball model file a run uses: the setting ballModel (true: models/ballnet.pt; a string: that file), when the file
-    exists and a CUDA GPU is present; else None (the final ball path is ball_path.py's, as before)."""
+def player_model_path(config):
+    """The detector file a run uses when the setting playerModel is on (true: models/players.pt; a string: that file) and
+    the file exists; else None (download_model.get_model(), as before)."""
+    choice = config.get('playerModel')
+    if not choice:
+        return None
+    path = PLAYER_MODEL if choice is True or choice in ('auto', 'on', 'true') else Path(str(choice))
+    return path if path.is_file() else None
+
+
+def ballnet_file(config):
+    """The ball model file the setting ballModel names (true: models/ballnet.pt; a string: that file, a relative one
+    from the app folder: footage.py names the broadcast model that way), or None when the setting is off."""
     choice = config.get('ballModel')
     if not choice:
         return None
     path = BALLNET_MODEL if choice is True or choice in ('auto', 'on', 'true') else Path(str(choice))
-    return path if path.is_file() and torch.cuda.is_available() else None
+    return path if path.is_absolute() else ROOT/path
+
+
+def ballnet_path(config):
+    """The ball model file a run uses (ballnet_file), when the file exists and a CUDA GPU is present; else None (the
+    final ball path is ball_path.py's, as before)."""
+    path = ballnet_file(config)
+    return path if path is not None and path.is_file() and torch.cuda.is_available() else None
 
 
 _BALL_RUNNERS = {}
@@ -974,6 +1017,7 @@ def finalize_ballnet(frames, tracker, timeline, video_path, model_path):
     t0 = time.perf_counter()
     peaks = runner.run(video_path, numbers[0], numbers[-1], motion)
     seconds = time.perf_counter()-t0
+    torch.cuda.empty_cache()     # the frames and activations it held go back to the other jobs of a full match
     size = tracker.keyframes.size
 
     def to_pitch(i, point):
@@ -995,7 +1039,7 @@ def finalize_ballnet(frames, tracker, timeline, video_path, model_path):
                 b['pitchSigma'] = [round(sigma[0], 1), round(sigma[1], 1)]
     ball_track.velocities(frames, (size.length, size.width), min_confidence=ball_path.TRUSTED)   # where it is going: trusted pitch positions only
     report['velocities'] = sum(1 for f in frames if f['ball'].get('pitchVelocity') is not None)
-    report.update(model=Path(model_path).name, seconds=round(seconds, 1), msPerFrame=round(1000*seconds/max(1, len(frames)), 1))
+    report.update(model=Path(model_path).name, version=runner.version, seconds=round(seconds, 1), msPerFrame=round(1000*seconds/max(1, len(frames)), 1))
     return report
 
 

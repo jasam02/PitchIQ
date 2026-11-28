@@ -23,6 +23,12 @@ observations: the 2D view's stabilized stream (soccer/trajectory.py) is not used
 
 How certain the counted positions are is reported, not hidden: quality() gives, for a selection, the shares of its
 observed time whose registration the pitch model rates HIGH and MEDIUM, and the page says so when MEDIUM dominates.
+
+The heatmap the page draws colours only the busiest cells holding HEAT_AREA of the observed time (busiest_cells()):
+where the player played, not everywhere he passed. Over a full match (fullmatch/analytics.MatchSamples) a selection
+that runs over both halves also gets a heatmap, coverage, average position and zones per half, the average positions
+of the players the average tab draws per half and, when asked for, a movement trail per half (report()'s `halves`),
+and the match's positions can be laid out with each team attacking the same way in both halves (`frame` 'attack').
 """
 import math
 from bisect import bisect_left, bisect_right
@@ -52,7 +58,21 @@ SMOOTH_WINDOW = .14                  # s: the 2D view's centred window over obse
 SAMPLE_CAP = .5                      # s: a gap between consecutive samples up to this is covered (half to each); of a longer gap, a
                                      # sample stands for only SAMPLE_CAP/2: the rest is unseen time, not occupancy
 HEAT_CELL = 1.0                      # m: heatmap grid cell
-HEAT_SIGMA = 2.5                     # m: Gaussian smoothing of the occupancy grid
+# m: Gaussian smoothing of the occupancy grid. 2.5 m until 2026-11-24, when over a half (45 min) the map broke into
+# islands a few metres wide. A rule-of-thumb bandwidth (Silverman's, for two dimensions) for a half's positions, a few
+# hundred independent ones spread about 12 m, is 4-5 m, and larger for a few minutes of them, so 4 m is not too smooth
+# for a short range by the same rule.
+HEAT_SIGMA = 4.0
+# The share of the observed time the drawn map colours: the smallest set of cells holding it (the busiest cells first);
+# the rest of the time, spread thinly over the rest of the pitch, is left clear. On the two full matches of 2026-11-23
+# the drawing before (every cell from about 1.5% of the busiest one coloured) painted a median 81-84% of the pitch for
+# an outfield player over a whole match, and 65-75% over a half: the map showed everywhere the player had ever been, not
+# where he played. The cells holding 80% of a half's time (at HEAT_SIGMA) cover a median 34-35% of the pitch, of which
+# 25-26% is clearly coloured (the ramp fades in from the area's edge).
+HEAT_AREA = .8
+HEAT_CORE = .5                       # the core: the busiest cells holding half of the observed time
+THIRDS = ('own', 'middle', 'final')  # zones(): the thirds of the pitch length from the team's own goal line
+CHANNELS = ('left', 'centre', 'right')   # and of its width, as the team attacks
 TRAIL_GAP = 1.0                      # s: consecutive samples further apart than this are not joined (the 2D view's interpolateGap)
 TRAIL_MAX_SPEED = 12.0               # m/s: a faster step between consecutive samples, over at least JUMP_MIN metres, is a registration
 JUMP_MIN = 2.0                       # m: glitch, not a run (a far player's position jitters by half a metre a frame: that is not a jump)
@@ -260,7 +280,8 @@ def pooled_quality(samples, pids, t0, t1):
 
 def heatmap(samples, pid, t0, t1, cell=HEAT_CELL, sigma=HEAT_SIGMA):
     """Observed time per cell of a metres grid over the pitch, Gaussian-smoothed (seconds per cell; the total stays the
-    observed time). {'cols', 'rows', 'cell', 'sigma', 'max', 'seconds', 'grid' (rows of cols, far touchline first)}."""
+    observed time). {'cols', 'rows', 'cell', 'sigma', 'max', 'seconds', 'grid' (rows of cols, far touchline first),
+    'area' (the cells the page colours: busiest_cells(HEAT_AREA)), 'core' (busiest_cells(HEAT_CORE))}."""
     t, x, y, w, _, _ = samples.window(pid, t0, t1)
     cols, rows = int(math.ceil(samples.length/cell)), int(math.ceil(samples.width/cell))
     grid = np.zeros((rows, cols))
@@ -270,7 +291,49 @@ def heatmap(samples, pid, t0, t1, cell=HEAT_CELL, sigma=HEAT_SIGMA):
         np.add.at(grid, (cy, cx), w)
         grid = _blur(grid, sigma/cell)
     return {'cols': cols, 'rows': rows, 'cell': cell, 'sigma': sigma, 'max': round(float(grid.max()), 4) if len(t) else 0.0,
-            'seconds': round(float(w.sum()), 2), 'grid': [[round(float(v), 4) for v in row] for row in grid]}
+            'seconds': round(float(w.sum()), 2), 'grid': [[round(float(v), 4) for v in row] for row in grid],
+            'area': busiest_cells(grid, HEAT_AREA, cell, samples), 'core': busiest_cells(grid, HEAT_CORE, cell, samples)}
+
+
+def busiest_cells(grid, share, cell=HEAT_CELL, samples=None):
+    """The smallest set of cells holding `share` of a heatmap grid's time (the busiest first): {'share', 'level' (the
+    seconds of the quietest cell among them: the cells at or above it are the set), 'm2' (their area), 'pitchShare'
+    (that area over the pitch's)}. Level and area 0 on an empty grid."""
+    v = np.sort(np.asarray(grid, np.float64).ravel())[::-1]
+    total = float(v.sum())
+    pitch = (samples.length*samples.width) if samples is not None else LENGTH*WIDTH
+    if total <= 0:
+        return {'share': share, 'level': 0.0, 'm2': 0.0, 'pitchShare': 0.0}
+    k = min(int(np.searchsorted(np.cumsum(v), share*total)), len(v)-1)   # cells 0..k hold at least `share` of the time
+    m2 = (k+1)*cell*cell
+    return {'share': share, 'level': round(float(v[k]), 4), 'm2': round(m2, 1), 'pitchShare': round(min(1.0, m2/pitch), 3)}
+
+
+def _whole(parts):
+    """Shares (summing to 1) as whole percentages summing to 100 (largest remainder)."""
+    raw = [100.0*p for p in parts]
+    out = [int(math.floor(r)) for r in raw]
+    for k in sorted(range(len(raw)), key=lambda k: raw[k]-out[k], reverse=True)[:max(0, 100-sum(out))]:
+        out[k] += 1
+    return out
+
+
+def zones(samples, pid, t0, t1):
+    """Where the observed time was, in the team's attacking frame (samples.orient == 'attack': x 0 at the team's own goal
+    line, y 0 on its left as it attacks): the shares of it in the thirds of the pitch length (THIRDS) and of its width
+    (CHANNELS), as whole percentages summing to 100; None in the camera's frame (which end a team attacks is not
+    known there) or without samples."""
+    if getattr(samples, 'orient', None) != 'attack':
+        return None
+    t, x, y, w, _, _ = samples.window(pid, t0, t1)
+    total = float(w.sum()) if len(t) else 0.0
+    if total <= 0:
+        return None
+    third = np.clip((np.asarray(x)*3).astype(int), 0, 2)
+    channel = np.clip((np.asarray(y)*3).astype(int), 0, 2)
+    of = lambda k, which: float(w[which == k].sum())/total
+    return {'thirds': dict(zip(THIRDS, _whole([of(k, third) for k in range(3)]))),
+            'channels': dict(zip(CHANNELS, _whole([of(k, channel) for k in range(3)]))), 'seconds': round(total, 2)}
 
 
 def _blur(grid, sigma_cells):
@@ -349,23 +412,102 @@ def current_block(samples, at, window=CURRENT_WINDOW):
     return clamp_range(samples, k*window, (k+1)*window)
 
 
-def report(samples, pid, t0, t1, scope='selected'):
+def halves_within(parts, t0, t1):
+    """The match's halves (parts: [{'half', 'label', 't0', 't1', ...}]) cut to [t0, t1]: those the range overlaps."""
+    out = []
+    for p in parts or ():
+        a, b = max(float(p['t0']), t0), min(float(p['t1']), t1)
+        if b > a:
+            out.append(dict(p, t0=round(a, 3), t1=round(b, 3)))
+    return out
+
+
+def drawn_averages(samples, own, t0, t1, teams=(), right=None):
+    """The average positions the average tab draws over [t0, t1]: every analysable identity of `teams`, or without
+    teams the player's own (`own`, his average()) alone; and the registration quality of their pooled observed time.
+    right: in the attacking frame the team drawn attacking toward x = 1; the positions of the other team (each team's
+    are in its own attacking frame) are turned round so that the two teams face each other. None: as they are."""
+    out = averages(samples, t0, t1, teams) if teams else ([own] if own is not None and own['position'] else [])
+    q = pooled_quality(samples, [a['id'] for a in out], t0, t1)
+    if right is not None:
+        out = [dict(a, position=[round(1-a['position'][0], 4), round(1-a['position'][1], 4)]) if a['team'] != right else a
+               for a in out]
+    return out, q
+
+
+def half_report(samples, pid, part, teams=(), right=None, with_trail=False):
+    """One half of a selection (report()'s `halves`): the player's coverage, heatmap, average position and zones, the
+    average positions the average tab draws on the half's map (drawn_averages over the half: `averages`, laid out as
+    report()'s, and their `averagesQuality`), and with_trail the half's movement trail (`trail`)."""
+    a, b = part['t0'], part['t1']
+    own = average(samples, pid, a, b)
+    drawn, q = drawn_averages(samples, own, a, b, teams, right)
+    out = dict(part, coverage=coverage(samples, pid, a, b), heatmap=heatmap(samples, pid, a, b),
+               average=own['position'], zones=zones(samples, pid, a, b), averages=drawn, averagesQuality=q)
+    if with_trail:
+        out['trail'] = trail(samples, pid, a, b)
+    return out
+
+
+SIDE_MARGIN = 5.0                    # m: an average this far from the pitch's long axis is on a side (left or right)
+
+
+def halftime_change(samples, first, second):
+    """How the player's average position moved from the first half to the second, in the attacking frame (None in the
+    camera's frame or without both averages): `forward` metres toward the opponent's goal (negative: deeper), `wider`
+    metres further from the pitch's long axis (negative: more central), the `sides` of the two averages ('left',
+    'right' or 'centre' within SIDE_MARGIN of the axis, as the team attacks). A move of the averages of the observed
+    positions: with a low coverage it can be the camera's view as much as the player."""
+    if getattr(samples, 'orient', None) != 'attack' or not first.get('average') or not second.get('average'):
+        return None
+    (x1, y1), (x2, y2) = first['average'], second['average']
+    side = lambda y: 'centre' if abs(y-.5)*samples.width < SIDE_MARGIN else ('left' if y < .5 else 'right')
+    return {'forward': round((x2-x1)*samples.length, 1), 'wider': round((abs(y2-.5)-abs(y1-.5))*samples.width, 1),
+            'sides': [side(y1), side(y2)],
+            'low': bool(first['coverage']['low'] or second['coverage']['low'])}
+
+
+def report(samples, pid, t0, t1, scope='selected', parts=None, trails=None):
     """Everything the page needs for one selection: coverage, heatmap, average (plus the scope's averages) and trail of
     the player, over [t0, t1]; the registration quality of the player's observed time (`quality`) and of the players
-    the average tab draws together (`averagesQuality`)."""
+    the average tab draws together (`averagesQuality`).
+
+    parts: the halves of a full match ([{'half', 'label', 't0', 't1', 'ends'}], fullmatch/analytics.halves); when the
+    range runs over both, `halves` holds one half_report each (each tab draws a map per half).
+
+    `frame` says how the positions are laid out: 'pitch' as the camera sees the pitch (the board's goal ends), or
+    'attack' (fullmatch/analytics.MatchSamples with orient='attack': each team attacking toward x = 1 in every period,
+    `attacksRight` the player's team). In that frame the averages of both teams are drawn with team A attacking toward
+    x = 1, so team B's are turned back (`averagesFrame`).
+
+    trails: whether the answer carries the movement trail, laid out as the rest (a whole match's is megabytes: the
+    page's trail tab asks for it, the other tabs do not); None: only in the camera's frame (a segment's answer, which
+    serves every tab). Over both halves each half carries its own (`halves[].trail`) and the whole range's is None."""
     teams = {'selected': (), 'A': ('A',), 'B': ('B',), 'both': ('A', 'B')}.get(scope, ())
     info = samples.people.get(pid)
+    attack = getattr(samples, 'orient', None) == 'attack'
+    with_trail = (not attack) if trails is None else bool(trails)
+    right = ('A' if teams == ('A', 'B') else teams[0] if teams else info['team'] if info else None) if attack else None
+    own = None
     out = {'player': info, 'range': {'t0': round(t0, 3), 't1': round(t1, 3), 'segment': [round(samples.start, 3), round(samples.end, 3)]},
            'rules': {'minPitchConfidence': samples.min_pitch_confidence, 'minIdentityConfidence': MIN_IDENTITY_CONFIDENCE, 'sampleCap': samples.cap,
-                     'trailGap': TRAIL_GAP, 'trailMaxSpeed': TRAIL_MAX_SPEED, 'heatSigma': HEAT_SIGMA, 'lowCoverage': LOW_COVERAGE, 'smoothWindow': SMOOTH_WINDOW,
+                     'trailGap': TRAIL_GAP, 'trailMaxSpeed': TRAIL_MAX_SPEED, 'heatSigma': HEAT_SIGMA, 'heatArea': HEAT_AREA, 'heatCore': HEAT_CORE,
+                     'lowCoverage': LOW_COVERAGE, 'smoothWindow': SMOOTH_WINDOW,
                      'highPitchConfidence': HIGH_PITCH_CONFIDENCE, 'mostlyMediumShare': MOSTLY_MEDIUM},
-           'excluded': samples.excluded, 'pitch': {'length': samples.length, 'width': samples.width}}
+           'excluded': samples.excluded, 'pitch': {'length': samples.length, 'width': samples.width},
+           'frame': {'kind': 'attack' if attack else 'pitch', 'attacksRight': info['team'] if attack and info else None}}
     if info is not None:
         out['coverage'] = coverage(samples, pid, t0, t1)
         out['heatmap'] = heatmap(samples, pid, t0, t1)
-        out['average'] = average(samples, pid, t0, t1)
-        out['trail'] = trail(samples, pid, t0, t1)
+        out['average'] = own = average(samples, pid, t0, t1)
+        halves = halves_within(parts, t0, t1)
+        split = len(halves) > 1
+        out['trail'] = trail(samples, pid, t0, t1) if with_trail and not split else None
         out['quality'] = quality(samples, pid, t0, t1)
-    out['averages'] = averages(samples, t0, t1, teams) if teams else ([out['average']] if info is not None and out['average']['position'] else [])
-    out['averagesQuality'] = pooled_quality(samples, [a['id'] for a in out['averages']], t0, t1)
+        out['zones'] = zones(samples, pid, t0, t1)
+        if split:
+            out['halves'] = [half_report(samples, pid, h, teams, right, with_trail) for h in halves]
+            out['halftimeChange'] = halftime_change(samples, out['halves'][0], out['halves'][1])
+    out['averages'], out['averagesQuality'] = drawn_averages(samples, own, t0, t1, teams, right)
+    out['averagesFrame'] = {'kind': 'attack' if attack else 'pitch', 'attacksRight': right}
     return out

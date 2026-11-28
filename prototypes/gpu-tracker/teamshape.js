@@ -11,7 +11,17 @@
 
    The snapshot slider picks a sample of the analysed data; it is not a second player and never moves the video.
    The canvas, notice, legend, insight panel and status line are shared with the player analytics: this view writes
-   to them only while it is the active category. */
+   to them only while it is the active category.
+
+   Formation by phase. The Formation tab's Show menu leads with the team's formation without the ball (defending),
+   with the ball (attacking) and over both (report.formation.phases, soccer/team_shape.phase_formations): one
+   average role shape per phase over the whole range, drawn with the team attacking toward the board's x = 1 (the
+   right goal on an unflipped board), its units joined, each role named (with the player most often in it when the
+   call is clear or likely); the panel gives the formation, how firm it is, the next best, the team's width, depth,
+   block and line heights, the gaps between its lines, the other phase and the opponent beside it, and how the shape
+   changes when the team gets the ball. "Over time" keeps the formation periods (average shape or snapshot) as before.
+   A phase whose windows rarely see the whole team (a follow camera) is drawn around the centre spot: its layout is
+   measured, its place on the pitch is not, and the panel says so. */
 (function (global) {
 'use strict';
 
@@ -25,6 +35,17 @@ const STATUS_TEXT = {complete: 'Complete', reliable: 'Reliable', estimated: 'Mos
                      excess: 'More players than the lineup', unavailable: 'Unavailable', displaced: 'Unit displaced (set piece or attack)'};
 const SOURCE_TEXT = {formation: 'from the formation roles', 'role memory': 'from the last known roles', 'depth rank': 'deepest players (no formation)'};
 const EMPTY = 'Team shape appears here after a run.';
+const PHASE_VIEWS = ['defence', 'attack', 'overall'];
+const PHASE_POLL_MS = 4000;     // while the match's possession is being worked out, the report is asked again this often
+const PHASE_TEXT = {defence: 'without the ball', attack: 'with the ball', overall: 'over the whole range (both phases)'};
+const PHASE_TITLE = {defence: 'Without the ball (defending)', attack: 'With the ball (attacking)', overall: 'Both phases'};
+const CONFIDENCE_TEXT = {clear: 'Clear', likely: 'Likely', rough: 'Rough', ambiguous: 'Ambiguous', insufficient: 'Not enough data'};
+const CONFIDENCE_WHY = {
+  clear: 'the shape fits this formation well ahead of any other, from spells that see nearly the whole team',
+  likely: 'this formation fits best, with a smaller lead over the next one',
+  rough: 'from few spells, or spells that see only part of the team (the camera rarely shows all of it)',
+  ambiguous: 'two formations fit about equally well',
+  insufficient: 'too few 15-second spells see enough of the team in this phase'};
 
 const clock = t => `${Math.floor(t / 60).toString().padStart(2, '0')}:${Math.floor(t % 60).toString().padStart(2, '0')}`;
 const clockTenth = t => `${clock(t)}.${Math.floor((t * 10) % 10)}`;
@@ -53,7 +74,8 @@ class TeamShapeView {
     this.colourInputs = options.colourInputs || [];
     this.active = false; this.result = null; this.info = null; this.view = null;
     this.cache = new Map(); this.snaps = new Map(); this.data = null; this.other = null; this.shot = null;
-    this.tab = 'width'; this.seq = 0; this.snapSeq = 0; this.snapT = null; this.period = null; this.formationView = 'average';
+    this.tab = 'width'; this.seq = 0; this.snapSeq = 0; this.snapT = null; this.period = null;
+    this.formationView = this.c.formationView.value || 'defence';
     this.layer = null; this.layerKey = null; this.snapTimer = null;
     this.gen = 0;              // bumped by every load and save: responses of an older generation are not cached
     this.drafts = new Map();   // unsaved choices in the panel's forms, kept while the panel is rebuilt
@@ -63,7 +85,7 @@ class TeamShapeView {
     this.c.range.addEventListener('change', () => { this.c.custom.hidden = this.c.range.value !== 'custom'; this.period = null; this.request(); });
     for (const input of [this.c.t0, this.c.t1]) input.addEventListener('change', () => { this.period = null; this.request(); });
     this.snap.addEventListener('input', () => this.setSnap(Number(this.snap.value)));
-    this.c.formationView.addEventListener('change', () => { this.formationView = this.c.formationView.value; this.layerKey = null; this.redraw(); });
+    this.c.formationView.addEventListener('change', () => { this.formationView = this.c.formationView.value; this.layerKey = null; this.placeUnder(); this.redraw(); });
     for (const input of this.colourInputs) input.addEventListener('input', () => { this.layerKey = null; this.redraw(); });
     global.addEventListener('resize', () => { this.layerKey = null; this.redraw(); });
     if (typeof ResizeObserver === 'function') {
@@ -85,13 +107,19 @@ class TeamShapeView {
     if (result) this.request(); else this.redraw();
   }
 
+  phaseView() { return this.tab === 'formation' && PHASE_VIEWS.includes(this.formationView) ? this.formationView : null; }
+  placeUnder() { this.under.hidden = !this.active || !!this.phaseView(); }   // the snapshot slider and history serve "Over time" only
+
   setActive(on) {
     this.active = !!on;
-    this.under.hidden = !this.active;
+    this.placeUnder();
     if (!this.active) return;
     this.layerKey = null;
-    // A report from before the last save (or a new result) is not shown again: ask for it afresh.
-    if (this.result && (!this.data || this.dataGen !== this.gen)) this.request(); else this.redraw();
+    // A report from before the last save (or a new result) is not shown again: ask for it afresh; so is one whose
+    // formations by phase were waiting for the match's possession.
+    const waiting = !!(this.data && this.data.formation && this.data.formation.phases && this.data.formation.phases.building);
+    if (waiting) for (const team of ['A', 'B']) this.cache.delete(this.key(team));
+    if (this.result && (!this.data || this.dataGen !== this.gen || waiting)) this.request(); else this.redraw();
   }
 
   setTab(tab, quiet) {
@@ -99,6 +127,7 @@ class TeamShapeView {
     this.c.tabs.forEach(b => { b.classList.toggle('active', b.dataset.tsTab === this.tab); b.setAttribute('aria-selected', String(b.dataset.tsTab === this.tab)); });
     this.c.modeWrap.hidden = this.tab === 'formation';   // formations are recognised from observed positions only
     this.c.formationViewWrap.hidden = this.tab !== 'formation';
+    this.placeUnder();
     this.layerKey = null;
     if (quiet) return;
     if (this.tab === 'formation' && this.c.mode.value !== 'observed') { this.c.mode.value = 'observed'; this.request(); return; }
@@ -153,6 +182,7 @@ class TeamShapeView {
         return;
       }
       this.data = data; this.message = ''; this.dataGen = this.gen;
+      this.schedulePhases(data);
       if (this.shot && (this.shot.team !== data.team || this.shot.mode !== data.mode)) this.shot = null;   // never another team's snapshot
       this.other = null;
       this.fetchReport(team === 'A' ? 'B' : 'A').then(o => { if (seq === this.seq && this.data === data) { this.other = o; this.describe(); } }).catch(() => {});
@@ -171,6 +201,20 @@ class TeamShapeView {
       this.empty(error.message);
       this.setStatus('');
     }
+  }
+
+  schedulePhases(data) {
+    // The formations with and without the ball wait for the match's possession: while the server is working it out
+    // (phases.building), the report is asked again, afresh, until they come (or the view changes).
+    clearTimeout(this.phaseTimer);
+    const ph = data && data.formation && data.formation.phases;
+    if (!ph || ph.available || !ph.building) return;
+    const gen = this.gen;
+    this.phaseTimer = setTimeout(() => {
+      if (!this.active || gen !== this.gen || this.data !== data) return;
+      for (const team of ['A', 'B']) this.cache.delete(this.key(team));
+      this.request();
+    }, PHASE_POLL_MS);
   }
 
   async setSnap(t, immediate) {
@@ -237,8 +281,15 @@ class TeamShapeView {
       this.layerKey = key;
       const layer = document.createElement('canvas'); layer.width = g.width; layer.height = g.height;
       const c = layer.getContext('2d');
-      if (!this.view.pitchLayer || this.view.pitchLayer.width !== g.width) this.view.pitchLayer = this.view.drawPitch(g);
-      c.drawImage(this.view.pitchLayer, 0, 0);
+      if (this.phaseView() && this.data) {
+        // a formation by phase is drawn with the team attacking toward x = 1: the board names the goals that way
+        const team = this.data.team, ends = {left: team, right: team === 'A' ? 'B' : 'A'}, k = `${g.width}|${team}`;
+        if (!this.phasePitch || this.phasePitch.key !== k) this.phasePitch = {key: k, layer: this.view.drawPitch(g, ends)};
+        c.drawImage(this.phasePitch.layer, 0, 0);
+      } else {
+        if (!this.view.pitchLayer || this.view.pitchLayer.width !== g.width) this.view.pitchLayer = this.view.drawPitch(g);
+        c.drawImage(this.view.pitchLayer, 0, 0);
+      }
       this.legend.replaceChildren();
       if (this.data && this.shot) {
         if (this.tab === 'width') this.drawWidthDepth(c, g);
@@ -377,7 +428,49 @@ class TeamShapeView {
     return this.period !== null && periods[this.period] ? periods[this.period] : null;
   }
 
+  phaseData() {
+    // the report's formations by phase and the one the Show menu chose
+    const ph = this.data && this.data.formation && this.data.formation.phases, view = this.phaseView();
+    return {all: ph || null, view, shape: ph && ph.available && view ? ph[view] || null : null};
+  }
+
+  drawPhase(c, g) {
+    const {all, view, shape} = this.phaseData(), colour = this.colour();
+    if (!all || !all.available) { this.setNotice(all && all.reason ? all.reason : 'Attacking and defending shapes are not available for this result.'); return; }
+    if (!shape || !shape.formation || !Array.isArray(shape.roles) || !shape.roles.length) {
+      this.setNotice(`Not enough of the team was seen ${PHASE_TEXT[view]} to find a formation${shape ? ` (${shape.windows} spell${shape.windows === 1 ? '' : 's'} of 15 s with enough players in view)` : ''}.`);
+      return;
+    }
+    this.setNotice('');
+    const named = shape.confidence === 'clear' || shape.confidence === 'likely';
+    // units: the players of each line joined from the team's left (y = 0 when attacking toward x = 1) to its right
+    const lines = new Map();
+    for (const r of shape.roles) { if (!lines.has(r.line)) lines.set(r.line, []); lines.get(r.line).push(r); }
+    c.save(); c.strokeStyle = colour + 'aa'; c.lineWidth = Math.max(1.5, g.scale * .18);
+    for (const members of lines.values()) {
+      members.sort((a, b) => a.y - b.y);
+      if (members.length < 2) continue;
+      c.beginPath(); members.forEach((q, i) => { const [x, y] = g.toPx(q.x, q.y); if (i) c.lineTo(x, y); else c.moveTo(x, y); }); c.stroke();
+    }
+    c.restore();
+    // the attacking direction, along the far touchline
+    const [ax, ay] = g.toPx(.43, .035), [bx, by] = g.toPx(.57, .035);
+    c.save(); c.strokeStyle = '#ffffffb3'; c.fillStyle = '#ffffffb3'; c.lineWidth = Math.max(1.5, g.scale * .16);
+    c.beginPath(); c.moveTo(ax, ay); c.lineTo(bx, by); c.stroke();
+    const ang = Math.atan2(by - ay, bx - ax), head = Math.max(6, g.scale * .9);
+    c.beginPath(); c.moveTo(bx, by); c.lineTo(bx - head * Math.cos(ang - .45), by - head * Math.sin(ang - .45)); c.lineTo(bx - head * Math.cos(ang + .45), by - head * Math.sin(ang + .45)); c.closePath(); c.fill();
+    c.font = `${Math.max(10, Math.round(g.playerRadius * .95))}px system-ui, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'bottom';
+    c.fillText('attacking', (ax + bx) / 2, Math.min(ay, by) - 4);
+    c.restore();
+    for (const r of shape.roles) {
+      const who = named && r.player && r.player.share >= .35 && r.player.display ? ` · ${r.player.display}` : '';
+      this.dot(c, g, r.x, r.y, colour, {label: `${r.role}${who}`});
+    }
+    this.legend.append(el('span', 'muted', `Average shape ${PHASE_TEXT[view]} over ${clock(this.data.range.t0)}–${clock(this.data.range.t1)}: each role's average place, the team attacking toward the arrow${shape.placed ? '' : '. Its place on the pitch is not measured (the camera rarely shows the whole team), so it is drawn around the centre spot'}.`));
+  }
+
   drawFormation(c, g) {
+    if (this.phaseView()) { this.drawPhase(c, g); return; }
     const p = this.periodShown(), colour = this.colour();
     const snapshot = this.formationView === 'snapshot';
     let points = [];
@@ -503,7 +596,7 @@ class TeamShapeView {
 
   drawTimeline() {
     const tl = this.timeline;
-    if (!this.active || !this.data || this.tab !== 'formation') { tl.hidden = true; tl.dataset.key = ''; return; }
+    if (!this.active || !this.data || this.tab !== 'formation' || this.phaseView()) { tl.hidden = true; tl.dataset.key = ''; return; }
     tl.hidden = false;
     const r = this.data.range, span = Math.max(1e-6, r.t1 - r.t0), periods = this.data.formation.periods;
     const key = `${this.data.team}|${this.data.mode}|${r.t0}|${r.t1}|${this.period}|${tl.clientWidth}|${periods.map(p => `${p.label}:${p.t0}:${p.t1}:${p.confidence}:${p.correction ? p.correction.formation : ''}`).join(',')}`;
@@ -540,7 +633,8 @@ class TeamShapeView {
     const team = d.team, est = d.pitch.estimated, m = this.unit(est);
     const head = el('div', 'who', `Team ${team}`);
     const sub = el('div', 'team'); const sw = el('i'); sw.style.background = this.colour();
-    sub.append(sw, document.createTextNode(`${{width: 'Width & depth', line: 'Defensive line', formation: 'Formation'}[this.tab]} · ${clock(d.range.t0)}–${clock(d.range.t1)}`));
+    const what = this.phaseView() ? `Formation · ${PHASE_TEXT[this.phaseView()].replace(' (both phases)', '')}` : {width: 'Width & depth', line: 'Defensive line', formation: 'Formation'}[this.tab];
+    sub.append(sw, document.createTextNode(`${what} · ${clock(d.range.t0)}–${clock(d.range.t1)}`));
     panel.append(head, sub);
     const row = (label, value, low) => { const kv = el('div', 'kv'); const b = el('b', low ? 'low' : '', value); kv.append(el('span', '', label), b); panel.append(kv); return kv; };
     const notes = [];
@@ -600,6 +694,9 @@ class TeamShapeView {
       if ((ls.estimatedShare || 0) > 0) notes.push(`${pct(ls.estimatedShare)} of the time the line stood mostly on estimated defenders; it is shown faded and is not summarised.`);
       if (dir.contradicted && dir.contradicted.length) notes.push(`The players' positions contradict the defending direction in ${dir.contradicted.map(c => `${clock(c.t0)}–${clock(c.t1)}`).join(', ')} (a side change?). No line is reported there until you set it.`);
       panel.append(this.directionForm(d));
+    } else if (this.phaseView()) {
+      this.describePhase(panel, d, row, notes);
+      panel.append(this.lineupForm(d));
     } else {
       const p = this.periodShown();
       if (p) {
@@ -630,7 +727,7 @@ class TeamShapeView {
       } else panel.append(el('p', 'an-empty', 'No formation period in this range.'));
       const orphans = (d.formation.corrections || []).filter(c => c.applied === false);
       if (orphans.length) notes.push(`${orphans.length === 1 ? 'One of your formation labels no longer matches' : `${orphans.length} of your formation labels no longer match`} a period (the periods moved after a re-run or a setting change): kept, but not applied.`);
-      notes.push('Formations are recognised from observed positions only, over 15 s windows, and a change must be supported for a sustained stretch. Possession is not known, so attacking and defending shapes are not separated.');
+      notes.push('Over time: formations are recognised from observed positions only, over 15 s windows, and a change must be supported for a sustained stretch; both phases together. Choose "Without the ball" or "With the ball" under Show for the formation in each phase.');
       panel.append(this.lineupForm(d));
     }
     // The registration behind the team's observed positions in the range (soccer/team_shape.registration_quality): said
@@ -639,6 +736,74 @@ class TeamShapeView {
     if (q && q.mostlyMedium) notes.push(`${pct(q.medium)} of the observed positions' time comes from positions the pitch registration places with only medium confidence (not high), so these measurements are less certain.`);
     if (est) notes.push(`The pitch size was not measured: metres assume a ${d.pitch.length} × ${d.pitch.width} m pitch.`);
     this.setStatus(notes.join(' '));
+  }
+
+  describePhase(panel, d, row, notes) {
+    // The insight panel of a formation by phase (Show: without / with the ball / both).
+    const {all, view, shape} = this.phaseData(), est = d.pitch.estimated;
+    const formationText = (s) => (!s || !s.formation ? 'not enough data' : (s.confidence === 'ambiguous' && s.alternative ? `${s.formation} or ${s.alternative}` : s.formation) + (s.confidence === 'clear' ? '' : ` (${(CONFIDENCE_TEXT[s.confidence] || s.confidence).toLowerCase()})`));
+    if (!all || !all.available) {
+      panel.append(el('p', 'an-empty', all && all.reason ? all.reason : 'Attacking and defending shapes are not available for this result.'));
+      notes.push('Choose "Over time" under Show for the formation periods over both phases.');
+      return;
+    }
+    if (!shape || !shape.formation) {
+      panel.append(el('div', 'ts-formation', 'Not enough data'));
+      row('Spells with enough players', `${shape ? shape.windows : 0} (needs ${(all.rules && all.rules.minWindows) || 8})`, true);
+      if (shape && shape.windows) row('Players in view', `${shape.players} of ${shape.expected} outfield on average`, true);
+      if (view !== 'overall' && all.overall && all.overall.formation) row('Both phases', formationText(all.overall));
+      notes.push(`Too few 15-second spells ${PHASE_TEXT[view]} see enough of the team (at least ${(all.expected || 10) - ((all.rules && all.rules.maxMissing) || 4)} of its ${all.expected || 10} outfield players) to find a formation.`);
+      return;
+    }
+    const big = el('div', 'ts-formation', shape.confidence === 'ambiguous' && shape.alternative ? `${shape.formation} or ${shape.alternative}` : shape.formation);
+    if (shape.confidence !== 'clear') big.append(el('small', 'ts-tag', (CONFIDENCE_TEXT[shape.confidence] || shape.confidence).toLowerCase()));
+    panel.append(big);
+    row('Confidence', `${CONFIDENCE_TEXT[shape.confidence] || shape.confidence}: ${CONFIDENCE_WHY[shape.confidence] || ''}`, shape.confidence !== 'clear');
+    if (shape.alternative && shape.confidence !== 'ambiguous') row('Next best', shape.alternative);
+    row('Based on', `${shape.windows} spells of 15 s · ${Math.max(1, Math.round(shape.seconds / 60))} min of play`);
+    row('Players in view', `${shape.players} of ${shape.expected} outfield on average`, shape.players < shape.expected - 1);
+    const n = shape.numbers || {}, fromShape = n.widthFrom === 'average shape' ? ' (from the average shape)' : '';
+    row('Team width', `${this.metresText(n.width, est)}${fromShape}`);
+    row('Team length', `${this.metresText(n.depth, est)}${fromShape}`);
+    if (shape.placed) {
+      row('Team centre', `${this.metresText(n.block, est)} from its own goal`);
+      row('Back line', `${this.metresText(n.backLine, est)} from its own goal`);
+      row('Front line', `${this.metresText(n.frontLine, est)} from its own goal`);
+    } else notes.push('Where the team stood on the pitch is not measured here: the camera rarely shows the whole team, and the players it shows sit near the ball. The shape is drawn around the centre spot.');
+    const lineNames = (k) => (k === 3 ? ['defence', 'midfield', 'attack'] : k === 4 ? ['defence', 'holding midfield', 'attacking midfield', 'attack'] : Array.from({length: k}, (_, i) => `line ${i + 1}`));
+    if (Array.isArray(shape.lineGaps) && shape.lineGaps.length) {
+      const names = lineNames(shape.lineGaps.length + 1);
+      row('Between the lines', shape.lineGaps.map((gap, i) => `${names[i]} → ${names[i + 1]} ${gap.toFixed(1)} m`).join(' · '));
+    }
+    const otherView = view === 'attack' ? 'defence' : view === 'defence' ? 'attack' : null, o = otherView ? all[otherView] : null;
+    if (o) {
+      const on = o.numbers || {};
+      row(PHASE_TITLE[otherView], `${formationText(o)}${o.formation && on.width !== undefined && on.width !== null ? ` · ${on.width.toFixed(0)} m wide` : ''}`);
+    } else if (view === 'overall') {
+      row(PHASE_TITLE.defence, formationText(all.defence));
+      row(PHASE_TITLE.attack, formationText(all.attack));
+    }
+    const moves = (all.movement || []).filter((mv) => Math.abs(mv.forward) >= 3 || Math.abs(mv.across) >= 3).slice(0, 4);
+    if (view !== 'overall' && moves.length && all.defence && all.defence.roles) {
+      panel.append(el('h3', '', 'When the team wins the ball'));
+      const half = (d.pitch.width || 68) / 2;
+      for (const mv of moves) {
+        const base = all.defence.roles.find((r) => r.role === mv.role), parts = [];
+        if (Math.abs(mv.forward) >= 1) parts.push(`${Math.abs(mv.forward).toFixed(0)} m ${mv.forward > 0 ? 'higher' : 'deeper'}`);
+        if (base && Math.abs(mv.across) >= 2) {
+          const y0 = base.metres[1], y1 = y0 + mv.across;
+          parts.push(`${Math.abs(mv.across).toFixed(0)} m ${Math.abs(y1 - half) > Math.abs(y0 - half) ? 'wider' : 'narrower'}`);
+        }
+        row(mv.attackRole && mv.attackRole !== mv.role ? `${mv.role} → ${mv.attackRole}` : mv.role, parts.join(', ') || 'about the same place');
+      }
+    }
+    const op = this.other && this.other.team !== d.team && this.other.formation && this.other.formation.phases;
+    if (op && op.available) row(`Team ${this.other.team}`, `${formationText(op.defence)} without the ball · ${formationText(op.attack)} with it`);
+    if ((shape.confidence === 'clear' || shape.confidence === 'likely') && Array.isArray(shape.roles)) {
+      const list = shape.roles.filter((r) => r.player && r.player.share >= .35 && r.player.display).map((r) => `${r.role} ${r.player.display}`);
+      if (list.length) notes.push(`Most often in each role: ${list.join(', ')}.`);
+    }
+    notes.push(`How it is found: the match is cut into 15-second spells and each is put with the team ${PHASE_TEXT.attack} or ${PHASE_TEXT.defence} when one side had at least ${Math.round(((all.rules && all.rules.phaseShare) || .7) * 100)}% of its play (the possession estimate). The team's average shape over a phase is worked out role by role without assuming a formation, and every formation is fitted to that shape; "ambiguous" means two fit about equally. No expert labels were available to measure how often it is right.`);
   }
 
   draft(key, value) { if (value === undefined) return this.drafts.get(key); this.drafts.set(key, value); return value; }

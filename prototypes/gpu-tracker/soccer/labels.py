@@ -16,8 +16,9 @@ kit took longer to read. In a small-scene run (far camera, amateur footage: at l
 profile.smallScene) the slots go first to the identities whose clean kit votes clearly established them as team
 players (teamHistory.established, or identified by you), then by participation: there a duplicate made by a kit
 misread on small crops collects as much presence as a real player, but not his kit history (amateur 3: B-11, 7 of
-29 clear votes, numbered over the established B-01, 64 of 75). Identities beyond the active slots stay unconfirmed (`A-?`), with all
-their tracking data kept for re-identification and corrections, until a slot frees up, for instance
+29 clear votes, numbered over the established B-01, 64 of 75). Identities beyond the active slots stay unconfirmed and are
+shown without a number (display '': the box and the marker keep the team's colour; until 2026-11-21 they read `A-?`),
+with all their tracking data kept for re-identification and corrections, until a slot frees up, for instance
 when you delete a false player: then the remaining players are renumbered without gaps and the
 person who was B-11 is shown as B-09 while remaining the same internal identity. The roster count is
 supporting evidence only: nothing is merged, deleted or invented from it. Goalkeepers are GK-A / GK-B
@@ -29,7 +30,7 @@ import re
 from collections import Counter
 
 OUTFIELD = 10      # outfield players a team fields at a time in a normal match (config 'outfieldPerTeam')
-EXTRA = '?'        # the display of a confirmed identity beyond the active slots: unconfirmed until a slot frees up
+EXTRA = ''         # the display of a confirmed identity beyond the active slots: no number (unconfirmed until a slot frees up)
 EDGE = .005        # a box this close to a frame edge (normalized) is clipped: not evidence of being on the pitch
 PRESENCE_STEP = 2.0   # seconds: presence is compared in steps of this size, so near-equal evidence keeps the creation order
                       # (a few frames more or less between runs never move a number)
@@ -43,11 +44,17 @@ def long_label(display):
 
 
 def outfield_of(result):
+    """The numbered slots per team: config 'outfieldPerTeam', else the run's team size less the keeper ('maxPerTeam':
+    11 -> 10, 9 -> 9 a side's 8), OUTFIELD at most from the team size (more counts substitutes), OUTFIELD without either."""
     config = result.get('config') or {}
     try:
-        return max(1, int(config.get('outfieldPerTeam', OUTFIELD)))
+        if config.get('outfieldPerTeam') is not None:
+            return max(1, int(config['outfieldPerTeam']))
+        if config.get('maxPerTeam') is not None:
+            return max(3, min(OUTFIELD, int(config['maxPerTeam'])-1))
     except (TypeError, ValueError):
-        return OUTFIELD
+        pass
+    return OUTFIELD
 
 
 def _order(pid):
@@ -125,7 +132,7 @@ def plan(result):
                 else:
                     active += 1
             else:
-                mapping[e['id']] = f'{team}-{EXTRA}'
+                mapping[e['id']] = EXTRA
                 extra += 1
                 waiting.append(e['id'])
         counts[team] = {'numbered': numbered, 'active': active, 'left': left, 'unconfirmed': extra,
@@ -149,7 +156,7 @@ def assign(result):
         if new is None:
             continue
         old = e.get('display')
-        e['display'], e['numbered'], e['longId'] = new, not new.endswith(EXTRA), long_label(new)
+        e['display'], e['numbered'], e['longId'] = new, new != EXTRA, long_label(new)
         if old != new:
             changed[e['id']] = (old, new)
     for f in result.get('frames', []):
@@ -173,7 +180,7 @@ def describe(outcome):
     for team, c in outcome['counts'].items():
         line = f"Team {team}: {c['numbered']} numbered ({c['active']} active" + (f", {c['left']} left the match" if c['left'] else '') + ')'
         if c['unconfirmed']:
-            line += f", {c['unconfirmed']} unconfirmed beyond the {outcome['outfield']} active slots (shown as {team}-{EXTRA}, kept for re-identification and corrections)"
+            line += f", {c['unconfirmed']} unconfirmed beyond the {outcome['outfield']} active slots (shown without a number, kept for re-identification and corrections)"
         lines.append(line)
         for pid in c.get('unconfirmedIds', []):
             q = (c.get('participation') or {}).get(pid) or {}
@@ -185,7 +192,8 @@ def describe(outcome):
                 h = c['teamHistory'].get(pid) or {}
                 lines[-1] += (f"; kit history {h.get('clearKitVotes', 0)} of {h.get('kitVotes', 0)} clean votes clearly team {team} "
                               f"({'established' if h.get('established') else 'not established'}; {c['ranking']})")
-    moves = [f'{pid}: {old} -> {new}' for pid, (old, new) in sorted(outcome['changed'].items(), key=lambda kv: _order(kv[0])) if old is not None]
+    shown = lambda label: label or '(no number)'
+    moves = [f'{pid}: {shown(old)} -> {shown(new)}' for pid, (old, new) in sorted(outcome['changed'].items(), key=lambda kv: _order(kv[0])) if old is not None]
     if moves:
         lines.append('Renumbered (internal identity: old label -> new label): ' + ', '.join(moves))
     return lines

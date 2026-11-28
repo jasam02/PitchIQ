@@ -49,6 +49,20 @@ for _p in (ROOT, HERE):
 from test_coaching_panel import (CATALOG, COACH_BLOCK_END, js_function, page, page_script, span, v2_answer,  # noqa: E402
                                  v2_base, V2_SECTIONS)
 
+
+def readable(label, short=False):
+    """coaching.js readableLabel: 'Team A \u00b7 Player 9', '... (unconfirmed)' for a label with '?'; short: without the team."""
+    import re as _re
+    m = _re.match(r'^([AB])-0*(\d{1,3})(\?)?$', label)
+    if m:
+        full = f"Team {m.group(1)} \u00b7 Player {m.group(2)}" + (' (unconfirmed)' if m.group(3) else '')
+    elif _re.match(r'^[AB]-\?', label):
+        full = f"Team {label[0]} \u00b7 unidentified player"
+    else:
+        full = label
+    return _re.sub(r'^Team [AB] \u00b7 ', '', full) if short else full
+
+
 NODE = shutil.which('node')
 FILES = {name: os.path.join(ROOT, name) for name in ('tactical.js', 'coaching.js')}
 MATCH_JS = os.path.join(ROOT, 'match.js')
@@ -124,6 +138,7 @@ def mjob(steps=None, moments=None, **kw):
 HARNESS = r"""
 const fs = require('fs'), vm = require('vm');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+
 class Node {
   constructor(tag) {
     this.tagName = String(tag).toUpperCase(); this.children = []; this.parentElement = null; this.attrs = {}; this.dataset = {}; this.style = {};
@@ -377,14 +392,18 @@ class MomentsReport(unittest.TestCase):
                 self.assertEqual(c['watch'], 1)
                 self.assertEqual(c['details']['hidden'], True, 'details on demand')
                 self.assertTrue(c['label'], 'the card is named by its title')
-                for pid in [p for g in m['players'].values() for p in g]:
-                    self.assertIn(LABELS[pid], c['who'])
-                    self.assertNotIn(pid, c['who'].replace(LABELS[pid], ''), 'never the internal id')
+                for g, ids in m['players'].items():           # readable chips: own players without the team, opponents with it
+                    for pid in ids:
+                        chip = readable(LABELS[pid], short=g != 'opponents')
+                        self.assertIn(chip, c['who'])
+                        self.assertNotIn(pid, c['who'].replace(chip, ''), 'never the internal id')
                 for role in m['roles'].values():
-                    self.assertIn(role, c['who'])
+                    if role != 'player':
+                        self.assertIn(f'({role})', c['who'])
         e = card(o, 'mo-e67e0da74a14')
-        self.assertEqual(e['who'], f"Team A (white) {DOT} {LABELS['A-62']} central midfielder {DOT} with {LABELS['A-63']} left centre-back {DOT} against {LABELS['B-45']} striker")
-        self.assertIn([LABELS['A-62'], f"{LABELS['A-62']} (internal id A-62)"], e['ids'], 'the id is in the tooltip')
+        self.assertEqual(e['who'], f"Team A (white) {DOT} {readable(LABELS['A-62'], True)} (central midfielder) {DOT} with "
+                                   f"{readable(LABELS['A-63'], True)} (left centre-back) {DOT} against {readable(LABELS['B-45'])} (striker)")
+        self.assertIn([readable(LABELS['A-62'], True), f"{LABELS['A-62']} (internal id A-62)"], e['ids'], 'the raw label and id in the tooltip')
         self.assertNotIn('A-62', e['finding'])
 
     def test_a_full_matchs_person_ids_by_the_reports_labels(self):
@@ -398,14 +417,15 @@ class MomentsReport(unittest.TestCase):
         m['roles'] = {rename.get(i, i): v for i, v in m['roles'].items()}
         r['labels'] = {'A-P281': 'A-07?', 'A-P279': 'A-03', 'B-P286': 'B-08?'}
         e = card(run(mjob(moments={'A': [ready(r)], 'B': [ready(REPORT_B)]}))[0]['last'], 'mo-e67e0da74a14')
-        self.assertEqual(e['who'], f"Team A (white) {DOT} A-07? central midfielder {DOT} with A-03 left centre-back {DOT} against B-08? striker")
-        self.assertIn(['A-07?', 'A-07? (internal id A-P281)'], e['ids'])
+        self.assertEqual(e['who'], f"Team A (white) {DOT} Player 7 (unconfirmed) (central midfielder) {DOT} with Player 3 (left centre-back) "
+                                   f"{DOT} against Team B {DOT} Player 8 (unconfirmed) (striker)")
+        self.assertIn(['Player 7 (unconfirmed)', 'A-07? (internal id A-P281)'], e['ids'])
         self.assertNotIn('A-P', e['who'])
         result = match_result(LABELS)
         result['match']['players'].append({'id': 'A-P281', 'display': 'A-11', 'team': 'A', 'role': 'PLAYER', 'status': 'ACTIVE'})
         e = card(run(mjob(result=result, moments={'A': [ready(r)], 'B': [ready(REPORT_B)]}))[0]['last'], 'mo-e67e0da74a14')
-        self.assertTrue(e['who'].startswith(f"Team A (white) {DOT} A-11 central midfielder"), 'the page\'s own label first (the roster now)')
-        self.assertIn(['A-11', 'A-11 (internal id A-P281)'], e['ids'])
+        self.assertTrue(e['who'].startswith(f"Team A (white) {DOT} Player 11 (central midfielder)"), 'the page\'s own label first (the roster now)')
+        self.assertIn(['Player 11', 'A-11 (internal id A-P281)'], e['ids'])
 
     def test_an_improvement_shows_its_suggestion_or_that_there_is_none(self):
         o, r = self.out, self.r

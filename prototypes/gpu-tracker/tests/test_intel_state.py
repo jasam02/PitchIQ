@@ -9,6 +9,7 @@ Run:  python -m unittest test_intel_state          (from this directory)
 """
 import os
 import sys
+import types
 import unittest
 
 import numpy as np
@@ -139,6 +140,40 @@ class SetPieces(unittest.TestCase):
         self.assertEqual(state_at(r, 65.0), 'OUT_OF_PLAY')             # confirmed by the restart
 
 
+class KickOffBurst(unittest.TestCase):
+    """gs.kick_offs on hand-made features (10 samples a second; a synthetic match cannot tell the rules apart: its
+    players jump back to their formation when the layout ends): a still layout - each team in its own half, someone of
+    team B on the centre spot - for 10 s, then the visible players' median speed `after` with the teams staying in their
+    halves or mixing. Amateur footage seen whole (the Veo match with the amateur-trained detector, 2026-11-14): after a
+    kick-off the median speed rises to about 1.8 m/s and never reaches the 2.6 m/s burst."""
+
+    @staticmethod
+    def features(after, mixed=False, layout_s=10.0, total_s=40.0, hz=10):
+        t = np.arange(0.0, total_s, 1.0/hz)
+        n, late = len(t), t >= layout_s
+        half = np.where(late & mixed, .5, 1.0)
+        F = types.SimpleNamespace(t=t, act=np.where(late, after, .5), spot=np.where(late, 12.0, .4),
+                                  spot_team=np.full(n, 'B', dtype=object), nA=np.full(n, 8), nB=np.full(n, 8),
+                                  leftA=half, rightA=1.0-half, leftB=1.0-half, rightB=half,
+                                  halfA=np.full(n, 3.0), halfB=np.full(n, 3.0), blind=np.zeros(n, bool))
+        F.window = lambda t0, t1: np.flatnonzero((t >= t0) & (t <= t1))
+        return F
+
+    def test_a_burst(self):
+        kicks = gs.kick_offs(self.features(3.0))
+        self.assertEqual([(round(k[1]), k[2]) for k in kicks], [(10, 'B')])
+        self.assertNotIn('play resumed', kicks[0][3])
+
+    def test_play_resuming_slowly_is_the_kick(self):
+        kicks = gs.kick_offs(self.features(1.8))
+        self.assertEqual([(round(k[1]), k[2]) for k in kicks], [(10, 'B')])
+        self.assertIn('play resumed', kicks[0][3])
+
+    def test_walking_or_standing_after_the_layout_is_no_kick(self):
+        for speed in (1.2, .5):                       # no faster than KICK_STILL_MS: the players walk away or stand
+            self.assertEqual(gs.kick_offs(self.features(speed, mixed=True)), [], speed)
+
+
 class Goals(unittest.TestCase):
     def test_goal_celebration_and_kick_off(self):
         m = match(seconds=160.0)
@@ -159,6 +194,17 @@ class Goals(unittest.TestCase):
         for t in (74.0, 82.0, 95.0):                                   # the celebration is no open play
             self.assertNotEqual(mask_at(r, t), 'ACTIVE_OPEN_PLAY')
         self.assertEqual(mask_at(r, 120.0), 'ACTIVE_OPEN_PLAY')
+
+    def test_a_kick_off_layout_with_no_play_after_it_is_no_kick_off(self):
+        m = match(seconds=160.0)
+        S.live(m, 10, 70)
+        S.ball_path(m, 66, 70, (85.0, 33.0), (104.5, 34.0))
+        S.live(m, 70, 78, speed=3.5)
+        S.kickoff_layout(m, 88, 160, 'B')                             # the teams stay in their halves, still
+        S.dead(m, 72, 160, 'stoppage', 'B')
+        r, _, _ = S.state_of(m)
+        self.assertEqual([e for e in events(r, 'KICK_OFF') if not e.get('periodStart')], [])
+        self.assertEqual(events(r, 'GOAL'), [])
 
     def test_the_goal_time_is_when_the_ball_went_in(self):
         # struck from 25 m at 25 m/s, in the net for three seconds, then picked out: the last sight of it in the goal

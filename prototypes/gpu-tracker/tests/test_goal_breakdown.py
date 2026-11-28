@@ -17,7 +17,11 @@ states and possession v2 records (the helpers of test_moments_goals): the ten si
 - a loose ball the conceding team came within a metre of without winning it or clearing it is its first point (and the
   scoring team's win of it a positive); a ball a player was dribbling is no loose ball; a team with nobody between the
   ball and its goal when the ball was won was caught too far forward, with the player who chased back named;
-- no text names a pass, an assist or a shirt number.
+- no text names a pass, an assist or a shirt number;
+- the words are a coach's (voice.py): voice.audit finds no raw label, no measurement and no robotic phrase in any
+  phase, item, note, pointer or player line of any scene; players are named as voice.Ref names them ("Team B's Player
+  7"), two players never read alike in one paragraph; 'estimated' items are worded tentatively; every phase and item
+  keeps the numbers its words stand for in 'detail'.
 
 Run:  python -m unittest test_goal_breakdown        (from this directory)
 """
@@ -32,10 +36,12 @@ import moments_synth as ms  # noqa: E402
 from soccer.moments import goal_story as gs  # noqa: E402
 from soccer.moments import goals as gl  # noqa: E402
 from soccer.moments import language as lg  # noqa: E402
+from soccer.moments import voice as vc  # noqa: E402
 from test_moments_goals import analyse, change, counter_attack, match_state, penalty_scene, rec2  # noqa: E402
 
 KEYS = ['buildup', 'development', 'decisive', 'finish']
 FORBIDDEN = (' pass', 'passed', 'assist', 'shirt', 'number ')
+PRONOUNS = (' he ', ' him', ' his ', 'He ')
 
 
 def breakdown(g, data, band='intermediate'):
@@ -47,6 +53,18 @@ def texts(b):
     out = [ph['text'] for ph in b['phases']]
     out += [x['text'] for x in b['positives']+b['improvements']]
     return out
+
+
+def prose(b):
+    """Every sentence of a breakdown a coach reads: the phases, what went well and could improve, the notes, the
+    pointers and the players' lines."""
+    return (texts(b) + list(b.get('notes') or []) + [p['text'] for p in (b.get('pointers') or {}).values()]
+            + [p['what'] for p in b.get('players') or []])
+
+
+def named(data, person_id, team):
+    """How the report names a person of the scene in prose (voice.Ref's first mention)."""
+    return lg.Names(data, team, {'A': 'white', 'B': 'red'}, {}).ref(data.index_of[person_id]).first()
 
 
 class ShortCounterTests(unittest.TestCase):
@@ -91,9 +109,87 @@ class ShortCounterTests(unittest.TestCase):
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
         b = breakdown(g, data)
         self.assertEqual(b['improvements'][0]['type'], 'rest_defence', b['improvements'])
-        self.assertIn('Few players behind the ball when it was lost', b['improvements'][0]['text'])
+        self.assertEqual(b['improvements'][0]['text'], "Team B had few players back when they lost the ball: only two outfield "
+                                                       "players were behind it, with the ball still in Team A's half.")
+        self.assertEqual(b['improvements'][0]['detail'], '2 of 10 outfield players in view goal-side when the ball was lost, '
+                                                         '54 m from goal.')       # the numbers stay in the detail
         self.assertEqual(b['improvements'][0]['category'], 'team_balance')
         self.assertFalse(b['defendedWell'])
+
+    def test_the_phases_read_as_a_coach_tells_the_play(self):
+        s, record, pid = counter_attack()
+        (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
+        b = breakdown(g, data)
+        ph = {p['key']: p for p in b['phases']}
+        # the build-up: where and when the ball was won and by whom, in words (the possession estimate said once)
+        self.assertEqual(ph['buildup']['text'], f"Team A won the ball in central midfield around 00:40; by PitchIQ's estimate of "
+                                                f"who had the ball, {named(data, pid['b8'], 'A')} had it last and "
+                                                f"{named(data, pid['a7'], 'A')} came away with it.")
+        self.assertEqual(ph['buildup']['detail'], 'Won the ball in the middle third (centre), about 54 m from goal at 00:40 '
+                                                  '(possession estimate).')
+        # the development: the ball's way forward, the run off the ball, the defenders behind the ball, as what they mean
+        self.assertIn('moved the ball forward quickly through the middle', ph['development']['text'])
+        self.assertIn('made a long run forward off the ball at pace', ph['development']['text'])
+        self.assertIn('Team B had four players behind the ball at 00:41.', ph['development']['text'])
+        self.assertIn('4 Team B outfield players goal-side at 00:41 (10 in view)', ph['development']['detail'])
+        # the decisive moment: the cover beaten and the players it beat, by name
+        self.assertIn("Team B's cover was beaten at 00:43", ph['decisive']['text'])
+        self.assertIn('were left on the wrong side of the ball', ph['decisive']['text'])
+        self.assertTrue(ph['decisive']['text'].count("Team B's Player") >= 2)
+        # the finish: where the ball was struck from, the player nearest it, the keeper as a fact
+        self.assertTrue(ph['finish']['text'].startswith('The ball was struck towards goal from close range at 00:46;'), ph['finish'])
+        self.assertIn('the keeper about 4 m off the line (a fact, not judged)', ph['finish']['detail'])
+
+    def test_the_words_carry_no_label_measure_or_robotic_phrase_and_the_details_keep_the_numbers(self):
+        scenes = [counter_attack(), counter_attack(pushed_up=True), organised_scene()+(None,), loose_ball_scene(),
+                  loose_ball_scene(all_forward=True)]
+        for s, record, _ in scenes:
+            (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
+            b = breakdown(g, data)
+            words = prose(b)
+            found = vc.audit(words)
+            self.assertEqual((found['labels'], found['measures'], found['robotic']), ([], [], []), words)
+            for t in words:
+                self.assertFalse(any(p in f' {t}' for p in PRONOUNS), t)              # they / them, never he / him
+                self.assertNotIn('possession estimate)', t)                            # said in words, not as a tag
+                self.assertLessEqual(t.count("PitchIQ's estimate"), 1, t)
+            for x in b['phases']+b['positives']+b['improvements']:
+                self.assertIsInstance(x.get('detail'), str, x)
+            self.assertTrue(any(vc.MEASURE.search(x['detail']) for x in b['phases']+b['positives']+b['improvements']))
+
+    def test_estimated_items_are_worded_tentatively(self):
+        s, record = organised_scene()
+        (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
+        b = breakdown(g, data)
+        carry = [x for x in b['positives'] if x['type'] == 'carry']
+        self.assertTrue(carry, b['positives'])
+        self.assertEqual(carry[0]['sure'], 'estimated')
+        self.assertTrue(carry[0]['text'].startswith("By PitchIQ's estimate of who had the ball, "), carry[0]['text'])
+        self.assertIn('carried it a long way forward', carry[0]['text'])
+        self.assertIn('28 m', carry[0]['detail'])
+        # the story's own sentence for a tracking estimate: what it appears to be, never a verdict
+        x = {'type': 'strike_not_closed', 't': 46.2, 'sure': 'estimated', 'params': {'metres': 6.0}, 'side': 'conceded'}
+        text, detail = gs.Story(g)._item_words(x, lg.Names(data, 'A', {}, {}), lg.clock)
+        self.assertTrue(text.startswith('The strike does not appear to have been closed down'), text)
+        self.assertEqual(detail, 'No Team B outfield player within 6 m of the ball when it was struck.')
+        text, _ = gs.Story(g)._item_words(dict(x, sure='measured'), lg.Names(data, 'A', {}, {}), lg.clock)
+        self.assertTrue(text.startswith('Nobody closed the strike down'), text)
+
+    def test_two_players_with_one_role_never_read_alike(self):
+        class Data:
+            people = [{'id': 'B-P1', 'display': 'B-01?', 'team': 'B'}, {'id': 'B-P2', 'display': 'B-02?', 'team': 'B'},
+                      {'id': 'B-P3', 'display': 'B-03?', 'team': 'B'}]
+        roles = {0: {'role': 'CM', 'confidence': 'high'}, 1: {'role': 'CM', 'confidence': 'high'},
+                 2: {'role': 'ST', 'confidence': 'high'}}
+        players = vc.Players(Data(), roles)
+        m = gl.Speaker(vc.Mentions(players))
+        self.assertEqual((m(players.ref(0)), m(players.ref(1)), m(players.ref(0)), m(players.ref(1))),
+                         ("Team B's central midfielder", 'another Team B central midfielder', 'the central midfielder',
+                          'the other central midfielder'))
+        m = gl.Speaker(vc.Mentions(players))
+        self.assertEqual(gl.people(m, [players.ref(i) for i in (0, 1, 2)], 'Team B'),
+                         "two Team B central midfielders and Team B's striker")
+        self.assertEqual(m(players.ref(1)), 'one of the central midfielders')
 
 
 def organised_scene():
@@ -124,8 +220,11 @@ class DefendingTests(unittest.TestCase):
         b = breakdown(g, data)
         self.assertTrue(b['defendedWell'], b['improvements'])
         self.assertEqual([x['type'] for x in b['improvements']], ['organised_beaten'])
-        self.assertIn('An organised defence beaten', b['improvements'][0]['text'])
-        self.assertIn('credit the attack', b['improvements'][0]['text'])
+        self.assertTrue(b['improvements'][0]['text'].startswith("Team B's defence was in place and still got beaten: they had "),
+                        b['improvements'][0]['text'])
+        self.assertIn("The tracking shows no clear defensive mistake, so the credit goes to Team A's attack.",
+                      b['improvements'][0]['text'])
+        self.assertIn('outfield players goal-side at the decisive moment', b['improvements'][0]['detail'])
 
 
 class BuildUpTests(unittest.TestCase):
@@ -146,7 +245,9 @@ class BuildUpTests(unittest.TestCase):
         b = breakdown(g, data)
         self.assertFalse(b['sequence']['startCertain'])
         self.assertIn('start_estimated', b['confidence']['reasons'])
-        self.assertIn('how it was won is not decoded', b['phases'][0]['text'])
+        self.assertIn("by PitchIQ's estimate of who had the ball; how they won it is not clear from the tracking",
+                      b['phases'][0]['text'])
+        self.assertIn('They had it for longer than this review shows.', b['phases'][0]['text'])
         # a possession of 30 s: no extension, the start where it was first named
         record = rec2([(10, 99, 'B', None), (100, 131, 'A', who)])
         (g,), data = analyse(s, match_state([(131.0, 'A')], [{'t0': ms.T0, 't1': ms.T0+130, 'state': 'IN_PLAY'}]), record)
@@ -165,7 +266,7 @@ class BuildUpTests(unittest.TestCase):
         (g,), data = analyse(s, match_state([(55.0, 'A')], timeline, [corner]))
         b = breakdown(g, data)
         self.assertEqual(g.kind, 'set_piece')
-        self.assertTrue(b['phases'][0]['text'].startswith('The attack began with its own corner at'), b['phases'][0]['text'])
+        self.assertEqual(b['phases'][0]['text'], 'The attack began with a Team A corner at 00:50.')
 
     def test_a_rebound_is_finished_from_the_second_strike(self):
         s, record, pid = counter_attack()
@@ -236,7 +337,8 @@ class BoundaryTests(unittest.TestCase):
         b_ = breakdown(g, data)
         self.assertIsNotNone(g.t_strike)
         self.assertEqual(b_['positives'][0]['type'], 'quick_transition')
-        self.assertIn('middle third', b_['phases'][0]['text'])
+        self.assertIn('won the ball in central midfield', b_['phases'][0]['text'])
+        self.assertIn('the middle third', b_['phases'][0]['detail'])
 
 
 def loose_ball_scene(dribbled=False, all_forward=False):
@@ -282,9 +384,14 @@ class LooseBallTests(unittest.TestCase):
         self.assertTrue(loose, b['improvements'])
         self.assertEqual(b['improvements'][0]['type'], 'loose_ball_lost')
         self.assertIn(ids['b7'], loose[0]['players'])
-        self.assertIn('got within about a metre of the loose ball but did not keep it or get it out of danger', loose[0]['text'])
-        self.assertIn('won_loose_ball', [x['type'] for x in b['positives']])
-        self.assertIn('within about a metre of the loose ball', b['phases'][0]['text'])
+        self.assertEqual(loose[0]['text'], f"{named(data, ids['b7'], 'A')} was right next to a loose ball at 00:38 but did not "
+                                           f"keep it or clear it, and Team A came away with it by 00:40.")
+        self.assertEqual(loose[0]['detail'], '1 m from the loose ball at 00:38; Team A had it by 00:40 (possession estimate).')
+        won = [x for x in b['positives'] if x['type'] == 'won_loose_ball']
+        self.assertTrue(won, b['positives'])
+        self.assertIn('won the loose ball around 00:40, even though', won[0]['text'])
+        self.assertIn(f"Just before, {named(data, ids['b7'], 'A')} had been right next to the loose ball without keeping it.",
+                      b['phases'][0]['text'])
 
     def test_a_dribbled_ball_is_not_a_loose_ball(self):
         s, record, ids = loose_ball_scene(dribbled=True)
@@ -298,8 +405,12 @@ class LooseBallTests(unittest.TestCase):
         b = breakdown(g, data)
         caught = [x for x in b['improvements'] if x['type'] == 'caught_high']
         self.assertTrue(caught, b['improvements'])
-        self.assertIn('Caught too far forward', caught[0]['text'])
-        self.assertIn('no Team B (red) outfield player was between the ball and the goal', caught[0]['text'])
+        self.assertTrue(caught[0]['text'].startswith('Team B got caught too far forward: when Team A won the ball'), caught[0]['text'])
+        self.assertIn('no Team B outfield player was between the ball and their own goal (as far as the camera showed)',
+                      caught[0]['text'])
+        self.assertIn(f"{named(data, ids['b4'], 'A')} chased back at full speed but could not get close enough to challenge.",
+                      caught[0]['text'])                                    # the one who chased back, by name
+        self.assertIn('a chaser ran back at up to', caught[0]['detail'])
         self.assertIn(ids['b4'], caught[0]['players'])                     # the one who chased back
         self.assertEqual(caught[0]['category'], 'team_balance')
         # the standard scene keeps B's defence goal-side: not caught
@@ -327,10 +438,20 @@ class PenaltyTests(unittest.TestCase):
         self.assertIn('kickWatch', b)
         self.assertIn('penalty_won', [x['type'] for x in b['positives']])
         conceded = [x for x in b['improvements'] if x['type'] == 'penalty_conceded']
-        self.assertTrue(conceded and 'cannot see the contact' in conceded[0]['text'])
+        self.assertTrue(conceded and "the contact itself can't be seen on the tracking" in conceded[0]['text'], conceded)
+        self.assertIn('The foul, in the box, may have come a moment earlier.', conceded[0]['text'])   # the stop placed outside it
+        self.assertEqual(conceded[0]['detail'], 'The attack stopped at 00:25 about 22 m from goal (possession estimate).')
+        decisive = next(p for p in b['phases'] if p['key'] == 'decisive')
+        self.assertIn("The attack stopped around 00:25 and the penalty was given. The contact itself can't be seen on the "
+                      "tracking, so it's worth checking on the video.", decisive['text'])
+        finish = b['phases'][-1]
+        self.assertEqual(finish['text'], f"The players lined up for the penalty at 00:40, with {named(data, taker, 'A')} at the "
+                                         f"penalty mark, and the kick at 00:45 went in.")
         self.assertTrue(any(p['role'] == 'at the mark' and p['id'] == taker for p in b['players']))
         for t in texts(b):
             self.assertNotIn('fouled', t)
+        found = vc.audit(prose(b))
+        self.assertEqual((found['labels'], found['measures'], found['robotic']), ([], [], []))
 
 
 if __name__ == '__main__':

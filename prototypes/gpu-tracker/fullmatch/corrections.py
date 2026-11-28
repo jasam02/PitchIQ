@@ -160,6 +160,18 @@ def add(folder, index, together, request, people=None):
                 raise ValueError(f'{target} is not left out.')
         elif kind == 'keeper':
             entry['on'] = bool(request.get('on', True))
+    elif kind in ('different', 'unsure') and people is not None:
+        # Player Identity V2 review: 'different' = never the same person (a cannot-link the people respect anywhere);
+        # 'unsure' = asked and not answered (only keeps the pair out of the review list)
+        other = fragment(request.get('other'))
+        if target not in known or other not in known or target == other:
+            raise ValueError(f'{kind} needs two different known players (target, other).')
+        entry = {'kind': kind, 'target': target, 'other': other}
+        if also:
+            entry['also'] = also
+        other_also = others(request.get('other'))
+        if other_also:
+            entry['otherAlso'] = other_also
     elif kind == 'substitution' and people is not None:
         out_f, in_f = fragment(request.get('out')), fragment(request.get('in'))
         if out_f not in known or in_f not in known or out_f == in_f:
@@ -169,8 +181,8 @@ def add(folder, index, together, request, people=None):
             raise ValueError('status must be confirmed or rejected.')
         entry = {'kind': 'substitution', 'out': out_f, 'in': in_f, 'status': status}
     else:
-        raise ValueError('kind must be merge, exclude or team'+(', split, confirm, include, keeper or substitution'
-                                                                 if people is not None else ''))
+        raise ValueError('kind must be merge, exclude or team'+(', split, confirm, include, keeper, substitution, '
+                                                                 'different or unsure' if people is not None else ''))
     entry |= {'id': uuid.uuid4().hex[:10], 'at': mf.now()}
     items.append(entry)
     save(folder, items)

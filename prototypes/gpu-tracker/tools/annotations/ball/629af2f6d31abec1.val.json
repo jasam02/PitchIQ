@@ -1,0 +1,357 @@
+{
+"fps": 29.9700305457871,
+"frames": {
+"119166": {
+"src": "eye",
+"state": "unsure"
+},
+"119172": {
+"src": "eye",
+"state": "unsure"
+},
+"119178": {
+"src": "eye",
+"state": "unsure"
+},
+"119184": {
+"src": "eye",
+"state": "unsure"
+},
+"119190": {
+"src": "eye",
+"state": "unsure"
+},
+"119196": {
+"src": "eye",
+"state": "unsure"
+},
+"119202": {
+"src": "eye",
+"state": "unsure"
+},
+"119208": {
+"src": "eye",
+"state": "unsure"
+},
+"119214": {
+"src": "eye",
+"state": "unsure"
+},
+"119220": {
+"src": "eye",
+"state": "unsure"
+},
+"189080": {
+"d": 4.2,
+"snapped": 4.0,
+"src": "eye",
+"state": "visible",
+"x": 933.1,
+"y": 428.5
+},
+"189086": {
+"d": 4.2,
+"snapped": 4.0,
+"src": "eye",
+"state": "visible",
+"x": 935.1,
+"y": 428.5
+},
+"189092": {
+"d": 4.1,
+"snapped": 3.9,
+"src": "eye",
+"state": "visible",
+"x": 936.2,
+"y": 428.6
+},
+"189098": {
+"d": 3.9,
+"snapped": 3.8,
+"src": "eye",
+"state": "visible",
+"x": 937.4,
+"y": 429.3
+},
+"189104": {
+"d": 3.9,
+"snapped": 3.9,
+"src": "eye",
+"state": "visible",
+"x": 938.1,
+"y": 429.3
+},
+"189110": {
+"d": 4.1,
+"snapped": 3.8,
+"src": "eye",
+"state": "visible",
+"x": 938.4,
+"y": 428.8
+},
+"189116": {
+"d": 3.9,
+"snapped": 3.7,
+"src": "eye",
+"state": "visible",
+"x": 938.4,
+"y": 428.5
+},
+"189122": {
+"d": 3.4,
+"snapped": 3.9,
+"src": "eye",
+"state": "visible",
+"x": 937.8,
+"y": 427.3
+},
+"189128": {
+"d": 3.9,
+"snapped": 4.2,
+"src": "eye",
+"state": "visible",
+"x": 937.1,
+"y": 425.9
+},
+"189134": {
+"d": 3.6,
+"snapped": 4.0,
+"src": "eye",
+"state": "visible",
+"x": 937.8,
+"y": 425.2
+},
+"22199": {
+"excluded": "warm-up before the match",
+"eye": {
+"d": 8.0,
+"src": "eye",
+"state": "visible",
+"x": 205.0,
+"y": 340.5
+},
+"state": "unsure"
+},
+"22205": {
+"excluded": "warm-up before the match",
+"eye": {
+"d": 3.0,
+"snapped": 1.0,
+"src": "eye",
+"state": "visible",
+"x": 216.5,
+"y": 331.5
+},
+"state": "unsure"
+},
+"22211": {
+"excluded": "warm-up before the match",
+"eye": {
+"d": 3.0,
+"snapped": 1.2,
+"src": "eye",
+"state": "visible",
+"x": 228.0,
+"y": 331.8
+},
+"state": "unsure"
+},
+"22217": {
+"excluded": "warm-up before the match",
+"eye": {
+"d": 3.0,
+"snapped": 1.5,
+"src": "eye",
+"state": "visible",
+"x": 255.4,
+"y": 322.0
+},
+"state": "unsure"
+},
+"22223": {
+"excluded": "warm-up before the match",
+"eye": {
+"d": 3.0,
+"snapped": 2.1,
+"src": "eye",
+"state": "visible",
+"x": 317.4,
+"y": 285.2
+},
+"state": "unsure"
+},
+"22229": {
+"excluded": "warm-up before the match",
+"eye": {
+"d": 3.0,
+"snapped": 1.4,
+"src": "eye",
+"state": "visible",
+"x": 376.5,
+"y": 262.5
+},
+"state": "unsure"
+},
+"22235": {
+"excluded": "warm-up before the match",
+"eye": {
+"d": 3.0,
+"snapped": 0.5,
+"src": "eye",
+"state": "visible",
+"x": 436.2,
+"y": 251.2
+},
+"state": "unsure"
+},
+"22241": {
+"excluded": "warm-up before the match",
+"eye": {
+"d": 3.0,
+"snapped": 1.2,
+"src": "eye",
+"state": "visible",
+"x": 495.3,
+"y": 244.8
+},
+"state": "unsure"
+},
+"22247": {
+"excluded": "warm-up before the match",
+"eye": {
+"d": 3.0,
+"snapped": 2.0,
+"src": "eye",
+"state": "visible",
+"x": 555.6,
+"y": 247.6
+},
+"state": "unsure"
+},
+"22253": {
+"excluded": "warm-up before the match",
+"eye": {
+"d": 3.0,
+"snapped": 1.5,
+"src": "eye",
+"state": "visible",
+"x": 605.3,
+"y": 260.6
+},
+"state": "unsure"
+},
+"88033": {
+"d": 4.7,
+"snapped": 1.8,
+"src": "eye",
+"state": "visible",
+"x": 1164.6,
+"y": 426.7
+},
+"88039": {
+"d": 4.5,
+"snapped": 1.4,
+"src": "eye",
+"state": "visible",
+"x": 1171.3,
+"y": 432.8
+},
+"88045": {
+"d": 5.2,
+"snapped": 1.2,
+"src": "eye",
+"state": "visible",
+"x": 1178.2,
+"y": 439.1
+},
+"88051": {
+"d": 4.7,
+"snapped": 1.2,
+"src": "eye",
+"state": "visible",
+"x": 1187.3,
+"y": 445.7
+},
+"88057": {
+"d": 5.0,
+"snapped": 1.2,
+"src": "eye",
+"state": "visible",
+"x": 1196.9,
+"y": 452.2
+},
+"88063": {
+"d": 4.8,
+"snapped": 1.5,
+"src": "eye",
+"state": "visible",
+"x": 1178.9,
+"y": 456.3
+},
+"88069": {
+"d": 4.9,
+"snapped": 1.7,
+"src": "eye",
+"state": "visible",
+"x": 1162.4,
+"y": 460.5
+},
+"88075": {
+"d": 4.7,
+"snapped": 1.3,
+"src": "eye",
+"state": "visible",
+"x": 1154.0,
+"y": 465.5
+},
+"88081": {
+"d": 5.0,
+"snapped": 1.8,
+"src": "eye",
+"state": "visible",
+"x": 1152.6,
+"y": 470.1
+},
+"88087": {
+"d": 4.8,
+"snapped": 1.4,
+"src": "eye",
+"state": "visible",
+"x": 1155.0,
+"y": 474.9
+}
+},
+"height": 1080,
+"notScored": [
+{
+"why": "warm-up before the match",
+"window": [
+22199,
+22258
+]
+}
+],
+"note": "Labelled by eye without a model (tools/ballnet_eye.py): the ball looked for in the picture, followed through the window, every mark checked on a centred crop.",
+"split": "val",
+"step": 6,
+"video": "629af2f6d31abec1",
+"width": 1920,
+"windows": [
+[
+22199,
+22258
+],
+[
+88033,
+88092
+],
+[
+119166,
+119225
+],
+[
+189080,
+189139
+]
+]
+}

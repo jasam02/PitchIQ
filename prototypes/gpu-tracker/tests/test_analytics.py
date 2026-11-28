@@ -98,6 +98,167 @@ class HeatmapTests(unittest.TestCase):
         self.assertLess(hm['grid'][34][104], 1e-6, 'nothing was clamped onto the right goal line')
 
 
+class DrawnAreaTests(unittest.TestCase):
+    """The map colours the busiest cells holding HEAT_AREA of the observed time, not every cell the player passed."""
+
+    def test_the_coloured_area_is_where_the_player_played(self):
+        # 45 s at the left back's place, then 5 s running 42 m across the middle: the run passes hundreds of cells but
+        # holds a tenth of the time, so the coloured area is the left back's place.
+        frames = regular('B-07', 0, 45, (.2, .8)) + regular('B-07', 45, 50, lambda t: (.3+.08*(t-45), .5))
+        s = analytics.Samples(result(frames, players=[entry('B-07')]))
+        hm = analytics.heatmap(s, 'B-07', 0, 50)
+        area = hm['area']
+        self.assertEqual(area['share'], analytics.HEAT_AREA)
+        level = area['level']
+        coloured = [(i, j) for j in range(hm['rows']) for i in range(hm['cols']) if hm['grid'][j][i] >= level and hm['grid'][j][i] > 0]
+        self.assertAlmostEqual(len(coloured), area['m2'], delta=2, msg='the cells at or above the level (ties of the rounding aside)')
+        held = sum(hm['grid'][j][i] for i, j in coloured)
+        self.assertGreaterEqual(held, .8*hm['seconds']-.05, 'the set holds the share')
+        far = [(i, j) for i, j in coloured if math.hypot(i+.5-.2*105, j+.5-.8*68) > 16]
+        self.assertEqual(far, [], 'nothing of the run along the middle is coloured')
+        touched = sum(1 for row in hm['grid'] for v in row if v > 1e-3)
+        self.assertGreater(touched, 3*area['m2'], 'the player passed far more cells than are coloured')
+        self.assertAlmostEqual(area['pitchShare'], area['m2']/(105*68), places=3)
+        core = hm['core']
+        self.assertLess(core['m2'], area['m2'])
+        self.assertGreater(core['level'], level)
+
+    def test_an_empty_map_has_no_area(self):
+        frames = regular('B-07', 0, 5, (.2, .5))
+        s = analytics.Samples(result(frames, players=[entry('B-07')]))
+        hm = analytics.heatmap(s, 'B-07', 20, 30)
+        self.assertEqual((hm['area']['level'], hm['area']['m2']), (0.0, 0.0))
+
+    def test_the_smallest_set_holding_the_share(self):
+        grid = [[0, 1, 0], [6, 2, 1]]                    # 10 s: 6 alone hold 60%, 6+2 hold 80%
+        self.assertEqual(analytics.busiest_cells(grid, .8, 1.0)['level'], 2.0)
+        self.assertEqual(analytics.busiest_cells(grid, .8, 1.0)['m2'], 2.0)
+        self.assertEqual(analytics.busiest_cells(grid, .5, 1.0)['level'], 6.0)
+        self.assertEqual(analytics.busiest_cells(grid, 1.0, 1.0)['level'], 1.0)
+
+
+def attacking(s):
+    """Samples laid out in the attacking frame (fullmatch/analytics.MatchSamples orient='attack' turns each team so; a
+    synthetic result can be written in it directly)."""
+    s.orient = 'attack'
+    return s
+
+
+HALVES = [{'half': 1, 'label': 'First half', 't0': 0.0, 't1': 30.0, 'ends': {'left': 'B', 'right': 'A'}},
+          {'half': 2, 'label': 'Second half', 't0': 30.0, 't1': 60.0, 'ends': {'left': 'A', 'right': 'B'}}]
+
+
+class HalvesTests(unittest.TestCase):
+    """A full match's selection over both halves gets a map, coverage, average and zones per half (report's parts)."""
+
+    def frames(self):
+        # first half deep on the left (own third, left channel), second half higher and on the right
+        return regular('B-07', 0, 30, (.2, .15)) + regular('B-07', 30, 60, (.5, .85))
+
+    def test_a_range_over_both_halves_is_split(self):
+        s = attacking(analytics.Samples(result(self.frames(), players=[entry('B-07')])))
+        rep = analytics.report(s, 'B-07', 0, 60, parts=HALVES)
+        self.assertEqual([h['label'] for h in rep['halves']], ['First half', 'Second half'])
+        first, second = rep['halves']
+        self.assertAlmostEqual(first['coverage']['observedSeconds'], 30.0, delta=.1)
+        self.assertAlmostEqual(first['heatmap']['seconds'], 30.0, delta=.1)
+        self.assertAlmostEqual(first['average'][0], .2, delta=.01)
+        self.assertAlmostEqual(second['average'][0], .5, delta=.01)
+        self.assertEqual(first['zones']['thirds'], {'own': 100, 'middle': 0, 'final': 0})
+        self.assertEqual(first['zones']['channels'], {'left': 100, 'centre': 0, 'right': 0})
+        self.assertEqual(second['zones']['thirds'], {'own': 0, 'middle': 100, 'final': 0})
+        self.assertEqual(second['zones']['channels']['right'], 100)
+        self.assertEqual(rep['zones']['thirds'], {'own': 50, 'middle': 50, 'final': 0}, 'the whole range')
+        change = rep['halftimeChange']
+        self.assertAlmostEqual(change['forward'], .3*105, delta=1.0)
+        self.assertEqual(change['sides'], ['left', 'right'])
+        self.assertAlmostEqual(change['wider'], 0.0, delta=1.0, msg='as far from the long axis on either side')
+        self.assertEqual(rep['frame'], {'kind': 'attack', 'attacksRight': 'B'})
+        self.assertIsNone(rep['trail'], 'a trail follows the video: the page asks for it in the camera\'s frame')
+
+    def test_each_half_has_the_averages_the_average_tab_draws(self):
+        # B-07 deep on the left, then higher on the right; A-02 high on the right, in the first half only (taken off)
+        frames = []
+        for k in range(int(60*FPS)):
+            t = k/FPS
+            people = [person('B-07', t, .2, .15) if t < 30 else person('B-07', t, .5, .85)]
+            if t < 30:
+                people.append(person('A-02', t, .7, .8, team='A', track=2))
+            frames.append((t, people))
+        s = attacking(analytics.Samples(result(frames, players=[entry('B-07'), entry('A-02', 'A')])))
+        rep = analytics.report(s, 'B-07', 0, 60, scope='both', parts=HALVES)
+        first, second = rep['halves']
+        # (to the centimetre: the samples next to the halftime are smoothed over it, as the 2D view's are)
+        where = lambda h: {a['id']: [round(v, 2) for v in a['position']] for a in h['averages']}
+        self.assertEqual(where(first), {'A-02': [.7, .8], 'B-07': [.8, .85]}, 'team A attacking right, team B turned round')
+        self.assertEqual(where(second), {'B-07': [.5, .15]}, 'A-02 not seen in the second half: not drawn in it')
+        self.assertAlmostEqual(first['averagesQuality']['seconds'], 60.0, delta=.2, msg='both players drawn in the first half')
+        self.assertAlmostEqual(second['averagesQuality']['seconds'], 30.0, delta=.2)
+        self.assertEqual([round(v, 2) for v in second['average']], [.5, .85], "the player's own average stays in his team's frame")
+        whole = {a['id']: a['position'] for a in rep['averages']}
+        self.assertEqual(whole['A-02'], [.7, .8])
+        for got, want in zip(whole['B-07'], (.65, .5)):
+            self.assertAlmostEqual(got, want, delta=.01, msg='the whole range, as before')
+        team = analytics.report(s, 'B-07', 0, 60, scope='B', parts=HALVES)
+        self.assertEqual([where(h) for h in team['halves']], [{'B-07': [.2, .15]}, {'B-07': [.5, .85]}], 'team B alone: its own frame')
+        alone = analytics.report(s, 'B-07', 0, 60, parts=HALVES)
+        self.assertEqual([where(h) for h in alone['halves']], [{'B-07': [.2, .15]}, {'B-07': [.5, .85]}])
+        self.assertEqual(alone['halves'][0]['averagesQuality'], alone['halves'][0]['averages'][0]['quality'])
+        unseen = analytics.report(s, 'A-02', 0, 60, parts=HALVES)
+        self.assertEqual([where(h) for h in unseen['halves']], [{'A-02': [.7, .8]}, {}], 'the player alone, not seen after halftime')
+
+    def test_a_range_within_one_half_is_one_map(self):
+        s = attacking(analytics.Samples(result(self.frames(), players=[entry('B-07')])))
+        rep = analytics.report(s, 'B-07', 35, 55, parts=HALVES)
+        self.assertNotIn('halves', rep)
+        self.assertEqual(analytics.halves_within(HALVES, 20, 40), [dict(HALVES[0], t0=20.0, t1=30.0), dict(HALVES[1], t0=30.0, t1=40.0)])
+
+    def test_in_the_cameras_frame_there_are_no_zones_or_change(self):
+        s = analytics.Samples(result(self.frames(), players=[entry('B-07')]))
+        rep = analytics.report(s, 'B-07', 0, 60, parts=HALVES)
+        self.assertEqual(len(rep['halves']), 2)
+        self.assertIsNone(rep['halves'][0]['zones'])
+        self.assertIsNone(rep['halftimeChange'])
+        self.assertEqual(rep['halves'][1]['ends'], {'left': 'A', 'right': 'B'}, 'each half names its goal ends')
+        self.assertTrue(all(h['trail']['segments'] for h in rep['halves']), "the camera's frame carries the trail: one per half")
+        self.assertIsNone(rep['trail'], 'not the whole range\'s besides')
+
+    def test_the_trail_per_half_when_asked_for(self):
+        s = attacking(analytics.Samples(result(self.frames(), players=[entry('B-07')])))
+        self.assertIsNone(analytics.report(s, 'B-07', 0, 60, parts=HALVES)['halves'][0].get('trail'),
+                          'the heatmap and average tabs do not ask for it: megabytes over a whole match')
+        rep = analytics.report(s, 'B-07', 0, 60, parts=HALVES, trails=True)
+        self.assertIsNone(rep['trail'])
+        first, second = (h['trail'] for h in rep['halves'])
+        self.assertEqual((first['start']['t'], round(first['start']['x'], 2), round(first['start']['y'], 2)), (0.0, .2, .15))
+        self.assertEqual((round(second['end']['x'], 2), round(second['end']['y'], 2)), (.5, .85))
+        self.assertLessEqual(first['end']['t'], 30.0)
+        self.assertGreaterEqual(second['start']['t'], 30.0)
+        # within one half: the whole range's trail, laid out as the rest
+        one = analytics.report(s, 'B-07', 35, 55, parts=HALVES, trails=True)
+        self.assertNotIn('halves', one)
+        self.assertEqual(round(one['trail']['start']['x'], 2), .5)
+        self.assertEqual(one['frame']['kind'], 'attack')
+
+    def test_both_teams_averages_are_drawn_with_team_a_attacking_right(self):
+        # In the attacking frame each team attacks toward x = 1; drawn together, team B is turned back so that the two
+        # teams face each other (team A attacking toward x = 1).
+        frames = []
+        for k in range(120):
+            t = k/FPS
+            frames.append((t, [person('B-07', t, .2, .3), person('A-02', t, .25, .7, team='A')]))
+        s = attacking(analytics.Samples(result(frames, players=[entry('B-07'), entry('A-02', 'A')])))
+        rep = analytics.report(s, 'B-07', 0, 4, scope='both')
+        self.assertEqual(rep['averagesFrame'], {'kind': 'attack', 'attacksRight': 'A'})
+        where = {a['id']: a['position'] for a in rep['averages']}
+        self.assertEqual(where['A-02'], [.25, .7])
+        self.assertEqual(where['B-07'], [.8, .7], 'team B turned round: its own third is at the right')
+        self.assertEqual(rep['average']['position'], [.2, .3], 'the player\'s own average stays in his team\'s frame')
+        alone = analytics.report(s, 'B-07', 0, 4, scope='B')
+        self.assertEqual(alone['averagesFrame']['attacksRight'], 'B')
+        self.assertEqual(alone['averages'][0]['position'], [.2, .3])
+
+
 class AveragePositionTests(unittest.TestCase):
     def test_time_weighted_mean(self):
         # 6 s at (.2, .4), 2 s at (.6, .8): the mean is three quarters of the way to the first.
@@ -211,7 +372,10 @@ class RangeAndReportTests(unittest.TestCase):
         rep = analytics.report(s, 'B-07', 0, 4, scope='both')
         self.assertEqual(rep['player']['id'], 'B-07')
         self.assertEqual(set(rep), {'player', 'range', 'rules', 'excluded', 'pitch', 'coverage', 'heatmap', 'average', 'trail', 'averages',
-                                    'quality', 'averagesQuality'})
+                                    'quality', 'averagesQuality', 'zones', 'frame', 'averagesFrame'})
+        self.assertEqual(rep['frame'], {'kind': 'pitch', 'attacksRight': None}, 'a segment is in the camera\'s frame')
+        self.assertIsNone(rep['zones'], 'which end a team attacks is not known in the camera\'s frame')
+        self.assertNotIn('halves', rep, 'no halves without the match\'s')
         self.assertEqual([a['id'] for a in rep['averages']], ['A-02', 'B-07'])
         self.assertEqual(rep['coverage']['samples'], 120)
         none = analytics.report(s, 'B-99', 0, 4)

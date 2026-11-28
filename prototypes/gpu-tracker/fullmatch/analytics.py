@@ -126,6 +126,27 @@ class MatchSamples(analytics.Samples):
             self.people = {pid: p for pid, p in self.people.items() if pid in self.tracks}
 
 
+class Oriented:
+    """A match's samples (MatchSamples in the camera's frame) seen in the attacking frame: each team attacking toward
+    x = 1 in every period (attack_right), turned for the selection asked for (window()) instead of held twice (a whole
+    match's samples are some 200 MB). The same positions as MatchSamples(orient='attack') but for a smoothing window
+    running over a period's end without a break, which the halftime's break prevents. Everything else is the samples'."""
+
+    def __init__(self, samples, periods):
+        self.base, self.periods, self.orient = samples, periods, 'attack'
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+    def window(self, pid, t0, t1):
+        t, x, y, w, run, why = self.base.window(pid, t0, t1)
+        info = self.base.people.get(pid)
+        if info is None or not len(t):
+            return t, x, y, w, run, why
+        x, y = attack_right(t, x, y, info['team'], self.periods)
+        return t, x, y, w, run, why
+
+
 def attack_right(t, x, y, team, periods):
     """Positions turned so that `team` attacks to the right in every period (a 180-degree turn in the periods where it
     defends the right goal). periods: [{'start', 'end', 'defendsLeft'}]; unknown directions are left as they are."""
@@ -137,6 +158,27 @@ def attack_right(t, x, y, team, periods):
         m = (t >= float(p['start'])-1e-6) & (t <= float(p['end'])+1e-6)
         x[m], y[m] = 1-x[m], 1-y[m]
     return x, y
+
+
+HALF_LABELS = ('First half', 'Second half')
+
+
+def directions_known(periods):
+    """Whether every period of the match says which team defends the left goal (orient='attack' needs it)."""
+    return bool(periods) and all(p.get('defendsLeft') in ('A', 'B') for p in periods)
+
+
+def halves(periods):
+    """The halves a full-match selection is split into (analytics.report's parts), from the match's direction periods
+    (fullmatch/halftime.periods: the halftime's first and second half, else the processing plan's periods):
+    [{'half', 'label', 't0', 't1', 'ends'}], `ends` each half's goal ends as the camera sees them ({} when its direction
+    is not known). The first two periods only (extra time is not a half); [] when the match has fewer."""
+    out = []
+    for k, p in enumerate((periods or [])[:2]):
+        left = p.get('defendsLeft')
+        ends = {'left': left, 'right': 'B' if left == 'A' else 'A'} if left in ('A', 'B') else {}
+        out.append({'half': k+1, 'label': HALF_LABELS[k], 't0': float(p['start']), 't1': float(p['end']), 'ends': ends})
+    return out if len(out) == 2 and all(h['t1'] > h['t0'] for h in out) else []
 
 
 def roster_people(roster):
