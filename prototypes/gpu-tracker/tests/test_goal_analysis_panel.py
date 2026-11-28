@@ -344,7 +344,7 @@ def seen_text(c):
     parts = [f"{k['positive']} of {k['decided']} clear moments met the rule"] if k.get('decided') else []
     if k.get('coverage') is not None:
         parts.append(f"judged over {int(100*k['coverage']+.5)}% of the live play")
-    return ' · '.join(parts)
+    return ' \u00b7 '.join(parts)
 
 
 def section(out, key):
