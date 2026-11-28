@@ -202,6 +202,8 @@ def _run_title(ep):
     for key, text in TITLE_BY_FEATURE:
         if key in feats or facts.get('overlap') == key:
             if ep['kind'] == 'run_found':
+                if facts.get('freeAtReception') is False:
+                    text = text.replace(' into space', '')       # marked as the ball arrived (audit CVP-07)
                 return text.replace('Run ', 'Run and pass ', 1) if text.startswith('Run ') else text+', found by a pass'
             return text
     return 'Run into space'
@@ -213,20 +215,26 @@ def _w_run(w):
     where = _where(w)
     one = w.fresh()
     if kind == 'run_found':
+        if w.f.get('freeAtReception') is False:
+            where = where.replace('into the space between', 'between')   # marked as the ball arrived (audit CVP-07)
         finding = f"{w.who('runner', 'runner', True, one)} ran {where} and {w.who('carrier', 'passer', para=one)} found the run with a pass."
         what = f"At {w.clock}, {w.who('runner', 'runner')} spotted the space and ran {where}, and {w.who('carrier', 'passer')} played the ball into the run."
         why = w.band_pick(
             'The run gave the player on the ball a forward pass, and the pass used it.',
             'The run created the option and the pass arrived while the runner was still moving: the kind of combination that gets a team past a defence.',
             'Run and pass were timed together, so the ball beat the defenders before they could react to the run.')
-        after = (f"{w.who('runner', 'runner', start=True)} took the ball "
-                 f"{'beyond ' + w.O + chr(39) + 's defence' if 'behind' in feats else 'in space away from ' + w.O + chr(39) + 's defenders'}.")
+        # 'in space' only with nobody within 3 m at the reception (audit CVP-07: said with a defender 1-2 m away)
+        place = ('beyond ' + w.O + chr(39) + 's defence') if 'behind' in feats else \
+            ('in space away from ' + w.O + chr(39) + 's defenders') if w.f.get('freeAtReception') else None
+        after = f"{w.who('runner', 'runner', start=True)} {'took the ball ' + place if place else 'received the ball'}."
         return finding, what, why, after, 'A good decision from both the runner and the passer, and well executed.'
     if kind == 'run_unrewarded':
         if w.f.get('direction') == 'back':
             finding = f"{w.who('runner', 'runner', True, one)} dropped into an open lane to give the player on the ball an option."
         else:
-            finding = f"{w.who('runner', 'runner', True, one)} made a run {where}; the pass did not come, but it was a good attacking option."
+            # 'option' only when the lane was open (audit COA-06: said of runs whose lane never opened)
+            finding = (f"{w.who('runner', 'runner', True, one)} made a run {where}; the pass did not come"
+                       f"{', but it was a good attacking option' if 'option' in feats else ''}.")
         if w.f.get('carrier'):
             what = f"At {w.clock}, with {w.who('carrier', 'ball carrier')} on the ball, {w.who('runner', 'runner')} recognised the space and ran {where}."
         else:
@@ -253,10 +261,11 @@ def _w_run(w):
             why = w.band_pick('It gave your team-mate a forward pass.',
                               'The run opened a forward passing lane: it gave the player on the ball a real option.',
                               'The run opened a forward lane and moved a defender, creating an option to progress.')
+        still = ', but the run was still a useful option' if 'option' in feats else ''
         if w.f.get('carrier'):
-            after = f"{w.who('carrier', 'ball carrier', start=True)} played the ball elsewhere this time, but the run was still a useful option."
+            after = f"{w.who('carrier', 'ball carrier', start=True)} played the ball elsewhere this time{still}."
         else:
-            after = f'{w.T} played the ball elsewhere this time, but the run was still a useful option.'
+            after = f'{w.T} played the ball elsewhere this time{still}.'
         return finding, what, why, after, "The idea was right, even though the pass didn't arrive."
     # run_not_found
     nxt = w.f.get('next')

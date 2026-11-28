@@ -36,7 +36,11 @@ SAFE_M (a safe outlet):
     support_found   POSITIVE      the pass went to that player
     support_unused  IMPROVEMENT   the carrier kept the ball at least SUPPORT_TIME_S after the option opened and then lost
                                   it: a moment to review decisions under pressure (interpretation never 'clear': the
-                                  carrier's view and body shape are not seen)
+                                  carrier's view and body shape are not seen). Only a sure loss with the option unused
+                                  (_unused_doubt): the loss observed, the opponents keeping the tracked ball for
+                                  LOSS_HOLD_S, the free team-mate never on the ball from the press until TOUCH_BACK_S
+                                  after the loss, and not the team-mate who had just passed to the carrier (nor
+                                  anyone within PASSER_NEAR_M of them as the pass left)
 BETWEEN THE LINES (between_lines): a player who moved into the space between the opponents' units (as above) with an
 open lane from the team-mate on the ball, outside any run already reported for them; positive whether or not the ball
 came (the coaching point is finding the space).
@@ -74,6 +78,18 @@ SAFE_M = 5.0
 SUPPORT_TIME_S = .8
 BETWEEN_MOVE_M = 4.0
 SAMPLE_S = .2
+# support_unused is a sure 'lost it with a team-mate free' only (audit CVA-04: 0 of 5 checked were right - in three the
+# 'free' team-mate got the ball, in two they had just passed to the carrier):
+LOSS_HOLD_S = 1.5          # the opponents kept the tracked ball this long after winning it ...
+KEPT_NEAR_M = 1.5          # ... one of them the nearest person to it and this close ...
+KEPT_MIN_SEEN = 3          # ... on two thirds of its tracked samples, at least this many of them
+TOUCH_BACK_S = 3.0         # the free team-mate on the ball (KEPT_NEAR_M) from the press until this long after the loss
+PASSER_NEAR_M = 3.0        # the free team-mate this close to the previous passer as the pass left: that passer
+# an unrewarded run's consequence is the lane it opened: the geometry alone (behind, between two defenders, between the
+# lines) is no measured consequence and stays under the gate (audit COA-06: 78 of BAR-RMA's 106 unrewarded runs never
+# had the lane open, and their words said 'a good attacking option')
+UNMEASURED_STRENGTH = .4
+RECEPTION_FREE_M = 3.0     # a runner found by a pass took it 'in space' only with no opponent this close (audit CVP-07)
 
 STATS = Counter()          # candidates and why they were rejected (the report's before/after counts read it)
 
@@ -363,7 +379,7 @@ def _run_episode(A, team, pid, r):
     elif kind == 'run_unrewarded':
         interp = 'clear' if (option and r['view'] >= .9) else 'plausible'
         consequence = {'type': 'option_created' if option else 'behind_line' if r['behind'] else 'split_defenders'
-                       if r['between'] else 'space_found', 'observed': True, 'strength': .75 if option or r['behind'] else .6}
+                       if r['between'] else 'space_found', 'observed': option, 'strength': .75 if option else UNMEASURED_STRENGTH}
         dec = vb.decision('good', 'not_applicable', 'unrewarded')
         taxonomy = 'Positive action without receiving the ball'
     else:
@@ -403,6 +419,14 @@ def _run_episode(A, team, pid, r):
              'next': None}
     if kind == 'run_not_found':
         facts['next'] = missed[2]                     # 'back' / 'sideways' / 'lost'
+    if found is not None:
+        # nobody within RECEPTION_FREE_M at the reception, that disc in view: the words may say 'in space' (audit CVP-07)
+        k = int(found.b.s0)
+        pp = A.near_pos(pid, k)
+        if pp is not None:
+            _, near_rec = vb.nearest_opponent(A, team, k, pp[0], pp[1])
+            facts['freeAtReception'] = bool(near_rec >= RECEPTION_FREE_M and
+                                            vb.view_disc(d, k, pp[0], pp[1], RECEPTION_FREE_M) >= LANE_VIEW_MIN)
     measures = {'runM': round(r['length'], 1), 'forwardM': round(r['forward'], 1), 'runS': round(r['seconds'], 1),
                 'openS': round(r['openS'], 1), 'separationM': round(r['nearB']-r['nearA'], 1),
                 'nearestEndM': round(r['nearB'], 1), 'viewShare': round(r['view'], 2)}
@@ -417,6 +441,46 @@ def _run_episode(A, team, pid, r):
                       consequence=consequence, decision=dec, ev_level=level, ev_reasons=reasons, interpretation=interp,
                       draw=draw, facts=facts, phase_=vb.phase(A, team, s_key),
                       outcome={'received': found is not None}, strength=strength)
+
+
+def _unused_doubt(A, team, c, q, tr, s):
+    """Why a support_unused candidate - the carrier's control c pressed at sample s, the free team-mate q, the transfer
+    tr that lost the ball - is not a sure loss with the option unused, or None (see the module doc)."""
+    if tr.evidence != 'observed':
+        return 'loss_not_observed'
+    prev = A.before.get(c.index)
+    for _ in range(5):                              # back over the carrier's own earlier spells (carries) to the pass in
+        if prev is None or prev.kind != 'carry':
+            break
+        prev = A.before.get(prev.a.index)
+    if prev is not None and prev.kind in ('pass', 'unclear') and prev.a.team == team:
+        # the player who just passed, or someone standing with them as the pass left (one person on two tracks: amateur
+        # A 10:43, 1.2-2.2 m apart): a return pass, not an option made by moving
+        if prev.a.pid == q:
+            return 'previous_passer'
+        pp, qp = A.near_pos(prev.a.pid, prev.a.s1), A.near_pos(q, prev.a.s1)
+        if pp is not None and qp is not None and math.hypot(pp[0]-qp[0], pp[1]-qp[1]) <= PASSER_NEAR_M:
+            return 'previous_passer'
+    d = A.data
+    t_lost = float(tr.b.t0)
+    last = min(d.samples-1, d.sample_at(t_lost+TOUCH_BACK_S))
+    for k in range(s, last+1):
+        b, p = A.ball(k), A.pos(q, k)
+        if b is not None and p is not None and math.hypot(b[0]-p[0], b[1]-p[1]) <= KEPT_NEAR_M:
+            return 'teammate_on_the_ball'           # the option was used after all (the spells missed it), or won back by them
+    seen = kept = 0
+    for k in range(d.sample_at(t_lost), min(d.samples-1, d.sample_at(t_lost+LOSS_HOLD_S))+1):
+        b = A.ball(k)
+        if b is None:
+            continue
+        seen += 1
+        near = min(((math.hypot(x-b[0], y-b[1]), A.team_of(pid)) for pid, x, y, _, _ in A.people_at(k, None, outfield=False)),
+                   default=None, key=lambda n: n[0])
+        if near is not None and near[0] <= KEPT_NEAR_M and near[1] is not None and near[1] != team:
+            kept += 1
+    if seen < KEPT_MIN_SEEN or 3*kept < 2*seen:
+        return 'loss_not_kept'                      # the opponents were not seen keeping it: a duel or a loose ball
+    return None
 
 
 def _support(A, team):
@@ -474,6 +538,10 @@ def _support(A, team):
                 if nxt == 'pass' and tr.b.pid == q:
                     kind, category = 'support_found', 'positive'
                 elif nxt == 'turnover' and c.t1-float(d.t[s]) >= SUPPORT_TIME_S:
+                    why = _unused_doubt(A, team, c, q, tr, s)
+                    if why:
+                        STATS[f'support_unused_rejected_{why}'] += 1
+                        continue
                     kind, category = 'support_unused', 'improvement'
                 else:
                     STATS['support_rejected_no_consequence'] += 1

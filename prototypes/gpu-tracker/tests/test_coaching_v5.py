@@ -18,6 +18,7 @@ strong coaching finding may come out:
 
 Run: python -m unittest test_coaching_v5        (from this directory)
 """
+import types
 import unittest
 
 import numpy as np
@@ -134,7 +135,8 @@ class ActionLayer(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- runs
-def run_scene(pass_to_runner=False, back_pass=False, press_carrier=False, crowd=False, camera=None):
+def run_scene(pass_to_runner=False, back_pass=False, press_carrier=False, crowd=False, camera=None, lane_blocked=False,
+              marked_at_reception=False):
     """A attacks right; A's right central midfielder holds the ball centrally; A's left striker runs from level with B's
     midfield between B's two centre-backs to 7 m behind them (20 to 24 s, about 5.5 m/s)."""
     s = ms.Scene(40, 'A')
@@ -160,6 +162,10 @@ def run_scene(pass_to_runner=False, back_pass=False, press_carrier=False, crowd=
         s.place(a['RS'], 19, 83.0, -2.0)
     if camera:
         s.see_only(10, 40, *camera)
+    if lane_blocked:
+        s.place(b['LCM'], 15, 105-59.0, -1.0)                      # pitch (59, 33): on every line from the carrier to the run
+    if marked_at_reception:
+        s.move(b['LCB'], 24.0, 24.8, 105-83.5, 2.0)                # pitch (83.5, 36): 2.5 m from the runner as the ball arrives
     return s, a, b
 
 
@@ -204,10 +210,138 @@ class Runs(unittest.TestCase):
         eps = offball.detect(en.Engine(s.build()))
         self.assertFalse([e for e in eps if e['kind'].startswith('run_') and e['players']['focus'] == [a['LS']]], kinds(eps))
 
+    def test_a_run_whose_lane_never_opened_has_no_measured_consequence(self):
+        # the same run with an opponent on the passing line: still a run between and behind, but not an option, and its
+        # geometry alone is no consequence, so the gate never features it and the words never call it an option (COA-06)
+        s, a, b = run_scene(lane_blocked=True)
+        eng = en.Engine(s.build())
+        runs = [e for e in offball.detect(eng) if e['team'] == 'A' and e['kind'] == 'run_unrewarded']
+        self.assertEqual(len(runs), 1)
+        e = runs[0]
+        self.assertNotIn('option', e['facts']['features'])
+        self.assertIn('behind', e['facts']['features'])
+        self.assertLess(e['consequence']['strength'], vl.CONSEQUENCE_MIN)
+        self.assertFalse(e['consequence']['observed'])
+        w = cw.moment_text(e, lg.Names(eng.data, 'A', {}, {}, eng), 5)
+        self.assertNotIn('option', ' '.join(str(w[k]) for k in ('finding', 'after')))
+        # the open-lane run keeps its consequence and its words
+        e = [x for x in offball.detect(en.Engine(run_scene()[0].build())) if x['kind'] == 'run_unrewarded'][0]
+        self.assertIn('option', e['facts']['features'])
+        self.assertGreaterEqual(e['consequence']['strength'], vl.CONSEQUENCE_MIN)
+
+    def test_in_space_at_the_reception_only_with_nobody_close(self):
+        # CVP-07: 'in space' was said of receptions with a defender 1-2 m away
+        found = lambda **kw: [e for e in offball.detect(en.Engine(run_scene(pass_to_runner=True, **kw)[0].build()))
+                              if e['kind'] == 'run_found'][0]
+        self.assertTrue(found()['facts']['freeAtReception'])
+        self.assertFalse(found(marked_at_reception=True)['facts']['freeAtReception'])
+        s, a, b = run_scene(pass_to_runner=True)
+        eng = en.Engine(s.build())
+        e = [x for x in offball.detect(eng) if x['kind'] == 'run_found'][0]
+        names = lg.Names(eng.data, 'A', {}, {}, eng)
+        e['facts']['features'] = ['between']                         # not behind: the reception decides the words
+        self.assertIn('in space', cw.moment_text(e, names, 5)['after'])
+        e['facts']['freeAtReception'] = False
+        self.assertNotIn('space', cw.moment_text(e, names, 5)['after'])
+        self.assertIn('received the ball', cw.moment_text(e, names, 5)['after'])
+        # between the lines: the title and the place say 'space' only when the runner was free as the ball arrived
+        e['facts']['features'] = ['betweenLines']
+        w = cw.moment_text(e, names, 5)
+        self.assertEqual(w['title'], 'Run and pass between the lines')
+        self.assertNotIn('space', w['finding'])
+        e['facts']['freeAtReception'] = True
+        w = cw.moment_text(e, names, 5)
+        self.assertEqual(w['title'], 'Run and pass into space between the lines')
+        self.assertIn('into the space between', w['finding'])
+
     def test_a_run_whose_end_is_off_camera_gives_nothing(self):
         s, a, b = run_scene(camera=(0, 0, 66, 68))                   # the camera stops before B's back line
         eps = offball.detect(en.Engine(s.build()))
         self.assertFalse([e for e in eps if e['kind'].startswith('run_')], kinds(eps))
+
+
+# ---------------------------------------------------------------- support_unused (CVA-04)
+class FakeActions:
+    """Just enough of the action layer for offball._unused_doubt: samples every .2 s, the tracked ball {sample: (x,
+    y)}, the people {sample: [(pid, team, x, y)]}, the control spells and the transfer before each."""
+
+    def __init__(self, ball, people, before=None, n=100):
+        self._ball, self._people = ball, people
+        self.before = before or {}
+        t = np.arange(n)*.2
+        self.data = types.SimpleNamespace(samples=n, t=t, sample_at=lambda x: int(np.clip(round(x/.2), 0, n-1)))
+
+    def ball(self, k):
+        return self._ball.get(k)
+
+    def pos(self, pid, k):
+        return next(((x, y, 0.0, 0.0) for p, _, x, y in self._people.get(k, []) if p == pid), None)
+
+    def near_pos(self, pid, k, within=2):
+        return self.pos(pid, k)
+
+    def people_at(self, k, team=None, outfield=True):
+        return [(p, x, y, 0.0, 0.0) for p, tm, x, y in self._people.get(k, []) if team is None or tm == team]
+
+    def team_of(self, pid):
+        return {1: 'A', 2: 'A', 9: 'B'}.get(pid)
+
+
+def unused_case(evidence='observed', passer=None, mate_ball_at=None, kept=True, tracked_after=True, passer_from=None,
+                carried=False):
+    """A's carrier 1 pressed at sample 10 (2.0 s), its free team-mate 2 ten metres away, B's 9 wins the ball at 3.0 s
+    (sample 15) and runs off with it; the ball tracked at the carrier's feet before and at the winner's after (at our
+    carrier's when not kept). mate_ball_at: a sample at which the ball is at the team-mate's feet; passer: who passed to
+    the carrier (released at sample 8), standing passer_from metres from the free team-mate then; carried: the carrier
+    had an earlier spell of their own in between (a carry)."""
+    ball, people = {}, {}
+    for k in range(6, 10):
+        people[k] = [(2, 'A', 30.0, 10.0), (1, 'A', 30.0, 0.0)]+([(passer, 'A', 30.0, 10.0+passer_from)] if passer_from is not None else [])
+    for k in range(10, 40):
+        mate, carrier, winner = (2, 'A', 30.0, 10.0), (1, 'A', 30.0, 0.0), (9, 'B', 30.0+(k-15)*.4 if k > 15 else 30.5, 0.5)
+        people[k] = [mate, carrier, winner]
+        if k < 15:
+            ball[k] = (30.3, 0.0)
+        elif tracked_after:
+            ball[k] = (winner[2]+.3, 0.5) if kept else (30.3, 0.0)
+        if k == mate_ball_at:
+            ball[k] = (30.2, 10.0)
+    c = types.SimpleNamespace(index=5, team='A', pid=1, t0=1.0, t1=3.0)
+    lost = types.SimpleNamespace(evidence=evidence, b=types.SimpleNamespace(index=6, team='B', pid=9, t0=3.0))
+    before = {}
+    if passer is not None:
+        into = 4 if carried else 5
+        before[into] = types.SimpleNamespace(kind='pass', a=types.SimpleNamespace(pid=passer, team='A', s1=8, index=into-1))
+        if carried:
+            before[5] = types.SimpleNamespace(kind='carry', a=types.SimpleNamespace(pid=1, team='A', s1=9, index=4))
+    return offball._unused_doubt(FakeActions(ball, people, before), 'A', c, 2, lost, 10)
+
+
+class SupportUnused(unittest.TestCase):
+    def test_a_sure_loss_with_the_option_unused_stays(self):
+        self.assertIsNone(unused_case())
+
+    def test_an_inferred_loss_is_not_enough(self):
+        self.assertEqual(unused_case(evidence='inferred'), 'loss_not_observed')
+
+    def test_the_player_who_just_passed_is_not_the_unused_option(self):
+        # amateur A 10:43, B 35:17: the 'free team-mate' was the previous passer, 7-14 m behind
+        self.assertEqual(unused_case(passer=2), 'previous_passer')
+        self.assertEqual(unused_case(passer=2, carried=True), 'previous_passer', "back over the carrier's own spell")
+        self.assertIsNone(unused_case(passer=7))
+        # standing with the passer as the pass left (A 10:43: 1.2-2.2 m, one person on two tracks)
+        self.assertEqual(unused_case(passer=7, passer_from=1.5), 'previous_passer')
+        self.assertIsNone(unused_case(passer=7, passer_from=8.0))
+
+    def test_the_free_team_mate_on_the_ball_means_it_was_used(self):
+        # amateur A 10:18 (the free A-04 had the ball at 10:20.1, before the inferred loss) and B 09:17 / B 10:29 (after it)
+        self.assertEqual(unused_case(mate_ball_at=13), 'teammate_on_the_ball')
+        self.assertEqual(unused_case(mate_ball_at=25), 'teammate_on_the_ball')
+        self.assertIsNone(unused_case(mate_ball_at=35), 'more than 3 s after the loss: another phase')
+
+    def test_the_opponents_must_be_seen_keeping_it(self):
+        self.assertEqual(unused_case(kept=False), 'loss_not_kept')
+        self.assertEqual(unused_case(tracked_after=False), 'loss_not_kept')
 
 
 # ---------------------------------------------------------------- pressing
