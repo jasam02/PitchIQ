@@ -106,7 +106,10 @@ async function shape(job) {
   const split = (n) => { const q = (n.children || []).find((c) => c.tagName === 'details');
                          return {main: (n.children || []).filter((c) => c !== q).map(text).filter(Boolean).join(' '), quality: q ? text(q) : null, open: q ? !!q.open : null}; };
   out.insight = {};
-  for (const tab of ['width', 'line', 'formation']) { view.setTab(tab); await settle(); out[tab] = status.textContent; out.insight[tab] = split(insights); }
+  out.notices = {};
+  for (const tab of ['width', 'line', 'formation']) {
+    view.setTab(tab); await settle(); out[tab] = status.textContent; out.insight[tab] = split(insights); out.notices[tab] = notice.textContent;
+  }
   out.formationPanel = text(insights); out.notice = notice.textContent; out.underHidden = under.hidden; out.timelineHidden = timeline.hidden;
   return out;
 }
@@ -161,6 +164,19 @@ def shape_job(confidence):
     dump = lambda v: json.loads(json.dumps(v))
     return {'kind': 'shape', 'team': 'A', 'at': 20.0, 'result': result, 'info': {'video': result['video']},
             'report': dump(shape.report('A')), 'other': dump(shape.report('B')), 'snapshot': dump(shape.snapshot('A', 20.0))}
+
+
+def stoppage_job():
+    """A snapshot with nobody placed, 20-30 s (a full match's stoppage: open play only is measured; audit UIX-14)."""
+    times, teams, ends = syn.match('4-4-2', '4-3-3', seconds=40, fps=5.0, seed=31)
+    result = syn.make_result(times, teams, ends)
+    for f in result['frames']:
+        if 20.0 <= f['time'] < 30.0:
+            f['people'] = []
+    shape = ts.TeamShape(result)
+    dump = lambda v: json.loads(json.dumps(v))
+    return {'kind': 'shape', 'team': 'A', 'at': 25.0, 'result': result, 'info': {'video': result['video']},
+            'report': dump(shape.report('A')), 'other': dump(shape.report('B')), 'snapshot': dump(shape.snapshot('A', 25.0))}
 
 
 def phase_job(view):
@@ -455,6 +471,16 @@ class RegistrationNote(unittest.TestCase):
             self.assertIn('100%', self.medium_shape[tab])
             self.assertNotIn(NOTE, self.high_shape[tab], tab)
         self.assertTrue(any(url.startswith('/api/team-shape/snapshot?') for url in self.medium_shape['asked']))
+
+
+class StoppageSnapshot(unittest.TestCase):
+    def test_no_open_play_is_said_not_zero_observed(self):
+        out, = run(stoppage_job())
+        for tab in ('width', 'line'):
+            text = out['notices'][tab]
+            self.assertTrue(text.startswith('No open play measured at 00:25.0 (a stoppage, or the camera away from the pitch)'), text)
+            self.assertIn('the next measured moment is 00:30.0', text)
+            self.assertNotIn('0 of', text)
 
 
 class DataQuality(unittest.TestCase):

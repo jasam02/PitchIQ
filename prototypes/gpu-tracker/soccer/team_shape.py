@@ -340,7 +340,7 @@ def team_directions(data, result, overrides=None):
     overrides = overrides or {}
     if overrides.get('A') in ('left', 'right'):
         base = {'A': overrides['A'], 'B': 'right' if overrides['A'] == 'left' else 'left'}
-        source = 'set'
+        source = 'match' if overrides.get('source') == 'match' else 'set'   # 'match': a full match's ends and halftime
     else:
         ends = ((result.get('tactical') or {}).get('goalEnds') or {})
         left, right = ends.get('left'), ends.get('right')
@@ -350,7 +350,7 @@ def team_directions(data, result, overrides=None):
             base, source = {left: 'left', ('B' if left == 'A' else 'A'): 'right'}, 'inferred'
         elif right in ('A', 'B') and left in (None, ''):
             base, source = {right: 'right', ('B' if right == 'A' else 'A'): 'left'}, 'inferred'
-    switch = overrides.get('switchAt') if source == 'set' else None
+    switch = overrides.get('switchAt') if source in ('set', 'match') else None
     flip = lambda side: 'right' if side == 'left' else 'left'
     sides = {team: np.full(S, '', dtype='<U5') for team in ('A', 'B')}
     status = {team: np.full(S, 'unknown', dtype='<U12') for team in ('A', 'B')}
@@ -510,6 +510,9 @@ def _edge_risk(data, d, s, axis, lo, hi, expected):
     margin = (np.nan_to_num(sig[candidates], nan=0.0)+EDGE_MARGIN)/data.metres(axis)
     beyond = (pos[candidates]-margin < lo) | (pos[candidates]+margin > hi)
     return 'possible' if beyond.any() else 'none'
+
+
+NEXT_LOOK_S = 300.0      # a snapshot with nobody placed names the next time the team is measured within this long
 
 
 def width_depth_series(data, team, t0, t1):
@@ -1619,6 +1622,8 @@ def clean_settings(raw):
         sw = direction.get('switchAt')
         if _number(sw) and sw >= 0:
             out['direction']['switchAt'] = round(float(sw), 2)
+        if direction.get('source') == 'match':
+            out['direction']['source'] = 'match'     # from a full match's goal ends and halftime, not set by the coach
     lineup = raw.get('lineup') if isinstance(raw.get('lineup'), dict) else {}
     for team in ('A', 'B'):
         v = lineup.get(team)
@@ -1858,7 +1863,17 @@ class TeamShape:
                          'players': w['players'], 'expected': w['expected'], 't0': w['t0'], 't1': w['t1'],
                          'relativeError': round(fit['relative'], 4), 'rms': round(fit['rms'], 2)}
         side = str(self.directions[team]['side'][s]) or None
+        # nobody of either team placed at this sample (a full match measures open play only: a stoppage, or the camera
+        # away from the pitch): the page says so and names the next time this team is measured, not '0 of 10 observed'
+        # (audit UIX-14: BAR-RMA 30:00, with the ball out of play)
+        open_play = bool(players or opponents or np.isfinite(gk[0]))
+        upcoming = None
+        if not open_play:
+            hi = int(np.searchsorted(data.t, ts+NEXT_LOOK_S, side='right'))
+            ahead = np.flatnonzero(np.isfinite(d['x'][s+1:hi]).any(axis=1))
+            upcoming = round(float(data.t[s+1+int(ahead[0])]), 3) if len(ahead) else None
         return {'t': round(ts, 3), 'team': team, 'side': side, 'directionStatus': str(self.directions[team]['status'][s]),
+                'openPlay': open_play, 'nextObserved': upcoming,
                 'players': players, 'opponents': opponents,
                 'goalkeeper': {'x': round(float(gk[0]), 4), 'y': round(float(gk[1]), 4)} if np.isfinite(gk[0]) else None,
                 'widthDepth': wd[0] if wd else None, 'line': line[0] if line else None, 'formation': formation, 'roles': roles,

@@ -891,6 +891,8 @@ def register(app, context):
                 direction['A'] = 'left' if first == 'A' else 'right'
                 if len(periods) > 1 and periods[1].get('defendsLeft') in ('A', 'B') and periods[1]['defendsLeft'] != first:
                     direction['switchAt'] = float(periods[1]['start'])
+        if direction.get('A') in ('left', 'right'):
+            direction = dict(direction, source='match')   # the match's goal ends and halftime, never 'set by you' (UIX-24)
         people = [p for p in index['roster'] if not p.get('excluded') and p.get('team') in ('A', 'B')
                   and p.get('confidence') != 'unresolved']
         entries = [{'id': p['matchId'], 'display': p['display'], 'team': p['team'], 'role': p['role'], 'status': 'ACTIVE',

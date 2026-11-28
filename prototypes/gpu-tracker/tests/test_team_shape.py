@@ -565,6 +565,35 @@ class ReportAndSettings(unittest.TestCase):
         self.assertEqual(len(snap['players']), 10)
         self.assertEqual(snap['formation']['label'], '3-5-2')
 
+    def test_a_snapshot_with_nobody_placed_says_so_and_names_the_next_measured_time(self):
+        # a full match measures open play only: a stoppage has nobody placed (audit UIX-14: '0 of 10 observed' at 30:00)
+        times, teams, ends = syn.match('4-4-2', '4-4-2', seconds=60, seed=27)
+        result = syn.make_result(times, teams, ends)
+        for f in result['frames']:
+            if 20.0 <= f['time'] < 30.0:
+                f['people'] = []
+        shape = ts.TeamShape(result)
+        snap = shape.snapshot('A', 25.0)
+        json.dumps(snap)
+        self.assertFalse(snap['openPlay'])
+        self.assertEqual(snap['players'], [])
+        self.assertAlmostEqual(snap['nextObserved'], 30.0, delta=.6)
+        live = shape.snapshot('A', 15.0)
+        self.assertTrue(live['openPlay'])
+        self.assertIsNone(live['nextObserved'])
+
+    def test_a_full_matchs_direction_is_not_set_by_the_coach(self):
+        # a full match passes its goal ends and halftime as the direction: source 'match', the halftime switch kept (UIX-24)
+        times, teams, ends = syn.match('4-4-2', '4-4-2', seconds=60, seed=28)
+        settings = ts.clean_settings({'direction': {'A': 'left', 'switchAt': 30.0, 'source': 'match'}})
+        self.assertEqual(settings['direction'], {'A': 'left', 'switchAt': 30.0, 'source': 'match'})
+        rep = ts.TeamShape(syn.make_result(times, teams, ends), settings=settings).report('A')
+        self.assertEqual(rep['direction']['source'], 'match')
+        self.assertEqual(rep['direction']['switchAt'], 30.0)
+        coach = ts.clean_settings({'direction': {'A': 'left'}})
+        self.assertNotIn('source', coach['direction'])
+        self.assertEqual(ts.TeamShape(syn.make_result(times, teams, ends), settings=coach).report('A')['direction']['source'], 'set')
+
     def test_identity_corrections_change_the_analysis(self):
         """A player the user excluded (match.excluded instead of match.players) is gone from every measurement."""
         times, teams, ends = syn.match('4-4-2', '4-4-2', seconds=30, seed=26)

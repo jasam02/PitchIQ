@@ -49,6 +49,9 @@ const CONFIDENCE_WHY = {
 
 const clock = t => `${Math.floor(t / 60).toString().padStart(2, '0')}:${Math.floor(t % 60).toString().padStart(2, '0')}`;
 const clockTenth = t => `${clock(t)}.${Math.floor((t * 10) % 10)}`;
+// a snapshot with nobody placed (a full match measures open play only): said so, with the next measured time (audit UIX-14)
+const noOpenPlay = s => `No open play measured at ${clockTenth(s.t)} (a stoppage, or the camera away from the pitch): team shape is measured in open play only` +
+  (Number.isFinite(s.nextObserved) ? `; the next measured moment is ${clockTenth(s.nextObserved)}.` : '.');
 const pct = v => `${Math.round(v * 100)}%`;
 const num = v => (v === null || v === undefined ? '–' : v.toFixed(1));
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
@@ -399,7 +402,8 @@ class TeamShapeView {
       this.measure(c, g, [pD0.x, dy], [pD1.x, dy], `${partialD ? '≥ ' : ''}Depth ${this.metresText(wd.depth.metres, est)}`, {colour, dashed: partialD, labelSide: dy > .9 ? -1 : 1});
     }
     this.drawPlayers(c, g, {ring: new Set(ext)});
-    if (!wd || !wd.width) this.setNotice(`Not enough outfield players observed at ${clockTenth(s.t)} (${wd ? wd.players : 0} of ${s.expected}) for a width or depth.`);
+    if (s.openPlay === false) this.setNotice(noOpenPlay(s));
+    else if (!wd || !wd.width) this.setNotice(`Not enough outfield players observed at ${clockTenth(s.t)} (${wd ? wd.players : 0} of ${s.expected}) for a width or depth.`);
     else this.setNotice('');
     const legend = el('span', 'muted', 'Rings: the players defining the measured width and depth. Dashed indicators: partial (an extreme player may be unobserved). Grey dots: opponents, for context.');
     this.legend.append(legend);
@@ -426,7 +430,7 @@ class TeamShapeView {
       this.measure(c, g, [xGoal, ym], [x, ym], `DEFENSIVE LINE — ${this.metresText(line.height, est)} FROM OWN GOAL`, {colour, labelSide: ym > .92 ? -1 : 1});
     }
     this.drawPlayers(c, g, {ring: unit, faded: unit.size > 0});
-    const why = !line ? '' : line.status === 'unavailable' ? `No defensive line at ${clockTenth(s.t)}: ${line.reason || 'not enough defenders measured'}.` :
+    const why = s.openPlay === false ? noOpenPlay(s) : !line ? '' : line.status === 'unavailable' ? `No defensive line at ${clockTenth(s.t)}: ${line.reason || 'not enough defenders measured'}.` :
       line.status === 'displaced' ? `At ${clockTenth(s.t)} the defensive unit is ahead of most of its team (a set piece or an attack): no defensive line is drawn.` : '';
     this.setNotice(why);
     this.legend.append(el('span', 'muted', 'Rings: the defensive unit (from the formation roles). Solid line: complete and coherent; dashed: partial, uneven or stretched. The white tick marks the deepest defender.'));
@@ -685,7 +689,7 @@ class TeamShapeView {
       if ((w.excessShare || 0) > 0) notes.push(`${pct(w.excessShare)} of the time more players than the lineup were observed (a duplicate identity, or a player who left still tracked: mark him as left); those values are not in the averages.`);
     } else if (this.tab === 'line') {
       const ls = d.line.summary, line = s && s.line, dir = d.direction;
-      const how = {set: 'set by you', tracking: 'from tracking', inferred: 'inferred', evidence: 'from positions'}[dir.source] || 'from positions';
+      const how = {set: 'set by you', match: 'from the goal ends and halftime', tracking: 'from tracking', inferred: 'inferred', evidence: 'from positions'}[dir.source] || 'from positions';
       // A range across the side swap names both goals; one with both sides and no swap says which side dominated.
       const goal = side => (side === 'left' ? 'left goal' : 'right goal'), cap = text => text[0].toUpperCase() + text.slice(1);
       const both = Object.keys(dir.sides || {}).length > 1, swapped = both && dir.switchAt !== null && dir.switchAt !== undefined;
