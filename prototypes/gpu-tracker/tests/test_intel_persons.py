@@ -441,5 +441,37 @@ class Corrections(unittest.TestCase):
         self.assertEqual(len(out['places']['A']), 10)
 
 
+class ReachAndLabels(unittest.TestCase):
+    """Version 6 (audit TRK-02 / TRK-06): no adoption a player could not have reached, labels by place and time."""
+
+    def test_out_of_reach(self):
+        self.assertTrue(persons.out_of_reach((0.0, 0.0), (30.0, 0.0), 1.0))       # 30 m in 1 s
+        self.assertFalse(persons.out_of_reach((0.0, 0.0), (30.0, 0.0), 3.0))      # 9 m/s x 3 s + 6 m slack = 33 m
+        self.assertFalse(persons.out_of_reach(None, (30.0, 0.0), 1.0))             # an unknown position vetoes nothing
+        self.assertFalse(persons.out_of_reach((0.0, 0.0), (90.0, 0.0), persons.REACH_VETO_S+1.0))
+
+    def test_an_anonymous_track_out_of_reach_is_not_adopted(self):
+        places = [{'nodes': [{'fragments': ['F1'], 't0': 0.0, 't1': 10.0}, {'fragments': ['F2'], 't0': 40.0, 't1': 60.0}]}]
+        frag = {'F1': {'first': (5.0, 5.0), 'last': (10.0, 10.0)}, 'F2': {'first': (12.0, 12.0), 'last': (20.0, 20.0)}}
+        far = ('A-?s1t5', 10.2, 12.0, 60.0, 10.0, 60.0, 12.0, 9)                    # 50 m away 0.2 s later
+        near = ('A-?s1t6', 20.0, 30.0, 14.0, 10.0, 12.0, 12.0, 50)
+        out = persons.adopt_anonymous(places, [far, near], frag)
+        self.assertNotIn('A-?s1t5', out)
+        self.assertEqual(out.get('A-?s1t6'), 'F1')
+
+    def test_labels_follow_the_place_each_fragment_held(self):
+        people = {'people': {'A-P001': {'display': 'A-08', 'fragments': ['f1', 'f2', 'f3']},
+                             'A-P002': {'display': 'A-03', 'fragments': ['g1']}},
+                  'anonymous': {'A-?s2t7': 'A-P001'}, 'anonymousNear': {'A-?s2t7': 'f2'}}
+        place_of = {'f1': {'team': 'A', 'slot': 8, 'sure': True}, 'f2': {'team': 'A', 'slot': 3, 'sure': False},
+                    'g1': {'team': 'A', 'slot': 3, 'sure': True}}
+        per_person, anon = persons.time_displays(people, place_of)
+        # f2 held place 3 (A-03), f3 held none (no label), f1 is the person's own label; g1 needs nothing
+        self.assertEqual(per_person, {'A-P001': {'f2': 'A-03', 'f3': ''}})
+        self.assertEqual(anon, {'A-?s2t7': 'A-03'})
+        self.assertEqual((persons.slot_display('B', 'GK', True), persons.slot_display('B', 'GK', False),
+                          persons.slot_display('A', 7)), ('GK-B', '', 'A-07'))
+
+
 if __name__ == '__main__':
     unittest.main()

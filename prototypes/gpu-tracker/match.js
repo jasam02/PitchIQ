@@ -685,14 +685,27 @@ function contextOf(index) {
   const out = (a, f) => excluded.has(f) || excluded.has(a);
   // the tracks a run never named that the match gave a place ('A-?s<segment>t<track>' -> person, persons.ANON_ADOPT)
   const anon = index && index.anonymousAliases && typeof index.anonymousAliases === 'object' ? index.anonymousAliases : {};
+  const anonDisplays = index && index.anonymousDisplays && typeof index.anonymousDisplays === 'object' ? index.anonymousDisplays : {};
+  const anonKey = (team, segment, track) => ((team !== 'A' && team !== 'B') || !isNum(segment) || track === null || track === undefined ? null : `${team}-?s${segment}t${track}`);
   const adopted = (team, segment, track) => {
-    if ((team !== 'A' && team !== 'B') || !isNum(segment) || track === null || track === undefined) return null;
-    const key = `${team}-?s${segment}t${track}`;
-    if (!own.call(anon, key)) return null;
+    const key = anonKey(team, segment, track);
+    if (key === null || !own.call(anon, key)) return null;
     const f = resolve(anon[key]);
     return f && roster.has(f) && !out(f, f) ? f : null;
   };
-  return {aliases, resolve, roster, excluded, overrides, out, adopted};
+  // the label a box shows: the place its own fragment (its adopted track) held at its time (persons.time_displays),
+  // else its person's one label; a person whose fragments sit in two places showed one label all match long, so the
+  // place's other holder was drawn with the same label at the same time (audit TRK-02)
+  const displayOf = (r, fragment, fallback) => {
+    const d = r && r.displays && typeof r.displays === 'object' && own.call(r.displays, fragment) ? r.displays[fragment] : undefined;
+    return typeof d === 'string' ? d : r && typeof r.display === 'string' ? r.display : fallback;
+  };
+  const adoptedDisplay = (team, segment, track, r, fallback) => {
+    const key = anonKey(team, segment, track);
+    const d = key !== null && own.call(anonDisplays, key) ? anonDisplays[key] : undefined;
+    return typeof d === 'string' ? d : r && typeof r.display === 'string' ? r.display : fallback;
+  };
+  return {aliases, resolve, roster, excluded, overrides, out, adopted, displayOf, adoptedDisplay};
 }
 function assembledOf(view) {
   const m = view.match || {}, clone = (list) => (Array.isArray(list) ? list.map((e) => ({...e})) : []);
@@ -734,7 +747,7 @@ function renameEntries(list, ctx, keepGroup) {
     if (!e || e.id === null || e.id === undefined) { kept.push({...e}); continue; }
     const a = e.id, f = ctx.resolve(a), r = ctx.roster.get(f);
     const team = ctx.overrides.get(f) || (r && (r.team === 'A' || r.team === 'B') ? r.team : e.team);
-    const entry = {...e, id: f, team, display: r && typeof r.display === 'string' ? r.display : e.display};
+    const entry = {...e, id: f, team, display: ctx.displayOf ? ctx.displayOf(r, a, e.display) : r && typeof r.display === 'string' ? r.display : e.display};
     if (f !== a) entry.joinedFrom = a;
     if (ctx.out(a, f)) { if (!gone.some((g) => g.id === f)) gone.push({...entry, excludedByYou: true}); continue; }
     if (at.has(f)) { if (a === f) kept[at.get(f)] = entry; continue; }
@@ -753,7 +766,7 @@ function renameView(view, ctx) {
   if (!view[ORIG]) Object.defineProperty(view, ORIG, {value: assembledOf(view), enumerable: false});
   const base = view[ORIG];
   const seg = view.matchView && isNum(view.matchView.segment) ? view.matchView.segment : null;
-  const adoptedHere = new Set();   // players this view shows through tracks given their place only
+  const adoptedHere = new Map();   // players this view shows through tracks given their place only -> the label shown
   // the people of every frame
   for (const f of view.frames) {
     const people = f.people;
@@ -769,8 +782,9 @@ function renameView(view, ctx) {
           want = {id: o.id, display: o.display, team: o.team, role: o.role, label: o.label, state: o.state, reason: o.reason, excludedId: o.excludedId, adopted: undefined};
         } else {
           const r = ctx.roster.get(fid);
-          want = {id: fid, display: typeof r.display === 'string' ? r.display : src.display, team: ctx.overrides.get(fid) || src.team, role: src.role, label: src.label, state: src.state, reason: src.reason, excludedId: src.excludedId, adopted: true};
-          adoptedHere.add(fid);
+          want = {id: fid, display: ctx.adoptedDisplay ? ctx.adoptedDisplay(src.team, seg, src.track, r, src.display) : typeof r.display === 'string' ? r.display : src.display,
+                  team: ctx.overrides.get(fid) || src.team, role: src.role, label: src.label, state: src.state, reason: src.reason, excludedId: src.excludedId, adopted: true};
+          if (!adoptedHere.has(fid)) adoptedHere.set(fid, want.display);
         }
         if (p.id === want.id && p.display === want.display && p.team === want.team && p.adopted === want.adopted) continue;
         if (!o) keepOriginal(p, {id: p.id, display: p.display, team: p.team, role: p.role, label: p.label, state: p.state, reason: p.reason, excludedId: p.excludedId, track: p.track});
@@ -783,7 +797,8 @@ function renameView(view, ctx) {
         want = {id: null, display: 'OUT', team: null, role: 'UNKNOWN', label: 'EXCLUDED_BY_YOU', state: 'rejected', reason: 'marked by you as not a player', excludedId: fid};
       } else {
         const src = o || p, r = ctx.roster.get(fid);
-        want = {id: fid, display: r && typeof r.display === 'string' ? r.display : src.display, team: ctx.overrides.get(fid) || src.team, role: src.role, label: src.label, state: src.state, reason: src.reason, excludedId: src.excludedId};
+        want = {id: fid, display: ctx.displayOf ? ctx.displayOf(r, a, src.display) : r && typeof r.display === 'string' ? r.display : src.display,
+                team: ctx.overrides.get(fid) || src.team, role: src.role, label: src.label, state: src.state, reason: src.reason, excludedId: src.excludedId};
       }
       if (p.id === want.id && p.display === want.display && p.team === want.team && p.role === want.role && p.label === want.label &&
           p.state === want.state && p.reason === want.reason && p.excludedId === want.excludedId) continue;
@@ -810,7 +825,7 @@ function renameView(view, ctx) {
       for (const [track, col] of Object.entries(anon0)) {
         const fid = col ? ctx.adopted(col.team, seg, isNum(Number(track)) ? Number(track) : track) : null;
         if (!fid) { left[track] = col; continue; }
-        adoptedHere.add(fid);
+        if (!adoptedHere.has(fid)) adoptedHere.set(fid, ctx.adoptedDisplay ? ctx.adoptedDisplay(col.team, seg, isNum(Number(track)) ? Number(track) : track, ctx.roster.get(fid), undefined) : undefined);
         let g = groups.get(fid);
         if (!g) groups.set(fid, g = []);
         g.push(col);
@@ -834,10 +849,10 @@ function renameView(view, ctx) {
     view.match.goalkeepers = keepers.kept;
     // a player this view shows only through the tracks given its place: listed, so that the board draws it
     const listed = new Set([...view.match.players, ...view.match.goalkeepers].map((e) => e.id));
-    for (const fid of adoptedHere) {
+    for (const [fid, shown] of adoptedHere) {
       if (listed.has(fid)) continue;
       const r = ctx.roster.get(fid);
-      view.match.players.push({id: fid, display: typeof r.display === 'string' ? r.display : fid, team: ctx.overrides.get(fid) || r.team, role: 'PLAYER', status: 'ACTIVE', adopted: true});
+      view.match.players.push({id: fid, display: typeof shown === 'string' ? shown : typeof r.display === 'string' ? r.display : fid, team: ctx.overrides.get(fid) || r.team, role: 'PLAYER', status: 'ACTIVE', adopted: true});
     }
     view.match.excluded = [...base.match.excluded.map((e) => ({...e})), ...people.gone, ...keepers.gone];
   }

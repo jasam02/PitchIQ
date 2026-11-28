@@ -64,7 +64,8 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = 5
+VERSION = 6   # 6: no adoption or free-place fill a player could not have reached (out_of_reach); labels by place
+              # and time (time_displays)
 # 1. not players
 OVERLAY_SPREAD = .004         # box centre spread (fraction of the frame) of a box that stays put in the picture
 OVERLAY_MIN_SAMPLES = 25      # 5 s at 5 Hz
@@ -716,6 +717,18 @@ def anonymous_tracks(data):
     return dict(out)
 
 
+def out_of_reach(pa, pb, gap):
+    """True when one player last seen at pa could not be first seen at pb `gap` seconds later (REACH_SPEED, plus
+    REACH_SLACK_M for the positions' error), as the place links' rule says; unknown positions or gaps over REACH_VETO_S
+    veto nothing. Adopting anonymous tracks and filling free places had no such check: 14% of the links inside the
+    amateur match's labels needed more than 9 m/s (A-06: 23.8 m in 0.2 s at 67:49.5; audit TRK-06)."""
+    if not pa or not pb or gap is None or gap > REACH_VETO_S:
+        return False
+    if any(v is None for v in (pa[0], pa[1], pb[0], pb[1])):
+        return False
+    return math.hypot(pa[0]-pb[0], pa[1]-pb[1]) > REACH_SPEED*max(0.0, gap)+REACH_SLACK_M
+
+
 def adopt_anonymous(team_places, tracks, frag):
     """ANON_ADOPT: {anonymous key: the fragment of the place's node next to it in time} for the anonymous tracks of a
     team (anonymous_tracks), the longest first, each into the place free over its whole time that fits it best (where
@@ -745,6 +758,9 @@ def adopt_anonymous(team_places, tracks, frag):
                 continue                       # held by someone in that time
             if before is None and after is None:
                 continue
+            if (before is not None and out_of_reach(before[3], (fx, fy), t0-before[1])) or \
+                    (after is not None and out_of_reach((lx, ly), after[2], after[0]-t1)):
+                continue                       # the place's holder could not have got there: someone else
             v = (fit(before[3], (fx, fy)) if before else 0.0)+(fit((lx, ly), after[2]) if after else 0.0)
             if best is None or v > best[0]:
                 best = (v, k, (before or after)[4])
@@ -800,6 +816,9 @@ def fill_free_places(tracks, nodes, scores, frag, K=OUTFIELD_SLOTS, apart=None):
             pred, succ = (before[-1] if before else None), (after[0] if after else None)
             if apart and ((pred is not None and apart(last(pred), first(k))) or (succ is not None and apart(last(k), first(succ)))):
                 continue
+            if (pred is not None and out_of_reach(end(pred, True), end(k, False), t0-nodes[pred]['t1'])) or \
+                    (succ is not None and out_of_reach(end(k, True), end(succ, False), nodes[succ]['t0']-t1)):
+                continue                       # the place's holder could not have got there: someone else
             v = (fit(pred, k) if pred is not None else 0.0)+(fit(k, succ) if succ is not None else 0.0)
             if best is None or v > best[0]:
                 best = (v, ti, len(before))
@@ -1447,7 +1466,45 @@ def resolve(auto, items):
             'teams': {f: t for f, t in team_of.items() if t in TEAMS and t != frag[f]['kit']},
             'places': places, 'links': links, 'substitutions': substitutions,
             'mixed': {f: v['mixed'] for f, v in frag.items() if v.get('mixed') and f not in included},
-            'joins': joins_done, 'conflicts': conflicts, 'anonymous': anonymous}
+            'joins': joins_done, 'conflicts': conflicts, 'anonymous': anonymous,
+            'anonymousNear': {key: f for key, f in anon_near.items() if f in out_person}}
+
+
+def slot_display(team, slot, sure=True):
+    """The label of a place: 'A-07', 'GK-A' (a keeper's place only when sure), '' for none."""
+    if team not in TEAMS or slot is None:
+        return ''
+    if slot == 'GK':
+        return f'GK-{team}' if sure else ''
+    return f'{team}-{int(slot):02d}'
+
+
+def time_displays(people, place_of):
+    """({fragment: label} per person, {anonymous key: label}): the label of the place each fragment (each adopted
+    anonymous track) held at its own time, where it differs from the person's one display; a fragment that held no
+    place shows none. A person whose fragments sit in two places (or whose first fragment held no place) showed one
+    label all match long, so the place's other holder was drawn with the same label at the same time (the audit's
+    TRK-02: a label twice in 24% of BAR-RMA's and 32% of the amateur match's frames)."""
+    per_person = {}
+    for pid, p in people['people'].items():
+        out = {}
+        for f in p['fragments']:
+            pl = place_of.get(f)
+            d = slot_display(pl['team'], pl['slot'], pl['sure']) if pl is not None else ''
+            if d != p['display']:
+                out[f] = d
+        if out:
+            per_person[pid] = out
+    anon = {}
+    for key, f in (people.get('anonymousNear') or {}).items():
+        pl = place_of.get(f)
+        pid = (people.get('anonymous') or {}).get(key)
+        if pl is None or pid not in people['people']:
+            continue
+        d = slot_display(pl['team'], pl['slot'], pl['sure'])
+        if d != people['people'][pid]['display']:
+            anon[key] = d
+    return per_person, anon
 
 
 def _confidence(tracks, nodes, scores):
@@ -1494,6 +1551,7 @@ def corrected_index(index, people, items=None):
             for j, node in enumerate(place['nodes']):
                 for f in node['fragments']:
                     place_of[f] = {'team': team, 'slot': place['slot'], 'order': j, 'sure': node['sure'], 'p': node['p']}
+    displays, anon_displays = time_displays(people, place_of)
     roster = []
     for pid, p in people['people'].items():
         parts = [frag_roster[f] for f in p['fragments'] if f in frag_roster]
@@ -1518,6 +1576,7 @@ def corrected_index(index, people, items=None):
             'history': sorted(h for q in parts for h in q.get('history') or []), 'mean': mean,
             'fragments': [q['matchId'] for q in parts], 'mergedFrom': [q['matchId'] for q in parts[1:]],
             'how': p['how'], 'links': [], 'note': p.get('note'), 'mixed': p.get('mixed'),
+            'displays': displays.get(pid) or {},
             'confidence': ('confirmed' if p['how'] == 'joined by you' else 'high' if not p['provisional'] and p['slot'] else
                            'estimate' if p['slot'] else 'unresolved')}
         roster.append(entry)
@@ -1540,6 +1599,7 @@ def corrected_index(index, people, items=None):
                         for r in index.get('roster') or []]
     out['places'] = people.get('places')
     out['anonymousAliases'] = people.get('anonymous') or {}     # an anonymous track ('A-?s<segment>t<track>') -> its person
+    out['anonymousDisplays'] = anon_displays                    # ... and its place's label where it is not the person's
     out['people'] = {'version': VERSION, 'count': len(people['people']),
                      'slots': sorted({p['display'] for p in people['people'].values() if p['slot']}),
                      'substitutions': people.get('substitutions') or []}
