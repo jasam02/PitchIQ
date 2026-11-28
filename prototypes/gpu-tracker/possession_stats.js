@@ -267,7 +267,9 @@ class PossessionStatsView {
     E.zones.append(el('h3', null, 'Where each team had the ball'), E.zoneBody);
     E.turn = el('section', 'ps-card ps-turn-card');
     E.turnBody = el('div', 'ps-tables');
-    E.turn.append(el('h3', null, 'Winning and losing the ball'), E.turnBody);
+    E.turnNote = el('p', 'ps-left ps-turn-note');
+    E.turnNote.hidden = true;
+    E.turn.append(el('h3', null, 'Winning and losing the ball'), E.turnBody, E.turnNote);
     E.spells = el('section', 'ps-card ps-spells-card');
     E.spellBody = el('div', 'ps-spells');
     E.spells.append(el('h3', null, 'Possession spells'), E.spellBody);
@@ -694,24 +696,44 @@ class PossessionStatsView {
   }
 
   renderTurnovers(T) {
-    const teams = this.teamLabels(), col = this.colours();
+    // Every change of possession the record found and, when the estimate carries them, the confirmed ones: the last touch
+    // of the team that lost the ball and the first control of the team that won it both seen, within 5 s. Most changes
+    // are not confirmed (BAR-RMA 39 of 158, the amateur 18 of 94) and were shown as facts (audit ANA-11).
+    const teams = this.teamLabels(), col = this.colours(), n = (x) => (finite(x) ? x : 0);
+    const won = T.won || {}, lost = T.lost || {}, sure = (o) => (o && o.confirmed && typeof o.confirmed === 'object' ? o.confirmed : null);
+    const both = ['A', 'B'].every((k) => sure(won[k]) && sure(lost[k]));
     const table = (team) => {
-      const w = (T.won || {})[team] || {}, l = (T.lost || {})[team] || {}, n = (x) => String(finite(x) ? x : 0);
+      const w = won[team] || {}, l = lost[team] || {}, ws = sure(w) || {}, ls = sure(l) || {};
       const t = el('table', 'ps-table'), cap = el('caption'), body = el('tbody');
       t.dataset.team = team;
       cap.append(swatch(null, col[team]), textNode(teams[team]));
-      const rows = [['Ball won', n(w.total)], ['· in its attacking third', n(w.attacking)], ['· in the middle third', n(w.middle)], ['· in its own third', n(w.defensive)],
-                    ['Ball lost', n(l.total)], ['· in its own third', n(l.defensive)], ['· further up the pitch', n((l.middle || 0) + (l.attacking || 0))]];
-      for (const [name, value] of rows) {
+      const rows = [['Ball won', w.total, ws.total], ['· in its attacking third', w.attacking, ws.attacking], ['· in the middle third', w.middle, ws.middle],
+                    ['· in its own third', w.defensive, ws.defensive], ['Ball lost', l.total, ls.total], ['· in its own third', l.defensive, ls.defensive],
+                    ['· further up the pitch', n(l.middle) + n(l.attacking), n(ls.middle) + n(ls.attacking)]];
+      for (const [name, all, confirmed] of rows) {
         const tr = el('tr'), th = el('th', null, name);
         th.setAttribute('scope', 'row');
-        tr.append(th, el('td', null, value));
+        tr.append(th, el('td', null, String(n(all))));
+        if (both) tr.append(el('td', 'ps-sure', String(n(confirmed))));
         body.append(tr);
       }
-      t.append(cap, body);
+      if (both) {
+        const head = el('thead'), tr = el('tr');
+        for (const name of ['', 'All', 'Confirmed']) { const c = el('th', null, name); if (name) c.setAttribute('scope', 'col'); tr.append(c); }
+        head.append(tr);
+        t.append(cap, head, body);
+      } else t.append(cap, body);
       return t;
     };
     this.el.turnBody.replaceChildren(table('A'), table('B'));
+    const note = this.el.turnNote;
+    note.hidden = !both;
+    if (!both) { note.textContent = ''; return; }
+    const all = n(won.A.total) + n(won.B.total), confirmed = n(sure(won.A).total) + n(sure(won.B).total);
+    const what = 'Confirmed: PitchIQ saw both the last touch of the team that lost the ball and the first control of the team that won it, within 5 seconds. ';
+    note.textContent = what + (2 * confirmed < all
+      ? `Only ${confirmed} of the ${all} changes of possession are confirmed: the others are inferred from the tracking and some may not have happened, so read the All column as a rough guide.`
+      : `${confirmed} of the ${all} changes of possession are confirmed; the others are inferred from the tracking.`);
   }
 
   renderSpells(T) {

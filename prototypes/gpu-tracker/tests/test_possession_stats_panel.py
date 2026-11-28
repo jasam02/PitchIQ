@@ -379,7 +379,11 @@ function summary(s) {
                periods: {hidden: E.periods.hidden, items: kids(E.periodList).map((c) => c.textContent)},
                zones: {hidden: E.zones.hidden, text: E.zoneBody.textContent,
                        bars: find(E.zoneBody, (n) => has(n, 'ps-zone-bar')).map((b) => kids(b).map((c) => ({zone: c.dataset.zone, flex: c.style.flex || null, hidden: c.hidden})))},
-               turn: {hidden: E.turn.hidden, tables: kids(E.turnBody).map((t) => ({team: t.dataset.team, rows: kids(t.children[1]).map((tr) => kids(tr).map((c) => c.textContent))}))},
+               turn: {hidden: E.turn.hidden, note: E.turnNote ? {hidden: E.turnNote.hidden, text: E.turnNote.textContent} : null,
+                      tables: kids(E.turnBody).map((t) => {
+                        const part = (tag) => kids(t).find((c) => c.tagName === tag), rows = (p) => (p ? kids(p).map((tr) => kids(tr).map((c) => c.textContent)) : null);
+                        return {team: t.dataset.team, head: rows(part('THEAD')), rows: rows(part('TBODY'))};
+                      })},
                spells: {hidden: E.spells.hidden, text: E.spellBody.textContent, buttons: find(E.spellBody, (n) => n.tagName === 'BUTTON').map((b) => b.textContent)},
                extraHidden: E.extra.hidden},
     options: kids(s.range).map((o) => [o.value, o.textContent]), rangeValue: s.range.value, customHidden: s.custom.hidden, inputs: [s.t0.value, s.t1.value],
@@ -1135,15 +1139,29 @@ def est_shares(a, n, b, level='solid', live=600.0, resolved=.8):
             'whole': {'A': a, 'B': b, 'neither': n}, 'resolved': resolved, 'level': level, 'insufficient': False}
 
 
+def sure(defensive, middle, attacking):
+    # the confirmed changes by place, as soccer/possession_v2._turnovers stores them
+    return {'defensive': defensive, 'middle': middle, 'attacking': attacking, 'unknown': 0, 'total': defensive+middle+attacking}
+
+
+def old_turnovers(block):
+    # an estimate made before ESTIMATE_VERSION 2: no confirmed counts by place
+    out = {side: {team: {k: v for k, v in counts.items() if k != 'confirmed'} for team, counts in teams.items()}
+           for side, teams in block['turnovers'].items()}
+    return dict(block, turnovers=out)
+
+
 def est_block(a, n, b, **kw):
     return {'shares': est_shares(a, n, b, **kw),
             'territory': {'A': {'share': {'defensive': .47, 'middle': .37, 'attacking': .16}, 'placed': 900.0, 'total': 920.0},
                           'B': {'share': {'defensive': .23, 'middle': .5, 'attacking': .27}, 'placed': 1500.0, 'total': 1520.0},
                           'tilt': {'A': .233, 'B': .767}},
-            'turnovers': {'won': {'A': {'defensive': 46, 'middle': 24, 'attacking': 11, 'unknown': 0, 'total': 81, 'high': 20},
-                                  'B': {'defensive': 39, 'middle': 26, 'attacking': 12, 'unknown': 0, 'total': 77, 'high': 19}},
-                          'lost': {'A': {'defensive': 23, 'middle': 18, 'attacking': 36, 'unknown': 0, 'total': 77},
-                                   'B': {'defensive': 12, 'middle': 27, 'attacking': 42, 'unknown': 0, 'total': 81}}},
+            'turnovers': {'won': {'A': {'defensive': 46, 'middle': 24, 'attacking': 11, 'unknown': 0, 'total': 81, 'high': 20,
+                                        'confirmed': sure(12, 6, 2)},
+                                  'B': {'defensive': 39, 'middle': 26, 'attacking': 12, 'unknown': 0, 'total': 77, 'high': 19,
+                                        'confirmed': sure(10, 6, 3)}},
+                          'lost': {'A': {'defensive': 23, 'middle': 18, 'attacking': 36, 'unknown': 0, 'total': 77, 'confirmed': sure(5, 4, 10)},
+                                   'B': {'defensive': 12, 'middle': 27, 'attacking': 42, 'unknown': 0, 'total': 81, 'confirmed': sure(3, 7, 10)}}},
             'spells': {'A': {'count': 141, 'sustained': 22, 'meanSeconds': 8.2, 'longest': [{'t0': 3302.74, 't1': 3344.82, 'seconds': 42.1}]},
                        'B': {'count': 158, 'sustained': 50, 'meanSeconds': 14.3,
                              'longest': [{'t0': 1806.62, 't1': 1898.14, 'seconds': 91.5}, {'t0': 4681.46, 't1': 4755.14, 'seconds': 73.7}]}}}
@@ -1210,12 +1228,26 @@ class Estimate(unittest.TestCase):
         self.assertIn(f"{TEAMS['A']} 23%", z)
         self.assertIn(f"{TEAMS['B']} 77%", z)
         self.assertEqual([[x['zone'] for x in bar] for bar in e['zones']['bars']], [['defensive', 'middle', 'attacking']]*2)
-        rows = dict(map(tuple, e['turn']['tables'][0]['rows']))
-        self.assertEqual(rows['Ball won'], '81')
-        self.assertEqual(rows[f'{DOT} in its attacking third'], '11')
-        self.assertEqual(e['turn']['tables'][1]['rows'][-1], [f'{DOT} further up the pitch', '69'])
+        rows = {r[0]: r[1:] for r in e['turn']['tables'][0]['rows']}
+        self.assertEqual(rows['Ball won'], ['81', '20'], 'every change, and the confirmed ones (audit ANA-11)')
+        self.assertEqual(rows[f'{DOT} in its attacking third'], ['11', '2'])
+        self.assertEqual(rows['Ball lost'], ['77', '19'])
+        self.assertEqual(e['turn']['tables'][1]['rows'][-1], [f'{DOT} further up the pitch', '69', '17'])
+        self.assertEqual(e['turn']['tables'][0]['head'], [['', 'All', 'Confirmed']])
+        self.assertFalse(e['turn']['note']['hidden'])
+        self.assertIn('saw both the last touch of the team that lost the ball and the first control of the team that won it', e['turn']['note']['text'])
+        self.assertIn('Only 39 of the 158 changes of possession are confirmed', e['turn']['note']['text'], 'fewer than half: said plainly')
         self.assertEqual(e['spells']['buttons'], [f'55:03 {DOT} 42.1 s', f'30:07 {DOT} 1:32', f'78:01 {DOT} 1:14'])
         self.assertIn('Of 15 s or more', e['spells']['text'])
+
+    def test_an_estimate_without_confirmed_counts_shows_the_totals_only(self):
+        # an estimate stored before the confirmed counts (ESTIMATE_VERSION 1): two columns as before, no note
+        old = dict(ESTIMATE, match=old_turnovers(ESTIMATE['match']))
+        e = run({'answers': [{'@base': 'match', 'set': [[['estimate'], old]]}], 'steps': []}, {})[0]['first']['estimate']
+        rows = {r[0]: r[1:] for r in e['turn']['tables'][0]['rows']}
+        self.assertEqual(rows['Ball won'], ['81'])
+        self.assertIsNone(e['turn']['tables'][0]['head'])
+        self.assertTrue(e['turn']['note']['hidden'])
 
     def test_a_spell_moves_playback_to_its_start(self):
         seeks = self.out[0]['spell']['seeks']

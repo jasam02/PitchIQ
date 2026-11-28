@@ -153,6 +153,13 @@ class Estimate(unittest.TestCase):
         self.assertEqual(won['unknown'], 0)
         self.assertEqual(M['turnovers']['lost']['A']['total'], 1)
         self.assertEqual(M['turnovers']['lost']['A']['attacking'], 1, 'A lost it in its attacking third (its last touch at 86-87 m)')
+        # the confirmed changes by the same places (audit ANA-11): the one change, seen from A's last touch to B's control
+        change = rec['changes'][0] if rec.get('changes') else None
+        sure = 1 if change and change.get('confidence') == 'high' else 0
+        self.assertEqual(won['confirmed'], {'defensive': 0, 'middle': sure, 'attacking': 0, 'unknown': 0, 'total': sure})
+        self.assertEqual(won['high'], sure)
+        self.assertEqual(M['turnovers']['lost']['A']['confirmed']['attacking'], sure)
+        self.assertEqual(M['turnovers']['lost']['B']['confirmed']['total'], 0)
         spells = M['spells']
         self.assertEqual(spells['A']['count'], 1)
         self.assertGreater(spells['A']['longest'][0]['seconds'], 24.0)

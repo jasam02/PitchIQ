@@ -1255,7 +1255,7 @@ def compute(result, stoppages=None, settings=None, params=None, restarts=None):
 # BAR-RMA came out 28.6 / 4.6 / 66.9 (A / neither / B) against 30.1 / 4.8 / 65.0 named, the amateur Veo match 60.2 /
 # 6.7 / 33.1 against 60.8 / 5.9 / 33.3 (with the decoding's own rates 36.4 / 6.5 / 57.0 and 46.8 / 8.4 / 44.8). It is
 # not checked against real possession figures: an estimate, and the page says so.
-ESTIMATE_VERSION = 1
+ESTIMATE_VERSION = 2          # 2: the turnovers carry the confirmed changes by place too (audit ANA-11)
 ESTIMATE_PARAMS = {'rate_scale': 1.0}
 ESTIMATE_MIN_LIVE = 30.0      # s of in-play time a range needs for estimated percentages
 ESTIMATE_LEVELS = ((.70, 'solid'), (.45, 'rough'))   # resolved share of in-play time -> how firm the estimate is (else 'very rough')
@@ -1451,7 +1451,11 @@ def _turnovers(changes, T, x, sign, length, lo=None, hi=None):
     t = T['t']
     won = {team: [0, 0, 0, 0] for team in TEAMS}
     lost = {team: [0, 0, 0, 0] for team in TEAMS}
-    high = {team: 0 for team in TEAMS}
+    # the confirmed ones (confidence 'high': the loser's last touch and the winner's first control both seen, within
+    # 5 s, the winner's control held after it) by the same places: most changes are not confirmed (BAR-RMA 39 of 158,
+    # the amateur 18 of 94), and the page shows both counts (audit ANA-11)
+    won_sure = {team: [0, 0, 0, 0] for team in TEAMS}
+    lost_sure = {team: [0, 0, 0, 0] for team in TEAMS}
     for c in changes or ():
         winner, loser, tw = c.get('to'), c.get('from'), c.get('wonAt')
         if winner not in TEAMS or loser not in TEAMS or not _num(tw):
@@ -1459,16 +1463,18 @@ def _turnovers(changes, T, x, sign, length, lo=None, hi=None):
         if (lo is not None and tw < lo) or (hi is not None and tw >= hi):
             continue
         tl = c['lostAt'] if _num(c.get('lostAt')) else tw
-        for table, team, when in ((won, winner, tw), (lost, loser, tl)):
+        sure = c.get('confidence') == 'high'
+        for table, table_sure, team, when in ((won, won_sure, winner, tw), (lost, lost_sure, loser, tl)):
             i = int(np.clip(np.searchsorted(t, when), 0, max(0, len(t)-1)))
             z = int(_zone_of(x[i:i+1], sign[i:i+1], TEAMS.index(team), length)[0]) if len(t) else -1
             table[team][z if z >= 0 else 3] += 1
-        if c.get('confidence') == 'high':
-            high[winner] += 1
+            if sure:
+                table_sure[team][z if z >= 0 else 3] += 1
 
     def fmt(v):
         return {zn: n for zn, n in zip(ZONES+('unknown',), v)} | {'total': int(sum(v))}
-    return {'won': {k: fmt(v) | {'high': high[k]} for k, v in won.items()}, 'lost': {k: fmt(v) for k, v in lost.items()}}
+    return {'won': {k: fmt(v) | {'high': int(sum(won_sure[k])), 'confirmed': fmt(won_sure[k])} for k, v in won.items()},
+            'lost': {k: fmt(v) | {'confirmed': fmt(lost_sure[k])} for k, v in lost.items()}}
 
 
 def _spells(runs, lo=None, hi=None, top=3):
