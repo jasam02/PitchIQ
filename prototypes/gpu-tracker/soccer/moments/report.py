@@ -61,6 +61,8 @@ PATTERN_MIN, PATTERN_SPACING_S = 3, 20.0
 MAX_STRENGTHS = MAX_IMPROVEMENTS = 8
 MAX_PER_KIND, MAX_PER_PATTERN = 3, 2
 MAX_PATTERNS, MAX_KEY, MAX_MORE, MAX_TRAINING = 5, 12, 80, 3
+WON_KINDS = {'press_won', 'interception', 'tackle_won'}   # moments that say the team won the ball ...
+WON_VETO_S = 5.0            # ... are not listed when the team conceded this soon after (assemble)
 PROJECT_MAX_PX, TRAIL_S = ov.PROJECT_MAX_PX, ov.TRAIL_S
 SKILLS = {'exposed_channel': ('wide_defender_support', 'someone_back_when_attacking'),
           'rotated_to_cover': ('wide_defender_support', 'someone_back_when_attacking'),
@@ -188,9 +190,9 @@ def analyse(folder, progress=None, cache=True, rec2=None):
         # the report names people as the page shows them: the match's slots (fullmatch/intel.py), not the assembly's labels
         shown = (snap.get('people') or {}).get('people') or {}
         for p in data.people:
-            label = (shown.get(p['id']) or {}).get('display')
-            if label:
-                p['display'] = label
+            # a person without a place shows no label (never the assembly's 'A-117', which read as 'Player 117', nor its
+            # internal id 'A-P240' or an anonymous track's key: audit UIX-03)
+            p['display'] = (shown.get(p['id']) or {}).get('display') or ''
         # the coach's halftime gives the directions; the stoppages, set pieces and halftime are no open play
         from fullmatch import gamestate as gs, halftime as ht
         ht.apply_to_data(data, snap['index'], snap['halftime'])
@@ -802,6 +804,13 @@ def _people_named(value, out):
     return out
 
 
+def unnamed(person):
+    """The label of a person the match gave no place: 'A-?' (the page reads it 'Team A \u00b7 unidentified player'), never an
+    internal id."""
+    team = person.get('team')
+    return f'{team}-?' if team in ('A', 'B') else '?'
+
+
 def _labels(data, moments):
     """{person id: the label the report gives that person} for everyone its moments involve: a full match's ids
     ('A-P281') are no labels; the page shows its own label for an id first (the roster as it is now) and these when it
@@ -812,7 +821,7 @@ def _labels(data, moments):
             for pid in ids if isinstance(ids, list) else []:
                 i = data.index_of.get(pid)
                 if i is not None and pid not in out:
-                    out[pid] = data.people[i].get('display') or pid
+                    out[pid] = data.people[i].get('display') or unnamed(data.people[i])
     return out
 
 
@@ -826,6 +835,10 @@ def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', sta
     t_report = time.perf_counter()
     roles_now = {}
     eps = [dict(e) for e in eps_all if e['team'] == team and e['category'] in ('positive', 'improvement')]
+    # a ball this team won in the WON_VETO_S before it conceded: the goal says the win did not stand (BAR-RMA 40:56,
+    # Barcelona 'pressed and won it back' on Real Madrid's goal build-up; audit CVP-04)
+    conceded = [float(g['t']) for g in ((goals_section or {}).get('conceded') or []) if isinstance(g.get('t'), (int, float))]
+    eps = [e for e in eps if not (e['kind'] in WON_KINDS and any(0.0 <= t-float(e['tKey']) <= WON_VETO_S for t in conceded))]
     # Coaching Intelligence V5 (value.py): only moments with an action, its context, a consequence, words, a lesson and a
     # clear video example are featured; the rest is supporting data
     strengths, improvements, supporting, vcounts = vl.select(
@@ -844,9 +857,10 @@ def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', sta
     featured_ids = {e['id'] for e in strengths+improvements}
     good = [e for e in eps if e['reliability'] in MAIN_RELIABILITY]
     # supporting data: the action moments that passed the gate but were not chosen, then the V2 situations seen well
+    # only moments that passed the gate: the V2 situations that failed it (no action, no consequence) were listed too, and
+    # the report's only suggested positions came from them - one of them would have freed the attacker being marked
+    # (amateur 80:58; audit CVP-06, CVA-18)
     more = [e for e in supporting if e['id'] not in shown]
-    more += sorted([e for e in good if not e.get('v5') and e['id'] not in shown and not e['value']['gate']],
-                   key=lambda e: -e['score'])
     more = more[:MAX_MORE]
     moments = {}
     for e in [by_id[i] for i in sorted(shown, key=lambda i: by_id[i]['tKey'])]+more:
@@ -956,7 +970,7 @@ def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', sta
         'moreMoments': [e['id'] for e in more if e['id'] in moments], 'moments': moments,
         'metrics': metrics(engine, team), 'coverage': coverage(engine, team, eps), 'goals': goals_section,
         'matchAnalysis': match_analysis,
-        'labels': dict(_labels(data, moments), **{p: data.people[data.index_of[p]].get('display') or p
+        'labels': dict(_labels(data, moments), **{p: data.people[data.index_of[p]].get('display') or unnamed(data.people[data.index_of[p]])
                                                   for p in sorted(_people_named([goals_section, match_analysis], set()))
                                                   if p in data.index_of}),
         'counts': {'episodesAllTeams': len(eps_all), 'episodesTeam': len(eps), 'main': vcounts['passedGate'], 'more': len(more),

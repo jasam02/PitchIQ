@@ -47,7 +47,7 @@ def scene_engine(seconds=600):
 DATA, ENGINE = scene_engine()
 
 
-def empty_cols(live=3000.0):
+def empty_cols(live=600.0):   # the 600 s scene: its situations cover 10% or more of it (performance.MIN_COVERAGE)
     return {'shape': [], 'defence': [], 'balance': [], 'support': [], 'press': [], 'coord': [], 'spells': [], 'transitions': [],
             'liveSeconds': live, 'possession': {'share': .5, 'namedOfLive': .6}}
 
@@ -100,6 +100,16 @@ class BalanceTests(unittest.TestCase):
         self.assertEqual(b['status'], 'scored')
         self.assertEqual(b['confidence']['positive'], 40)
         self.assertTrue(b['examples'] and all(x['kind'] == 'positive' for x in b['examples']))
+
+    def test_a_category_judged_over_too_little_of_the_match_is_not_rated(self):
+        # audit COA-26: BAR-RMA's 'Strongest: team balance (100)' rested on 4% of the live play
+        c = empty_cols(live=3000.0)
+        c['balance'] = rows(40, lambda t, s: [t, s, 3, 1, 2, 70.0, 10])           # 120 s of 3000: 4%
+        b = cat(section(c), 'team_balance')
+        self.assertEqual((b['score'], b['status']), (None, 'not_enough_data'))
+        self.assertIn('of the live play', b['whyDetail'])
+        c['balance'] = rows(40, lambda t, s: [t, s, 3, 1, 2, 70.0, 10])
+        self.assertEqual(cat(section(empty_cols(live=600.0) | {'balance': c['balance']}), 'team_balance')['status'], 'scored')
 
     def test_repeated_exposure_rates_low(self):
         c = empty_cols()
@@ -204,7 +214,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(pf.wilson(0, 0), None)
 
     def test_the_overview_never_pads(self):
-        sec = section(empty_cols())
+        sec = section(empty_cols(live=3000.0))
         self.assertEqual(sec['overview']['strengths'], [])
         self.assertEqual(sec['overview']['priorities'], [])
         self.assertEqual(sec['overview']['text'], 'Over about 50 minutes of live play there were too few clear moments to '

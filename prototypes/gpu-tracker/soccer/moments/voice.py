@@ -174,7 +174,7 @@ class Players:
                 rec = self.engine.role(p['team'], int(pid), int(self.data.sample_at(float(t))))
             except Exception:   # noqa: BLE001 - no role is a plain reference, never a guessed one
                 rec = None
-        return Ref(p.get('team'), label=p.get('display') or p.get('id'), role=(rec or {}).get('role'),
+        return Ref(p.get('team'), label=p.get('display') or '', role=(rec or {}).get('role'),
                    role_conf=(rec or {}).get('confidence'), keeper=p.get('role') == 'GOALKEEPER', func=func, key=p.get('id'))
 
 

@@ -363,7 +363,7 @@ class MomentsReport(unittest.TestCase):
         self.assertIn('27 more moments', o['counts'])
         self.assertEqual((o['build']['state'], o['build']['button'], o['build']['disabled'], o['build']['primary']), ('ready', 'Refresh', False, False))
         self.assertIn('Up to date for this team and level', o['build']['status'])
-        self.assertIn('Previous report (team-shape checks)', sec(o, 'mSummary'))
+        self.assertNotIn('Previous report', sec(o, 'mSummary'), 'the old report fails on a full match (audit UIX-08): not offered')
 
     def test_the_chrome_of_the_moments_report(self):
         o = self.out
@@ -597,21 +597,10 @@ class MomentsStates(unittest.TestCase):
         self.assertIn('The key moments could not be read (HTTP 500)', err['build']['status'])
         self.assertEqual(err['mView'], 'moments', 'a failure is not a missing route')
 
-    def test_the_v2_report_stays_reachable_and_leads_back(self):
-        v2 = v2_answer(v2_base(), run=RUN)
-        out = run(mjob(v2=[v2], steps=[{'do': 'click', 'data': {'km': 'v2'}, 'tag': 'BUTTON', 'name': 'v2'},
-                                       {'do': 'click', 'data': {'km': 'moments'}, 'tag': 'BUTTON', 'name': 'back'}]))[0]
-        v = out['v2']
-        self.assertTrue(any(a.startswith('/api/coaching?') and f'run={RUN}' in a for a in v['asked']), 'the v2 report of the match is asked')
-        self.assertEqual([s['key'] for s in v['sections']], V2_SECTIONS, 'the v2 renderer, unchanged')
-        self.assertEqual(len(v['back']), 1)
-        self.assertIn('Key moments of the match', v['back'][0])
-        self.assertFalse(v['barHidden'])
-        self.assertEqual(v['heading'][0], 'Tactical observations from this run')
-        self.assertNotIn('km-one', v['grid'])
-        b = out['back']
-        self.assertEqual([s['key'] for s in b['sections']], SECTIONS)
-        self.assertTrue(b['barHidden'])
+    def test_the_v2_report_is_not_offered_on_a_full_match(self):
+        # the v2 engine cannot read a full match's person ids ('A-P002': a raw schema error, audit UIX-08)
+        o = run(mjob())[0]['first']
+        self.assertNotIn('team-shape checks', sec(o, 'mSummary'))
 
     def test_a_segment_run_never_asks_for_key_moments(self):
         out = run(mjob(run='20261026-101010-aaaaaa', v2=[v2_answer(v2_base())]))[0]['last']

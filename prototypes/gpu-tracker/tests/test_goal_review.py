@@ -749,5 +749,24 @@ class CorrectionTests(unittest.TestCase):
             self.assertEqual(grv.with_corrections(report, os.path.join(folder, 'none')), report)
 
 
+class WonJustBeforeTheGoal(unittest.TestCase):
+    """Audit CVP-04: 'Team B's goalkeeper won the ball' 1.5 s before Real Madrid scored (BAR-RMA 40:57) is not listed."""
+
+    def veto(self, **c):
+        import types
+        me = types.SimpleNamespace(g=types.SimpleNamespace(t_in=100.0))
+        return grv.Review._won_just_before(me, c)
+
+    def test_a_win_by_the_conceding_team_just_before_the_goal_is_vetoed(self):
+        self.assertTrue(self.veto(side='conceding', t=98.5, type='won_duel'))
+        self.assertTrue(self.veto(side='conceding', t=96.0, type='tackle', pointerKey=('action', 'won_ball')))
+
+    def test_earlier_wins_the_scorers_and_other_actions_stay(self):
+        self.assertFalse(self.veto(side='conceding', t=90.0, type='won_duel'))          # 10 s before
+        self.assertFalse(self.veto(side='scoring', t=98.5, type='won_duel'))
+        self.assertFalse(self.veto(side='conceding', t=98.5, type='run_not_tracked'))
+        self.assertFalse(self.veto(side='conceding', t=None, type='won_duel'))
+
+
 if __name__ == '__main__':
     unittest.main()

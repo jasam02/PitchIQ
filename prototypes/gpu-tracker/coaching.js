@@ -115,6 +115,8 @@ const METRICS = {width: ['Team width', 'm'], depth: ['Team depth', 'm'], hull: [
 // The page's tokens (--text, --text-2, --amber, --slate, --danger) and the board's neutral and label halo.
 const TOKENS = {text: '#F1F5F2', muted: '#9AAA9F', halo: '#07131bd9', amber: '#D9A961', slate: '#8FB3D9', danger: '#D96B6B', neutral: '#8d99a6'};
 const ID_PATTERN = /(?<![\w-])(?:[AB]-(?:\d{1,3}|\?)|GK-[A-Z0-9]{1,3})(?!\w)/g;   // ids in report text: language.ID_TOKEN, one pass
+// an internal id or an unnamed player's label: never drawn as a name (audit UIX-03: 'A-P240', 'A-?s0t260' on diagrams)
+const UNNAMED_LABEL = /^(?:[ABU]-P\d+|[AB]-\?.*|\?)$/;
 const POLL_MS = 1000;
 const NARROW = '(max-width: 1180px)';                    // the grid's one-column breakpoint: evidence goes under its finding
 
@@ -823,7 +825,7 @@ function paint(pen, spec, o) {
   // ([{polygon, label}]: the coach's own areas, drawn as a thin solid outline beside PitchIQ's)}.
   // Elements a tier may not carry are skipped (TIER_ELEMENTS), and at most ELEMENT_BUDGET of each new type are drawn.
   const els = spec && Array.isArray(spec.elements) ? spec.elements.filter(e => e && typeof e.type === 'string') : [];
-  const video = o.mode === 'video', P = (x, y) => o.toPx(x, y), labels = o.labels || new Map(), label = id => labels.get(id) || id;
+  const video = o.mode === 'video', P = (x, y) => o.toPx(x, y), labels = o.labels || new Map(), label = id => { const t = labels.get(id) || id; return UNNAMED_LABEL.test(t) ? '' : t; };
   const own = new Map(), teams = new Map(), boxes = new Map();
   for (const e of els) if (e.type === 'player' && isNum(e.x) && isNum(e.y)) { own.set(e.id, [e.x, e.y]); teams.set(e.id, e.team); }
   for (const e of els) {
@@ -4293,9 +4295,9 @@ class CoachingView {
     const row = el('div', 'km-build'), b = button('Generate key moments', 'primary', () => this.kmGenerateClick()), status = el('span', 'km-status'), bar = el('progress');
     b.dataset.km = 'generate'; status.dataset.km = 'status'; status.setAttribute('role', 'status');
     bar.max = 1; bar.value = 0; bar.hidden = true; bar.setAttribute('aria-label', 'Build progress');
-    const prev = button('Previous report (team-shape checks)', 'quiet km-prev', () => this.showV2(), 'The earlier coaching report of this match: its team-shape checks, unchanged');
-    prev.dataset.km = 'v2';
-    row.append(b, status, bar, el('span', 'cr-spacer'), prev);
+    // no 'Previous report (team-shape checks)' here any more: the v2 engine cannot read a full match's person ids
+    // ('A-P002') and showed a raw schema error (audit UIX-08); a Segment run keeps its v2 report
+    row.append(b, status, bar, el('span', 'cr-spacer'));
     this.mBuildEl = {row, button: b, status, bar};
     return row;
   }
@@ -5852,6 +5854,16 @@ class CoachingView {
   kmCategory(r, id) { return this.kmCategories(this.kmAnalysisOf(r)).find(c => c.id === id) || null; }
   kmCatTitle(c) { return typeof c.title === 'string' && c.title ? c.title : words(c.id); }
   kmCatScored(c) { return c.status !== 'not_enough_data' && isNum(c.score); }
+  kmCatSeen(c) {
+    // what a category's judgement rests on, in place of a 0-100 number and band (audit COA-03: those saturated at 85-100,
+    // a 0-4 loser read 'Excellent', and did not separate good from poor play): the clear moments that met PitchIQ's rule
+    // and how much of the live play they were judged over
+    const k = c && c.confidence && typeof c.confidence === 'object' ? c.confidence : {};
+    const parts = [];
+    if (isNum(k.positive) && isNum(k.decided) && k.decided > 0) parts.push(`${k.positive} of ${k.decided} clear moments met the rule`);
+    if (isNum(k.coverage)) parts.push(`judged over ${Math.round(100 * k.coverage)}% of the live play`);
+    return parts.join(' \u00b7 ');
+  }
   kmCatLabel(c, ma) {
     // the band's label (the report's own, else from its bands: Needs work / Inconsistent / Solid / Strong / Excellent)
     if (typeof c.label === 'string' && c.label && c.label !== 'Not enough data') return c.label;
@@ -5908,7 +5920,7 @@ class CoachingView {
         `${isNum(po.namedOfLive) ? ` (${pct(po.namedOfLive)} of the live play)` : ''}. A fact, not a score.`;
       s.append(p);
     }
-    const bands = (Array.isArray(ma.bands) ? ma.bands : []).filter(x => x && isNum(x.from) && typeof x.label === 'string').slice().sort((a, b) => a.from - b.from);
+    const bands = [];   // no bands legend: no 0-100 numbers are shown (kmCatSeen)
     if (bands.length) {
       const p = el('p', 'km-ma-bands', `Bands: ${bands.map((x, k) => `${x.label} ${x.from}\u2013${k + 1 < bands.length ? bands[k + 1].from - 1 : 100}`).join(' \u00b7 ')}.`);
       p.dataset.km = 'bands';
@@ -5927,8 +5939,7 @@ class CoachingView {
       const b = button('', 'km-ma-link', () => this.kmOpenCategory(x.category), `Open ${name} below`);
       b.dataset.category = x.category; b.dataset.km = 'open-category';
       b.append(el('span', 'km-ma-name', name));
-      if (isNum(x.score)) b.append(el('b', 'km-ma-score', String(Math.round(x.score))));
-      if (typeof x.label === 'string' && x.label) b.append(el('span', 'km-ma-label', x.label + (x.confidence === 'low' ? ', low confidence' : '')));
+      if (x.confidence === 'low') b.append(el('span', 'km-ma-label', 'low confidence'));
       li.append(b);
       if (typeof x.text === 'string' && x.text) li.append(this.para(null, x.text, 'km-ma-text'));
       if (typeof x.pointer === 'string' && x.pointer) li.append(this.para('Pointer.', x.pointer, 'km-ma-text'));
@@ -5942,20 +5953,16 @@ class CoachingView {
     // is not enough data), the score, the label and "Low confidence"; its one-line summary; click, Enter or Space opens its
     // evidence. The bar is a meter (role, values and a text with the score and the label), never a control.
     const id = c.id, key = `cat|${id}`, title = this.kmCatTitle(c), scored = this.kmCatScored(c), low = c.status === 'low_confidence';
-    const wrap = el('div', 'km-cat'), row = el('div', 'km-cat-row'), head = el('span', 'km-cat-t', title), bar = el('span', 'km-meter' + (scored ? '' : ' none'));
+    const wrap = el('div', 'km-cat'), row = el('div', 'km-cat-row'), head = el('span', 'km-cat-t', title), bar = el('span', 'km-meter none');
     const body = el('div', 'km-cat-body'), score = el('span', 'km-cat-score'), label = el('span', 'km-cat-label'), chev = el('span', 'km-cat-chev');
     wrap.dataset.category = id; wrap.dataset.status = typeof c.status === 'string' ? c.status : ''; wrap.id = `km-cat-${id}`;
     body.id = `km-cat-b-${id}`; body.dataset.km = 'category-body';
     head.dataset.km = 'toggle'; head.setAttribute('role', 'button'); head.setAttribute('tabindex', '0'); head.setAttribute('aria-controls', body.id);
     chev.setAttribute('aria-hidden', 'true');
     if (scored) {
-      const v = Math.max(0, Math.min(100, Math.round(c.score))), name = this.kmCatLabel(c, ma), mark = el('i', 'km-meter-mark'), text = `${v} out of 100, ${name}${low ? ', low confidence' : ''}`;
-      bar.setAttribute('role', 'meter'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100'); bar.setAttribute('aria-valuenow', String(v));
-      bar.setAttribute('aria-valuetext', text); bar.setAttribute('aria-label', `${title}: ${text}`);
-      mark.style.left = `${v}%`;
-      bar.append(mark);
-      score.textContent = String(v);
-      label.append(el('span', null, name));
+      // no 0-100 number, marker or band (kmCatSeen): what the judgement rests on
+      bar.setAttribute('aria-hidden', 'true');
+      label.append(el('span', 'km-cat-seen', this.kmCatSeen(c)));
       if (low) { const tag = el('span', 'km-cat-low', 'Low confidence'); tag.title = 'Fewer decided situations than PitchIQ needs for a firm rating, or a wide range: read it as a first indication.'; label.append(tag); }
     } else {
       bar.setAttribute('aria-hidden', 'true');
@@ -6062,7 +6069,8 @@ class CoachingView {
     if (!x) return null;
     const ev = x.evidence, lab = t => plainLabels(t, this.labels), fps = isNum(ev.fps) && ev.fps > 0 ? ev.fps : this.fps(), good = x.kind === 'positive';
     const key = isNum(ev.time) ? ev.time : x.t, seek = isNum(ev.seek) ? ev.seek : Number.isInteger(ev.frame) ? (ev.frame + .5) / fps : key, w = kmSpan(ev.window) || {t0: key - 3, t1: key + 2};
-    const scored = this.kmCatScored(c), rating = scored ? `Rated ${Math.round(c.score)}${this.kmCatLabel(c, this.kmAnalysisOf(r)) ? `, ${this.kmCatLabel(c, this.kmAnalysisOf(r))}` : ''}${c.status === 'low_confidence' ? ' (low confidence)' : ''}.` : 'Not enough data to rate.';
+    const seen = this.kmCatSeen(c), scored = this.kmCatScored(c);
+    const rating = scored ? `${seen ? seen[0].toUpperCase() + seen.slice(1) : 'Judged'}${c.status === 'low_confidence' ? ' (low confidence)' : ''}.` : 'Not enough data to judge.';
     const rule = c.rubric && typeof c.rubric === 'object' && typeof c.rubric.rule === 'string' ? c.rubric.rule : '';
     const out = {moment: `ma-${c.id}`, start: 'leadup', seek, time: key, fps, view: ev.tier === 'image' ? 'board' : this.momentView === 'board' ? 'board' : 'tracking',
                  focus: (Array.isArray(ev.players) ? ev.players : []).filter(p => typeof p === 'string'),
@@ -6072,7 +6080,7 @@ class CoachingView {
                  chip: {title: lab(this.kmCatTitle(c)), finding: lab(typeof x.text === 'string' ? x.text : ''), badge: good ? 'Positive' : 'Concern', kind: good ? 'positive' : 'improvement',
                         when: typeof x.clock === 'string' && x.clock ? x.clock : mmss(x.t), team: this.kmTeamLabel(r.team === 'B' ? 'B' : 'A'),
                         counter: ex.length > 1 ? `${k + 1} of ${ex.length}` : '', prev: k > 0, next: k < ex.length - 1, note: '',
-                        details: [['Rating.', rating]].concat(rule ? [['Rule.', lab(rule)]] : [])}};
+                        details: [['Judged.', rating]].concat(rule ? [['Rule.', lab(rule)]] : [])}};
     if (Number.isInteger(ev.frame)) out.frame = ev.frame;
     return out;
   }

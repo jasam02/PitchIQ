@@ -62,11 +62,14 @@ PRESS_FROM_S = 1.0          # pressure after a loss counts from this long after 
 OBSERVED_MIN_S = .4         # a spell possession v2 observed (not only inferred) this long can be judged a cheap loss
 NEAR_GOAL_M = 25.0          # the ball nearer its goal than this: players in the penalty area, not goal-side, count
 REST_BEHIND_M = 5.0         # a rest defender is this far or more behind the ball
-RUBRIC_VERSION = '1'
+RUBRIC_VERSION = '2'         # 2: no rating for a category seen in less than MIN_COVERAGE of the live play; no numbers in the
+                            # overview's words
 STEP = 5                    # every 5th sample: one a second
 JOIN_S, SITUATION_MAX_S = 2.0, 10.0
 MIN_DECIDED, CONFIDENT_DECIDED = 12, 30
 MIN_ELIGIBLE_S = 30.0
+MIN_COVERAGE = .10          # a positional category judged over less than this share of the live play is not rated: BAR-RMA's
+                            # 'Strongest: team balance (100)' rested on 4% of it, the amateur's 'Excellent' ones on 1% (audit COA-26)
 WIDE_INTERVAL = 30.0
 WILSON_Z = 1.2816           # 80%
 EXAMPLE_SPACING_S = 60.0
@@ -1465,8 +1468,8 @@ def _metrics(cat, cols, samples, band):
     return out
 
 
-def _confidence(decided, interval, eligible_s):
-    if decided < MIN_DECIDED or eligible_s < MIN_ELIGIBLE_S:
+def _confidence(decided, interval, eligible_s, coverage=None):
+    if decided < MIN_DECIDED or eligible_s < MIN_ELIGIBLE_S or (coverage is not None and coverage < MIN_COVERAGE):
         return 'not_enough_data'
     if decided < CONFIDENT_DECIDED or (interval and interval[1]-interval[0] > WIDE_INTERVAL):
         return 'low_confidence'
@@ -1485,7 +1488,8 @@ def rate(cat, cols, band, live_s):
     decided = len(pos)+len(con)
     eligible_s = float(len(samples)) if not event else float(sum(1 for _ in samples))*5.0
     interval = wilson(len(pos), decided)
-    status = _confidence(decided, interval, eligible_s)
+    coverage = round(eligible_s/max(1.0, live_s), 3) if not event else None
+    status = _confidence(decided, interval, eligible_s, coverage)
     score = round(100*wp/(wp+wc)) if status != 'not_enough_data' and wp+wc > 0 else None
     if score is None:
         status = 'not_enough_data'
@@ -1493,7 +1497,7 @@ def rate(cat, cols, band, live_s):
             'counts': {'eligible': len(sits), 'positive': len(pos), 'concern': len(con), 'neutral': len(neu), 'decided': decided,
                        'samples': len(samples)},
             'interval': interval, 'eligibleSeconds': eligible_s,
-            'coverage': round(eligible_s/max(1.0, live_s), 3) if not event else None}
+            'coverage': coverage, 'thin': coverage is not None and coverage < MIN_COVERAGE}
 
 
 # ---------------------------------------------------------------- the section
@@ -1577,7 +1581,10 @@ def analyse(engine, scan_out, team, prof, eps=(), goals_section=None, names=None
         c = res['counts']
         words = _category_words(cat, title, res, band, tw, ow, pos_ex, con_ex, clock, cols)
         goal_pos, goal_con = _goal_lines(cat, goals_section, names, clock, kinds, tw, ow)
-        if res['status'] == 'not_enough_data':
+        if res['status'] == 'not_enough_data' and res.get('thin'):
+            detail = (f"Judged over only {100*res['coverage']:.0f}% of the live play (at least {100*MIN_COVERAGE:.0f}% is needed): "
+                      "no rating is given.")
+        elif res['status'] == 'not_enough_data':
             detail = (f"Only {c['decided']} situation{'s' if c['decided'] != 1 else ''} could be judged with enough of the team in "
                       f"view (at least {MIN_DECIDED} are needed): no rating is given.")
         else:
@@ -1626,9 +1633,9 @@ def _overview(cats, band, team_word, live_s, cols):
     lines.append(f"{team_word}: about {minutes:.0f} minutes of live play reviewed; {len(rated)} of {len(cats)} categories had enough "
                  f"reliable situations to rate.")
     if strengths:
-        lines.append('Strongest: ' + ', '.join(f"{c['title'].lower()} ({c['score']})" for c in strengths[:2]) + '.')
+        lines.append('Strongest: ' + ', '.join(c['title'].lower() for c in strengths[:2]) + '.')
     if priorities:
-        lines.append('Most to work on: ' + ', '.join(f"{c['title'].lower()} ({c['score']})" for c in priorities[:2]) + '.')
+        lines.append('Most to work on: ' + ', '.join(c['title'].lower() for c in priorities[:2]) + '.')
     missing = [c['title'].lower() for c in cats if c['score'] is None]
     if missing:
         lines.append('Not rated (too little reliable data): ' + ', '.join(missing) + '.')
@@ -1647,7 +1654,8 @@ def _overview(cats, band, team_word, live_s, cols):
             words.append(f"{team}'s {titles(low)} rating{'s rest' if len(low) > 1 else ' rests'} on only a few clear moments, so "
                          f"treat {'them' if len(low) > 1 else 'it'} as a first impression.")
         words.append(f"The main {'areas' if len(work) > 1 else 'area'} for {team} to work on {'are' if len(work) > 1 else 'is'} "
-                     f"{titles(work)}." if work else f"No rated part of {team}'s game stood out as a clear weakness.")
+                     f"{titles(work)}." if work else f"PitchIQ's rules found no clear weakness in what they could measure; goals, "
+                     "chances and set pieces are not part of these judgements.")
         if missing:
             words.append(f"There were too few clear moments to judge {team}'s {_and(missing, 'or')}.")
 

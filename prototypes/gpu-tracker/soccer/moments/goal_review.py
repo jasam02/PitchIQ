@@ -93,6 +93,8 @@ DISTINCT_S = 1.5
 PAIR_S = 1.2               # the two sides of one event are this close in time
 PAIR_LONG_S = 2.5          # ... or this close for a known pair (a loose ball touched, then won)
 CAUSE_AROUND_S = 2.0       # an action this close to the sequence's start is its cause candidate
+WON_VETO_S = 5.0              # a ball won by the conceding team this soon before the goal is not listed: the goal says the
+                              # win did not stand (audit CVP-04)
 MIN_SCORE = .3
 FINISH_SCORE = .2          # the finish or a scoring-team positive is added under MIN_SCORE when there is room
 BREAKDOWN_S = 2.5          # two errors of one player this close are one breakdown (one moment)
@@ -463,8 +465,23 @@ class Review:
         c.update(kw)
         if c['tKey'] is None:
             c['tKey'] = c['t']
+        if self._won_just_before(c):
+            return c                       # not listed (WON_VETO_S)
         self.cands.append(c)
         return c
+
+    def _won_just_before(self, c):
+        """A ball 'won' by the conceding team in the WON_VETO_S before the goal went in: the goal says the win did not
+        stand (BAR-RMA 40:57: 'Team B's goalkeeper won the ball', 1.5 s before Real Madrid scored; audit CVP-04)."""
+        if c.get('side') != 'conceding' or c.get('t') is None:
+            return False
+        key = c.get('pointerKey') or (None, None)
+        won = 'won' in str(c.get('type') or '') or (isinstance(key, (list, tuple)) and len(key) > 1 and key[1] in ('won_ball', 'interception'))
+        try:
+            gap = float(self.g.t_in)-float(c['t'])
+        except (TypeError, ValueError, AttributeError):
+            return False
+        return won and 0.0 <= gap <= WON_VETO_S
 
     def _phase_of(self, t):
         for ph in self.st.phases:

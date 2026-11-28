@@ -336,6 +336,15 @@ def first(root, cls=None, tag=None, **kw):
     return found[0]
 
 
+def seen_text(c):
+    # coaching.js kmCatSeen: the clear moments that met the rule and how much of the live play they were judged over
+    k = c['confidence']
+    parts = [f"{k['positive']} of {k['decided']} clear moments met the rule"] if k.get('decided') else []
+    if k.get('coverage') is not None:
+        parts.append(f"judged over {int(100*k['coverage']+.5)}% of the live play")
+    return ' · '.join(parts)
+
+
 def section(out, key):
     return next(n for n in els(out['main']) if data(n, 'section') == key)
 
@@ -818,11 +827,12 @@ class FullMatchAnalysis(unittest.TestCase):
         self.assertEqual(text(st['k'][0]), 'Top strengths')
         self.assertEqual(text(pr['k'][0]), 'Improvement priorities')
         self.assertEqual([data(b, 'category') for b in by(st, km='open-category')], [x['category'] for x in self.ma['overview']['strengths']])
-        self.assertEqual([text(b) for b in by(pr, km='open-category')], ['Ball control59Inconsistent'])
+        want = [x['title']+('low confidence' if x.get('confidence') == 'low' else '') for x in self.ma['overview']['priorities']]
+        self.assertEqual([text(b) for b in by(pr, km='open-category')], want, 'no 0-100 number or band (audit COA-03)')
         self.assertIn('Pointer. ' + self.ma['overview']['priorities'][0]['pointer'], text(pr))
         self.assertEqual(text(first(s, km='possession')),
                          'Possession: Team A (white) had the ball 37% of the time PitchIQ could name a team on it (39% of the live play). A fact, not a score.')
-        self.assertEqual(text(first(s, km='bands')), f'Bands: Needs work 0{DASH}39 {DOT} Inconsistent 40{DASH}59 {DOT} Solid 60{DASH}74 {DOT} Strong 75{DASH}89 {DOT} Excellent 90{DASH}100.')
+        self.assertEqual(by(s, km='bands'), [], 'no bands legend: no 0-100 numbers are shown')
         self.assertEqual([data(c, 'category') for c in by(s, 'km-cat')], [c['id'] for c in self.ma['categories']])
         self.assertEqual(len(self.ma['categories']), 8)
 
@@ -844,16 +854,13 @@ class FullMatchAnalysis(unittest.TestCase):
                     self.assertIsNone(attr(meter, 'role'))
                     self.assertEqual(attr(meter, 'aria-hidden'), 'true')
                     continue
-                v = round(c['score'])
-                self.assertEqual(text(score), str(v))
-                self.assertEqual(first(meter, 'km-meter-mark')['s'], {'left': f'{v}%'}, 'the marker at the score')
-                self.assertEqual({k: attr(meter, k) for k in ('role', 'aria-valuemin', 'aria-valuemax', 'aria-valuenow')},
-                                 {'role': 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': str(v)})
+                # no 0-100 number, marker or band (audit COA-03): what the judgement rests on, in words
+                self.assertEqual(text(score), '', 'no number')
+                self.assertEqual(by(meter, 'km-meter-mark'), [], 'no marker')
+                self.assertIsNone(attr(meter, 'role'))
+                self.assertEqual(attr(meter, 'aria-hidden'), 'true')
                 low = c['status'] == 'low_confidence'
-                want = f"{v} out of 100, {c['label']}{', low confidence' if low else ''}"
-                self.assertEqual(attr(meter, 'aria-valuetext'), want)
-                self.assertEqual(attr(meter, 'aria-label'), f"{c['title']}: {want}", 'score and label in words, not colour only')
-                self.assertEqual(text(label), c['label'] + ('Low confidence' if low else ''))
+                self.assertEqual(text(label), seen_text(c) + ('Low confidence' if low else ''))
                 self.assertEqual(len(by(label, 'km-cat-low')), 1 if low else 0)
         self.assertEqual(els(s, lambda n: n['t'] in ('INPUT', 'PROGRESS')), [], 'a read-only bar, never an input')
         self.assertEqual(els(s, lambda n: attr(n, 'role') == 'slider'), [])
@@ -956,7 +963,8 @@ class FullMatchAnalysis(unittest.TestCase):
                 self.assertEqual((w['tier'], w['follow'], w['focus']), (ev['tier'], ev['follow'], ev['players']))
                 self.assertEqual((w['chip']['title'], w['chip']['finding'], w['chip']['when'], w['chip']['counter']), ('Ball control', e['text'], e['clock'], f'{k + 1} of 6'))
                 self.assertEqual(w['chip']['badge'], 'Positive' if e['kind'] == 'positive' else 'Concern')
-                self.assertEqual(w['chip']['details'][0], ['Rating.', 'Rated 59, Inconsistent.'])
+                seen = seen_text(c)
+                self.assertEqual(w['chip']['details'][0], ['Judged.', seen[0].upper()+seen[1:]+('.' if c['status'] != 'low_confidence' else ' (low confidence).')])
         self.assertEqual(c['examples'][0]['t'], 247.89)
         self.assertNotEqual(c['examples'][0]['evidence']['window']['key'], c['examples'][0]['evidence']['time'], 'the key time a frame or two from the frame shown')
 
