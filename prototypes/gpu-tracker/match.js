@@ -1597,6 +1597,7 @@ function correctionsDrawer(box) {
 const INTEL_POLL_MS = 2000;   // the match state while it is made
 const THUMB_PX = 14;          // the range thumb's width (index.html .transport input[type=range]): its centre travels inset by half of it
 const NUDGE_PCT = .8;         // large markers closer than this (% of the timeline) stand a few pixels apart
+const GOAL_LEAD_S = 3;        // a goal's marker pauses this long before the ball crossed the line: Play shows the finish
 const SCORE_PX = 28;          // a goal's running score stands above it when the previous score label is this far away (px) ...
 const SCORE_PCT = 3;          // ... or this far (% of the timeline) while the lane's width is not known
 const PANELS_MS = 600;      // the panels get the match again this long after the last event correction
@@ -1884,7 +1885,7 @@ function markerKey(ev, b) {
   if (j >= 0 && list[j]) { rove(list[j]); list[j].focus(); }
 }
 function markerSeek(m, e) {
-  seekTo(e.t);
+  seekTo(e.type === 'GOAL' ? Math.max(0, e.t - GOAL_LEAD_S) : e.t);
   // the drawer's row, when the drawer shows it
   const row = mi.rows.get(String(e.id));
   let open = false;

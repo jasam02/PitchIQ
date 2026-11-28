@@ -63,7 +63,8 @@ import numpy as np
 
 from soccer.moments import goals as goal_rules
 
-VERSION = 6   # 6: a kick-off is also taken when play resumes slowly after its layout (kick_offs)
+VERSION = 7   # 6: a kick-off is also taken when play resumes slowly after its layout (kick_offs); 7: the goal time is
+              # the ball's first arrival at the line in its last stay at that goal (_goal_time)
 STATES =('IN_PLAY', 'POSSIBLE_STOPPAGE', 'OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'NON_MATCH_FOOTAGE', 'UNKNOWN')
 EVENTS = ('GOAL', 'CORNER_KICK', 'GOAL_KICK', 'THROW_IN', 'FREE_KICK', 'PENALTY_KICK', 'KICK_OFF', 'SUBSTITUTION',
           'FOUL_OR_WHISTLE_STOPPAGE', 'OTHER_STOPPAGE', 'UNKNOWN_RESTART')
@@ -101,6 +102,8 @@ STILL_S = 1.0
 GOAL_MOUTH_M = 4.0            # m of the goal line (the ball's own error and the calibration's)
 GOAL_WIDE_M = 1.5             # m beyond a post
 MOUTH_GAP_S = .3              # samples of the ball in a goal mouth this close together are one spell (it sits in the net)
+AWAY_M = 8.0                  # the ball seen this far or farther in front of a goal line for AWAY_S or longer: play went
+AWAY_S = 1.0                  # on elsewhere, so an earlier stay of the ball in that goal mouth was another attack
 LINE_NEAR_M = 1.5             # the spell's first sample this close to the goal line, or past it: when the ball went in
 STRIKE_MS = 12.0              # the ball this fast or faster towards that goal line, from STRIKE_WITHIN_M of it or closer,
 STRIKE_WITHIN_M = 35.0        # in the STRIKE_LOOK_S before its last sight in the goal mouth: the strike that went in (the
@@ -605,19 +608,34 @@ def _position(data, frag_id, at):
 
 
 def _goal_time(F, mouth, k, gx):
-    """When the goal went in: the earliest of the last sight of the ball in the goal mouth (mouth[k]: often still in the
-    net seconds later), the start of that spell in the mouth (its first sample within LINE_NEAR_M of the line or past
-    it) and the line crossing worked out from the ball's last fast move towards that goal (STRIKE_MS)."""
+    """When the goal went in. mouth[k] is the last sight of the ball in that goal mouth (often still in the net, or
+    among false sightings, seconds later). Back from it over that end's sightings in the mouth while play did not go on
+    elsewhere in between (the ball seen AWAY_M or farther in front of that goal line for AWAY_S or longer): the ball's
+    stay at that goal. The goal is the ball's FIRST arrival at the line in that stay (within LINE_NEAR_M of it or past
+    it; later arrivals are the ball moving in the net and noise), or the line crossing worked out from a fast move
+    towards that goal just before it (STRIKE_MS), whichever is earlier; the stay's first sight when the ball was never
+    seen at the line. (Version 6 walked back only over sightings MOUTH_GAP_S apart and looked for the strike before the
+    LAST sight: a ball seen in the net on and off for seconds put 4 of 7 goals 5-9 s late.)"""
+    sign = 1.0 if gx > 0 else -1.0                 # x grows towards the right goal
+
+    def front(i):
+        return sign*(gx-float(F.ball[i][0]))      # m in front of that goal line (negative: past it, in the net)
+
     t_last = float(F.t[mouth[k]])
     j = k
-    while j > 0 and F.t[mouth[j]]-F.t[mouth[j-1]] <= MOUTH_GAP_S:
+    while j > 0:
+        prev = mouth[j-1]
+        if (float(F.ball[prev][0]) < F.L/2) != (gx < F.L/2):
+            break                                   # the other goal mouth
+        between = [i for i in F.window(F.t[prev], F.t[mouth[j]]) if F.ball_ok[i]]
+        if between and _runs(np.array([front(i) > AWAY_M for i in between]), F.t[between], AWAY_S):
+            break                                   # play went on elsewhere: an earlier stay was another attack
         j -= 1
-    sign = 1.0 if gx > 0 else -1.0                 # x grows towards the right goal
-    spell = mouth[j:k+1]
-    near = [i for i in spell if sign*(gx-float(F.ball[i][0])) <= LINE_NEAR_M]
-    t_spell = float(F.t[near[0] if near else spell[0]])
-    t_cross = t_last
-    idx = [i for i in F.window(t_last-STRIKE_LOOK_S, t_last+.01) if F.ball_ok[i]]
+    t_first = float(F.t[mouth[j]])
+    entry = next((i for i in F.window(t_first-.01, t_last+.01) if F.ball_ok[i] and front(i) <= LINE_NEAR_M), None)
+    t_in = float(F.t[entry]) if entry is not None else t_first
+    t_cross = t_in
+    idx = [i for i in F.window(t_in-STRIKE_LOOK_S, t_in+.01) if F.ball_ok[i]]
     for a, b in zip(idx, idx[1:]):
         dt = float(F.t[b]-F.t[a])
         if not 0 < dt <= .45:
@@ -626,7 +644,7 @@ def _goal_time(F, mouth, k, gx):
         v = sign*(xb-xa)/dt
         if v >= STRIKE_MS and sign*(gx-xa) <= STRIKE_WITHIN_M:
             t_cross = float(F.t[b])+max(0.0, sign*(gx-xb))/v
-    return min(t_last, t_spell, t_cross)
+    return min(t_in, t_cross)
 
 
 def _goal_before(F, st, kick, kteam, periods, lay0, weak=False, side=None, floor=None):

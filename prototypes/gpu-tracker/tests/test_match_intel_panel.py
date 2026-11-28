@@ -606,9 +606,11 @@ class Transport(unittest.TestCase):
         self.assertEqual(hover, [f'00:40 {DOT} Possible stoppage', 'Players walking, the ball not dead', 'Uncertain: worth a look'], 'the range shows the time and state under the pointer')
 
     def test_a_click_seeks_through_the_playback_controller(self):
+        # a goal's marker pauses GOAL_LEAD_S (3 s) before the ball crossed the line, so Play shows the finish
         c = self.base['clicked']
-        self.assertEqual(c['seeks'], [BY_ID['goal-5080']['t']])
-        self.assertEqual(c['video'], {'t': BY_ID['goal-5080']['t'], 'paused': True})
+        lead = round(BY_ID['goal-5080']['t']-3, 2)
+        self.assertEqual([round(t, 2) for t in c['seeks']], [lead])
+        self.assertEqual({'t': round(c['video']['t'], 2), 'paused': c['video']['paused']}, {'t': lead, 'paused': True})
         self.assertIsNone(c['tip'], 'the tooltip goes')
 
     def test_the_arrow_keys_move_along_the_markers(self):

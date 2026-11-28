@@ -225,6 +225,50 @@ class Goals(unittest.TestCase):
         self.assertAlmostEqual(goal[0]['t'], 69.0, delta=.25)
         self.assertTrue(any(e.startswith('it went in at about 69 s') for e in goal[0]['evidence']), goal[0]['evidence'])
 
+    def lost(self, m, t0, t1):
+        s = m.scene
+        s.ball[s.k(t0):s.k(t1)] = np.nan
+        s.ball_state[s.k(t0):s.k(t1)] = 0
+
+    def test_a_ball_seen_on_and_off_in_the_net_is_timed_from_its_first_arrival(self):
+        # in at 69 s, then seen in the net on and off for six seconds with a lost spell and a short false sighting far
+        # away in between (BAR-RMA 63:09 and 89:29, amateur 16:41 / 69:25 / 78:26: version 6 put them 5-9 s late)
+        m = match(seconds=160.0)
+        S.live(m, 10, 68)
+        S.ball_path(m, 66, 68, (60.0, 34.0), (80.0, 34.0))
+        S.ball_path(m, 68, 69, (80.0, 34.0), (105.0, 34.0))
+        S.ball_at(m, 69, 70, 105.6, 34.4)
+        self.lost(m, 70, 71)
+        S.ball_at(m, 71, 71.4, 60.0, 10.0)                           # a false sighting, shorter than AWAY_S
+        S.ball_at(m, 71.4, 75, 105.4, 34.6)
+        S.live(m, 70, 78, speed=3.5)
+        S.kickoff_layout(m, 88, 100, 'B')
+        S.live(m, 100, 160)
+        S.dead(m, 72, 99, 'stoppage', 'B')
+        r, _, _ = S.state_of(m)
+        goal = events(r, 'GOAL')
+        self.assertEqual(len(goal), 1)
+        self.assertAlmostEqual(goal[0]['t'], 69.0, delta=.3)
+
+    def test_an_earlier_stay_in_the_goal_mouth_before_play_elsewhere_is_not_the_goal(self):
+        # a shot saved on the line at 40 s, the ball cleared and played up the pitch, then the goal at 69 s
+        m = match(seconds=160.0)
+        S.live(m, 10, 68)
+        S.ball_path(m, 38, 40, (80.0, 34.0), (104.8, 34.0))
+        S.ball_at(m, 40, 41, 104.0, 33.0)
+        S.ball_path(m, 41, 45, (104.0, 33.0), (60.0, 30.0))           # cleared: far from that goal for seconds
+        S.ball_path(m, 66, 68, (60.0, 34.0), (80.0, 34.0))
+        S.ball_path(m, 68, 69, (80.0, 34.0), (105.0, 34.0))
+        S.ball_at(m, 69, 73, 105.5, 34.5)
+        S.live(m, 70, 78, speed=3.5)
+        S.kickoff_layout(m, 88, 100, 'B')
+        S.live(m, 100, 160)
+        S.dead(m, 72, 99, 'stoppage', 'B')
+        r, _, _ = S.state_of(m)
+        goal = events(r, 'GOAL')
+        self.assertEqual(len(goal), 1)
+        self.assertAlmostEqual(goal[0]['t'], 69.0, delta=.3)
+
     def penalty_after_a_goal_kick(self, penalty=True):
         # the ball in the right goal mouth (a goal kick) at 60 s, the restart at 70 s and 10 s of play (too short for the
         # 'play went on' run), the foul at 80 s; the penalty set 108-115 s and scored, the ball never seen in the net
