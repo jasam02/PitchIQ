@@ -83,7 +83,9 @@ SAMPLE_S = .2
 LOSS_HOLD_S = 1.5          # the opponents kept the tracked ball this long after winning it ...
 KEPT_NEAR_M = 1.5          # ... one of them the nearest person to it and this close ...
 KEPT_MIN_SEEN = 3          # ... on two thirds of its tracked samples, at least this many of them
-TOUCH_BACK_S = 3.0         # the free team-mate on the ball (KEPT_NEAR_M) from the press until this long after the loss
+TOUCH_BACK_S = 3.0         # the free team-mate on the ball (TOUCH_NEAR_M) from the press until this long after the loss
+TOUCH_NEAR_M = 2.0         # ... the tracked ball this close to them (amateur B 35:20.8: passed to the 'free' player, 1.7 m by
+                           #     the positions; a free player this close to the ball is contesting it, not free)
 PASSER_NEAR_M = 3.0        # the free team-mate this close to the previous passer as the pass left: that passer
 # an unrewarded run's consequence is the lane it opened: the geometry alone (behind, between two defenders, between the
 # lines) is no measured consequence and stays under the gate (audit COA-06: 78 of BAR-RMA's 106 unrewarded runs never
@@ -466,7 +468,7 @@ def _unused_doubt(A, team, c, q, tr, s):
     last = min(d.samples-1, d.sample_at(t_lost+TOUCH_BACK_S))
     for k in range(s, last+1):
         b, p = A.ball(k), A.pos(q, k)
-        if b is not None and p is not None and math.hypot(b[0]-p[0], b[1]-p[1]) <= KEPT_NEAR_M:
+        if b is not None and p is not None and math.hypot(b[0]-p[0], b[1]-p[1]) <= TOUCH_NEAR_M:
             return 'teammate_on_the_ball'           # the option was used after all (the spells missed it), or won back by them
     seen = kept = 0
     for k in range(d.sample_at(t_lost), min(d.samples-1, d.sample_at(t_lost+LOSS_HOLD_S))+1):
