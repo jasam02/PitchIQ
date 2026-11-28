@@ -126,6 +126,19 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(len(h.starts(1)), 2)
         self.assertEqual(h.manifest.entry(1)['attempts'], 2)
 
+    @mock.patch.object(sch, 'HANG_S', .5)
+    def test_a_silent_worker_is_killed_and_its_segment_retried(self):
+        # audit REL-10: a busy worker that stops reporting was waited for forever
+        h = Harness(outcomes={'1': ['hang']})
+        s = h.scheduler(2)
+        s.start()
+        run_to_end(self, s)
+        self.assertEqual(h.manifest.data['state'], 'complete')
+        self.assertEqual(len(h.starts(1)), 2)
+        log = (h.manifest.folder/'logs'/'scheduler.log').read_text(encoding='utf-8')
+        self.assertIn('sent nothing for', log)
+        self.assertIsInstance(sch.keep_awake(False), bool)   # the sleep request: a no-op where it does not exist
+
     def test_a_worker_that_dies_is_replaced_and_its_segment_retried(self):
         h = Harness(outcomes={'2': ['crash']})
         s = h.scheduler(2)

@@ -6,7 +6,7 @@ SCRIPT.json: {"delay": seconds per job, "startup": "ok" | "fail", "outcomes": {"
 "chunkOutcomes": {"<discovery chunk>": ["error", "ok"], ...}, "chunkDelay": seconds}.
 Each attempt of a segment takes the next outcome from its list (then "ok"): ok (a verified artifact like the real
 worker's: result.json covering the processed frames, kept compressed as result.json.gz, identities.json,
-registration.json, segment.json last, renamed into place), error, oom, crash (the process dies mid-job), slow (ok after a long delay, cancellable). Every job start and end
+registration.json, segment.json last, renamed into place), error, oom, crash (the process dies mid-job), slow (ok after a long delay, cancellable), hang (silent for a long while, then ok). Every job start and end
 is appended to the script's journal (journal.jsonl next to it, under a lock the processes share: fullmatch_journal.py),
 so a test can count runs and check concurrency. A
 discovery job ({"kind": "discover"}) writes rows for its sampled frames (no anchors) to the job's file, like the real
@@ -112,6 +112,11 @@ while not gone.is_set():
         continue
     what = outcome(job['index'])
     note(event='start', segment=job['index'], outcome=what, calibrations=[c['time'] for c in job['config'].get('calibrations') or []])
+    if what == 'hang':
+        # a stuck job: nothing is sent for a long while (the scheduler's HANG_S check kills the process)
+        hang_until = time.time()+float(script.get('delay', .1))*60
+        while time.time() < hang_until and not cancel.is_set():
+            time.sleep(.05)
     delay = float(script.get('delay', .1))*(30 if what == 'slow' else 1)
     deadline = time.time()+delay
     while time.time() < deadline and not cancel.is_set():

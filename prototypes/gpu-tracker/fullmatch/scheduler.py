@@ -54,6 +54,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_ATTEMPTS = 3
 MAX_RESTARTS = 8
 READY_TIMEOUT_S = 600.0     # a worker that has not loaded its models by then is killed and replaced
+HANG_S = 1200.0             # a busy worker that sends nothing for this long (a stuck decoder or CUDA call) is killed and
+                            # its job retried; a segment's longest quiet stage takes minutes (audit REL-10)
 STAGGER_S = 3.0
 RESOURCE_EVERY_S = 5.0
 UNSAFE_HOLD_S = 30.0
@@ -86,6 +88,17 @@ def thread_environment(threads):
     return env
 
 
+def keep_awake(on):
+    """Ask Windows not to idle-sleep while a match runs (ES_CONTINUOUS | ES_SYSTEM_REQUIRED, on the calling thread; off
+    again with on=False). True when it was set; a no-op elsewhere. Unattended 3-4 h runs could be suspended by sleep
+    (audit REL-10)."""
+    try:
+        import ctypes
+        return bool(ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x00000001 if on else 0)))
+    except (AttributeError, OSError):
+        return False
+
+
 class Worker:
     """One worker process and the thread reading its messages into the scheduler's event queue."""
 
@@ -105,6 +118,7 @@ class Worker:
         self.job = None              # segment index (or discovery chunk) of the running job
         self.job_kind = None         # 'segment' or 'discover'
         self.job_started = None
+        self.last_heard = time.time()   # the last message from the process (the scheduler's hang check)
         self.progress = {}
         self.retire = False
         threading.Thread(target=self._read, name=f'match-worker-{number}', daemon=True).start()
@@ -260,6 +274,14 @@ class MatchScheduler:
 
     # ---- the loop -----------------------------------------------------------------------------------------------
     def _loop(self):
+        awake = keep_awake(True)   # no idle sleep while the match runs (this thread lives as long as it does)
+        try:
+            self._run_loop()
+        finally:
+            if awake:
+                keep_awake(False)
+
+    def _run_loop(self):
         try:
             if self.before_start is not None:
                 self.before_start()
@@ -274,6 +296,7 @@ class MatchScheduler:
                 if now-self.last_resource >= RESOURCE_EVERY_S:
                     self._check_resources(now)
                 self._check_starting(now)
+                self._check_silent(now)
                 with self.lock:
                     mode = self.mode
                     busy = [w for w in self.workers if w.state == 'busy']
@@ -349,6 +372,15 @@ class MatchScheduler:
         self.last_light = time.time()
         self._log(f'light worker {number} started (pid {worker.pid})')
 
+    def _check_silent(self, now):
+        # a busy worker that has said nothing for HANG_S: killed, so that its exit retries the job (it waited forever)
+        with self.lock:
+            for w in self.workers:
+                if w.state == 'busy' and now-w.last_heard > HANG_S:
+                    self._log(f'worker {w.number} sent nothing for {now-w.last_heard:.0f} s on its job: killed, the job is retried')
+                    w.last_heard = now
+                    w.kill()
+
     def _check_starting(self, now):
         with self.lock:
             for w in self.workers:
@@ -374,6 +406,7 @@ class MatchScheduler:
                     self.queue.appendleft(index)
                     continue
                 w.state, w.job, w.job_kind, w.job_started, w.progress = 'busy', index, 'segment', time.time(), {}
+                w.last_heard = time.time()
                 entry = self.manifest.entry(index)
                 self.manifest.update_segment(index, state='running', attempts=entry['attempts']+1, worker=w.number,
                                              startedAt=mf.now(), error=None)
@@ -474,6 +507,7 @@ class MatchScheduler:
                 self.chunks.appendleft(k)
                 continue
             w.state, w.job, w.job_kind, w.job_started, w.progress = 'busy', k, 'discover', time.time(), {}
+            w.last_heard = time.time()
             entry.update(state='running', attempts=entry['attempts']+1, worker=w.number)
         self.manifest.save()
 
@@ -633,6 +667,7 @@ class MatchScheduler:
     def _handle(self, worker, message):
         kind = message.get('type')
         with self.lock:
+            worker.last_heard = time.time()
             if kind == 'ready':
                 worker.state, worker.info = 'idle', message
                 self._log(f"worker {worker.number} ready in {message.get('loadSeconds')} s")
