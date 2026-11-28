@@ -420,11 +420,13 @@ class TacticalView {
   }
   updateStatus() {
     if (!this.status) return;
-    const tl = this.timeline, c = tl && tl.calibratedFrames ? this.drawnCounts() : null;
+    // the sample counts only with 'Debug positions' on ('94894 observed and 2673 estimated samples' was debug text in
+    // the coach's view, audit UIX-13)
+    const tl = this.timeline, c = tl && tl.calibratedFrames ? this.drawnCounts() : null, debug = this.showDebug();
     this.status.textContent = !tl ? '' : !tl.calibratedFrames ? 'No pitch coordinates in this result.' :
       `Pitch calibrated on ${Math.round(100 * tl.calibratedFrames / Math.max(1, tl.frames))}% of frames · ${c.identities} players with positions` +
-      (c.hasTimeline ? ` · ${c.observed} observed and ${c.estimated} estimated samples` : '') +
-      (c.anonymous ? ` · ${c.anonymous} observations of unidentified people shown as hollow rings` : '') +
+      (debug && c.hasTimeline ? ` · ${c.observed} observed and ${c.estimated} estimated samples` : '') +
+      (debug && c.anonymous ? ` · ${c.anonymous} observations of unidentified people shown as hollow rings` : '') +
       ` · ball placed on ${Math.round(100 * tl.ballFrames / Math.max(1, tl.frames))}% of frames`;
   }
 

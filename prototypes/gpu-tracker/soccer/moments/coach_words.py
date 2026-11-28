@@ -508,18 +508,11 @@ def details(ep):
     out = []
     if parts:
         out.append(vc.cap('; '.join(parts))+'.')
+    # the share of the area in view only: the focus player's height on the video in pixels and the internal decision
+    # class ('decision: good success') were debug text in the coach's view (audit UIX-13)
     v = g('viewShare')
-    val = ep.get('value') or {}
-    tail = []
     if v is not None:
-        tail.append(f'{float(v)*100:.0f}% of the area in view')
-    if val.get('videoPx'):
-        tail.append(f"focus player {val['videoPx']:.0f} px tall on the video")
-    dec = ep.get('decision') or {}
-    if dec.get('class'):
-        tail.append('decision: '+dec['class'].replace('_', ' '))
-    if tail:
-        out.append(vc.cap('; '.join(tail))+'.')
+        out.append(vc.cap(f'{float(v)*100:.0f}% of the area in view')+'.')
     return out
 
 

@@ -650,8 +650,11 @@ function stage() {
   if (!m) return null;
   if (!m.segs || m.current < 0) return {text: 'Loading match data', hero: 'Opening the full match…'};
   if (m.owner < 0) return {text: gapText(m, video.currentTime).split(' · ')[0], hero: 'Full match'};
-  const period = ((m.index.periods || [])[m.segs[m.owner].period] || {}).name;
-  return {text: `Segment ${m.owner + 1} of ${m.segs.length}`, hero: `Full match${period && period !== 'match' ? ` · ${period}` : ''}`};
+  // the period, not the processing segment ('SEGMENT 11 OF 34' was debug text in the coach's view, audit UIX-13): the
+  // segment stays in the tooltip
+  const period = ((m.index.periods || [])[m.segs[m.owner].period] || {}).name, named = period && period !== 'match';
+  return {text: named ? period[0].toUpperCase() + period.slice(1) : 'Full match', hero: `Full match${named ? ` · ${period}` : ''}`,
+          detail: `Segment ${m.owner + 1} of ${m.segs.length}`};
 }
 function span() {
   const m = player;
@@ -1019,7 +1022,6 @@ function swap(m, k, why) {
   const view = m.views.get(k);
   if (!view) return false;
   const prep = m.prepared.get(k), ready = !!prep && prep.view === view && prep.gen === m.ctxGen && boardTakesTimeline();
-  console.time('match view swap');
   const t0 = performance.now();
   result = view;
   if (ready) {
@@ -1036,7 +1038,6 @@ function swap(m, k, why) {
   if (callPage('coachMarkRebase') !== true) clearCoachMark();   // a key moment being watched stays (its key frame is looked up in this view)
   m.current = k;
   const ms = performance.now() - t0;
-  console.timeEnd('match view swap');
   if (!ready && tactical.timeline) m.prepared.set(k, {view, gen: m.ctxGen, timeline: tactical.timeline, presence, pitchIndex, ms: Math.round(ms)});   // a swap back is light
   m.swaps.push({segment: k, ms: Math.round(ms * 100) / 100, prepared: ready, why: why || 'cut', at: Math.round(video.currentTime * 100) / 100});
   if (m.swaps.length > 200) m.swaps.shift();

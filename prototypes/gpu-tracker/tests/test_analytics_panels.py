@@ -102,7 +102,11 @@ async function shape(job) {
   view.setActive(true);
   await settle();
   const out = {asked};
-  for (const tab of ['width', 'line', 'formation']) { view.setTab(tab); await settle(); out[tab] = status.textContent; }
+  // per tab the insight panel's rows apart from its closed 'Data quality' section (details), and that section
+  const split = (n) => { const q = (n.children || []).find((c) => c.tagName === 'details');
+                         return {main: (n.children || []).filter((c) => c !== q).map(text).filter(Boolean).join(' '), quality: q ? text(q) : null, open: q ? !!q.open : null}; };
+  out.insight = {};
+  for (const tab of ['width', 'line', 'formation']) { view.setTab(tab); await settle(); out[tab] = status.textContent; out.insight[tab] = split(insights); }
   out.formationPanel = text(insights); out.notice = notice.textContent; out.underHidden = under.hidden; out.timelineHidden = timeline.hidden;
   return out;
 }
@@ -451,6 +455,28 @@ class RegistrationNote(unittest.TestCase):
             self.assertIn('100%', self.medium_shape[tab])
             self.assertNotIn(NOTE, self.high_shape[tab], tab)
         self.assertTrue(any(url.startswith('/api/team-shape/snapshot?') for url in self.medium_shape['asked']))
+
+
+class DataQuality(unittest.TestCase):
+    """The registration and identity shares and the reliable / measured time sit under a closed 'Data quality' section
+    at the end of the team-shape insights, not among the coach's rows (audit UIX-13)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.out, = run(shape_job(.9))
+
+    def test_the_technical_rows_are_under_data_quality(self):
+        width, line = self.out['insight']['width'], self.out['insight']['line']
+        self.assertIn('Average width', width['main'])
+        for tab, row in (('width', 'Reliable time'), ('line', 'Measured time')):
+            panel = self.out['insight'][tab]
+            self.assertIsNotNone(panel['quality'], tab)
+            self.assertTrue(panel['quality'].startswith('Data quality'), panel['quality'])
+            self.assertIn(row, panel['quality'])
+            self.assertNotIn(row, panel['main'])
+            self.assertNotIn('Snapshot confidence', panel['main'])
+            self.assertFalse(panel['open'], 'closed by default')
+        self.assertIn('Defends', line['main'])
 
 
 if __name__ == '__main__':

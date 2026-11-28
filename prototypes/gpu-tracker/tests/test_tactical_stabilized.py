@@ -106,6 +106,9 @@ function compare(job) {
   const noMark = (log) => { const out = []; for (const c of log) { if (c[0] === 'fillText' && c[1] === '?') { out.splice(out.length - 4, 4); continue; } out.push(c); } return out; };
   b.states.forEach((r) => { r.log = noMark(r.log); });
   b.status = String(b.status).replace('shown as ?', 'shown as hollow rings');
+  // Since 2026-11-28 the sample counts are on the line only with Debug positions on (audit UIX-13): taken out of the
+  // baseline's line when the job leaves it off.
+  if (!job.a.debug) b.status = String(b.status).replace(/ \u00b7 \d+ observed and \d+ estimated samples/, '').replace(/ \u00b7 \d+ observations of unidentified people shown as hollow rings/, '');
   const cut = (log) => { if (!job.prefix) return log; const i = log.findIndex((c) => c[0] === 'fillRect' && c[1] === 6 && c[2] === 6); return i < 0 ? log : log.slice(0, i); };
   const strip = (s) => job.prefix ? {time: s.time, frame: s.frame, calibrated: s.calibrated, players: s.players, ball: s.ball} : s;
   let states = 0, logs = 0, calls = 0, first = null;
@@ -126,7 +129,7 @@ function lazy(job) {
   const canvas = () => ({clientWidth: 960, width: 0, height: 0, getContext: () => recorder([])});
   for (let v = 0; v < 2; v++) { const panel = T.create({canvas: canvas(), controls: {}}); panel.load(job.result, job.info); panel.drawPitch(panel.geometry()); }
   const panels = reads, status = {textContent: ''};
-  const board = T.create({canvas: canvas(), controls: {}, status});
+  const board = T.create({canvas: canvas(), controls: job.debug ? {debug: {checked: true, addEventListener() {}}} : {}, status});
   board.load(job.result, job.info);
   const drawn = job.times.map((t) => board.render(t).players.length);
   return {panels, board: reads - panels, same: board.timeline.stable === board.timeline.stable, drawn, status: status.textContent};
@@ -577,19 +580,23 @@ class StabilizedBoardTests(unittest.TestCase):
         self.assertEqual(out['status'][0], out['status'][1])   # the status line counts the raw positions it draws
 
     def test_status_line_counts_what_is_drawn(self):
-        default, raw, both, plain = run(view_job(self.result, [1.0]), view_job(self.result, [1.0], debug=True, mode='raw'),
-                                        view_job(self.result, [1.0], debug=True, mode='both'), view_job(self.plain, [1.0]))
-        self.assertIn(self.drawn_counts(), default['status'])
-        for out in (default, both):
-            self.assertEqual(out['status'], default['statusLoaded'])
+        default, stable, raw, both, plain = run(view_job(self.result, [1.0]), view_job(self.result, [1.0], debug=True),
+                                                view_job(self.result, [1.0], debug=True, mode='raw'),
+                                                view_job(self.result, [1.0], debug=True, mode='both'), view_job(self.plain, [1.0], debug=True))
+        # Debug positions off: no sample counts on the line (audit UIX-13), the players with positions still
+        self.assertIn('3 players with positions', default['status'])
+        self.assertNotIn('observed and', default['status'])
+        self.assertNotIn('hollow rings', default['status'])
+        self.assertIn(self.drawn_counts(), stable['status'])
+        self.assertEqual(both['status'], stable['status'])   # 'both' draws the stabilized ones and counts them
         # The raw positions drawn: the raw timeline's counts, the status line of the view without the block.
         self.assertEqual(raw['status'], plain['status'])
-        self.assertNotEqual(raw['status'], default['status'])
-        self.assertEqual(raw['statusLoaded'], default['status'])   # before Debug positions turned on: the stabilized ones
+        self.assertNotEqual(raw['status'], stable['status'])
+        self.assertEqual(raw['statusLoaded'], default['status'])   # before Debug positions turned on: the line without counts
 
     def test_stable_tracks_are_built_only_for_a_view_that_draws_them(self):
         times = TIMES[::10]
-        out, = run({'kind': 'lazy', 'tactical': TACTICAL, 'result': self.result, 'info': INFO, 'times': times})
+        out, = run({'kind': 'lazy', 'tactical': TACTICAL, 'result': self.result, 'info': INFO, 'times': times, 'debug': True})
         # The analytics and team-shape panels load a timeline for the pitch: the block's identities are never read.
         self.assertEqual(out['panels'], 0)
         self.assertEqual(out['board'], 1)   # the board reads them once, for its status line and every render after it

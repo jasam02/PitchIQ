@@ -372,7 +372,6 @@ class AnalyticsView {
         rows.push(['Distance observed', each((tr) => `${Math.round(tr.metres).toLocaleString()} m`)],
                   ['Gaps (not drawn)', each((tr) => String(tr.breaks.length))]);
       } else if (this.tab === 'trail' && d.trail) rows.push(['Observed segments', String(d.trail.segments.length)], ['Distance observed', `${d.trail.metres} m`], ['Gaps (not drawn)', `${d.trail.breaks.length} · ${seconds(d.trail.unseenSeconds)} unseen`]);
-      if (dropped) rows.push(['Samples excluded', dropped.toLocaleString()]);
       // Player Identity V2: how this player was put together from the tracker's fragments, and a confirmed shirt number
       const idt = d.player.identity;
       if (idt && typeof idt === 'object') {
@@ -400,7 +399,8 @@ class AnalyticsView {
       notes.push(`${this.tab === 'average' && d.averagesQuality ? `Of the drawn players' observed time, ${share}` : `${share} of this observed time`} comes from positions the pitch registration places with only medium confidence (not high), so these positions are less certain.`);
     }
     if (this.tab === 'average' && d.average && d.average.position) notes.push('An average is a summary of the observed positions, not a place the player stood.');
-    if (dropped) notes.push('Excluded samples had an untrusted registration, lay off the pitch or had the feet unseen.');
+    // said in words, without the count of samples (audit UIX-13: 'Samples excluded 1,341' was debug text)
+    if (dropped) notes.push('Some positions were left out: PitchIQ could not place them on the pitch reliably.');
     this.setStatus(notes.join(' '));
     this.setNotice(!cov.samples ? 'Not enough observed positions for this player.' : '');
   }

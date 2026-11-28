@@ -647,6 +647,13 @@ class TeamShapeView {
     sub.append(sw, document.createTextNode(`${what} · ${clock(d.range.t0)}–${clock(d.range.t1)}`));
     panel.append(head, sub);
     const row = (label, value, low) => { const kv = el('div', 'kv'); const b = el('b', low ? 'low' : '', value); kv.append(el('span', '', label), b); panel.append(kv); return kv; };
+    // the registration and identity shares and the reliable / measured time: under a closed 'Data quality' at the end
+    // (they were debug text in the coach's view, audit UIX-13)
+    const quality = el('details', 'an-quality');
+    quality.append(el('summary', '', 'Data quality'));
+    quality.open = !!this.qualityOpen;                                             // kept open across redraws once opened
+    quality.addEventListener('toggle', () => { this.qualityOpen = quality.open; });
+    const tech = (label, value, low) => { const kv = el('div', 'kv'); kv.append(el('span', '', label), el('b', low ? 'low' : '', value)); quality.append(kv); return kv; };
     const notes = [];
     if (d.range.note === 'reversed' || this.range().reversed) notes.push('The custom range was given end first; it is shown from the earlier time.');
     if (d.range.note === 'clipped') notes.push(`The custom range reaches beyond the analysed segment; it is shown within ${clock(d.range.segment[0])}–${clock(d.range.segment[1])}.`);
@@ -664,10 +671,10 @@ class TeamShapeView {
         row(`Snapshot ${clockTenth(s.t)} width`, wd.width ? `${wd.widthStatus === 'partial' ? '≥ ' : ''}${this.metresText(wd.width.metres, est)}` : '–', weak);
         row(`Snapshot depth`, wd.depth ? `${wd.depthStatus === 'partial' ? '≥ ' : ''}${this.metresText(wd.depth.metres, est)}` : '–', wd.depthStatus === 'partial' || wd.depthStatus === 'estimated');
         row('Snapshot coverage', `${wd.observed}/${wd.expected} observed${wd.estimated ? ` + ${wd.estimated} estimated` : ''} · ${STATUS_TEXT[wd.widthStatus] || wd.widthStatus}`, wd.widthStatus !== 'complete' && wd.widthStatus !== 'reliable');
-        if (wd.geometric !== null && wd.geometric !== undefined) row('Snapshot confidence', `registration ${pct(wd.geometric)} · identity ≥ ${pct(wd.identity)}`, wd.identity < .5);
+        if (wd.geometric !== null && wd.geometric !== undefined) tech('Snapshot confidence', `registration ${pct(wd.geometric)} · identity ≥ ${pct(wd.identity)}`, wd.identity < .5);
         if (wd.robustWidth !== undefined && wd.robustWidth !== null) row('Central spread (10–90%)', `${wd.robustWidth.toFixed(1)} × ${wd.robustDepth.toFixed(1)}${m}`);
       }
-      row('Reliable time', pct(w.reliableShare || 0), (w.reliableShare || 0) < .5);
+      tech('Reliable time', pct(w.reliableShare || 0), (w.reliableShare || 0) < .5);
       if (this.other && this.other.widthDepth && this.other.team !== team) {
         const o = this.other.widthDepth;
         panel.append(el('h3', '', `Team ${this.other.team}, same range`));
@@ -696,9 +703,9 @@ class TeamShapeView {
         if (line.deepest !== undefined) row('Snapshot deepest', `${line.status === 'partial' ? '≤ ' : ''}${this.metresText(line.deepest, est)}`, line.status === 'partial');
         if (line.quality) row('Line quality', `${QUALITY_TEXT[line.quality]} · spread ${line.spread.toFixed(1)}${m}`, line.quality !== 'coherent');
         if (line.defenders) row('Defensive unit', `${line.measured}/${line.unit} measured · ${SOURCE_TEXT[line.source] || line.source}`, line.status !== 'complete' || line.source !== 'formation');
-        if (line.geometric !== null && line.geometric !== undefined) row('Snapshot confidence', `registration ${pct(line.geometric)} · identity ≥ ${pct(line.identity)}`, line.identity < .5);
+        if (line.geometric !== null && line.geometric !== undefined) tech('Snapshot confidence', `registration ${pct(line.geometric)} · identity ≥ ${pct(line.identity)}`, line.identity < .5);
       }
-      row('Measured time', pct(ls.measuredShare || 0), (ls.measuredShare || 0) < .5);
+      tech('Measured time', pct(ls.measuredShare || 0), (ls.measuredShare || 0) < .5);
       row('Context', 'Positional (possession not available)');
       if (ls.measuredShare > 0 && !ls.deepest) notes.push('No sample of this range had every defender measured, so the deepest defender is not summarised.');
       if ((ls.estimatedShare || 0) > 0) notes.push(`${pct(ls.estimatedShare)} of the time the line stood mostly on estimated defenders; it is shown faded and is not summarised.`);
@@ -745,6 +752,7 @@ class TeamShapeView {
     const q = d.quality;
     if (q && q.mostlyMedium) notes.push(`${pct(q.medium)} of the observed positions' time comes from positions the pitch registration places with only medium confidence (not high), so these measurements are less certain.`);
     if (est) notes.push(`The pitch size was not measured: metres assume a ${d.pitch.length} × ${d.pitch.width} m pitch.`);
+    if (quality.children.length > 1) panel.append(quality);
     this.setStatus(notes.join(' '));
   }
 
