@@ -33,6 +33,23 @@ class WhichDetector(unittest.TestCase):
             self.assertEqual(pipeline.player_model_path({'playerModel': path}), Path(path))
 
 
+class MissingModels(unittest.TestCase):
+    """pipeline.missing_models: the model files the settings turn on that are not on this computer (the server refuses
+    such a run, audit REL-06)."""
+
+    def test_it_names_what_is_not_installed(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/'players.pt'
+            with mock.patch.object(pipeline, 'PLAYER_MODEL', path):
+                self.assertEqual(pipeline.missing_models({'playerModel': True}), [f'the player model ({path})'])
+                path.write_bytes(b'x')
+                self.assertEqual(pipeline.missing_models({'playerModel': True}), [])
+        self.assertEqual(pipeline.missing_models({'ballModel': 'models/no_such_model.pt'}),
+                         ['the ball model (models/no_such_model.pt)'])
+        self.assertEqual(pipeline.missing_models({}), [])
+        self.assertEqual(pipeline.missing_models({'playerModel': False, 'ballModel': False}), [])
+
+
 class TheSettingTravels(unittest.TestCase):
     def test_the_command_line_and_the_segment_jobs_carry_it(self):
         config = run_segment.build_config({}, 0, 10, player_model='models/players.pt')

@@ -99,7 +99,8 @@ def parse_periods(body, meta):
 
 def register(app, context):
     """context: 'video' () -> the open server.Video or None; 'single_busy' () -> a Segment run is processing;
-    'validate' (payload, meta) -> clean run settings (server.validate); 'release_models', 'preload_models' (); 'runs'
+    'validate' (payload, meta) -> clean run settings (server.validate); 'check_models' (settings) raises ValueError when
+    a model they turn on is not installed (server.refuse_missing_models, optional); 'release_models', 'preload_models' (); 'runs'
     the runs folder; 'seeds' (video) -> the corrections' remembered people (or None); 'read_only' (optional): a view-only
     server (the demo) that changes no manifest. Sets context['match_busy']."""
     lock = threading.RLock()
@@ -738,6 +739,8 @@ def register(app, context):
                 problem = manifest.compatible(v.key, v.meta['frames'], v.meta['fps'], manifest.data['settings'])
                 if problem:
                     raise ValueError(f'This match cannot be resumed: {problem}.')
+                if context.get('check_models'):
+                    context['check_models'](manifest.data['settings'])   # its models must still be here (audit REL-06)
                 if manifest.data['state'] == 'complete':
                     raise ValueError('This match is already complete.')
                 snap = system.snapshot()

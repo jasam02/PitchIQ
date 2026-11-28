@@ -63,6 +63,7 @@ def load_server(root):
     pipeline.ROOT, pipeline.metadata, pipeline.run = root, metadata, run
     pipeline.RESOURCES = types.SimpleNamespace(load=lambda *a: None, release=lambda: None)
     pipeline.gpu_info = lambda: {'name': 'test', 'torch': '-', 'cuda': '-', 'memoryGB': 0}
+    pipeline.missing_models = lambda config: []   # every model installed (server.refuse_missing_models)
     download = types.ModuleType('download_model')
     download.get_model = lambda: None
     saved = {k: sys.modules.get(k) for k in ('pipeline', 'download_model')}
@@ -221,6 +222,23 @@ class MatchRoutes(unittest.TestCase):
         overview = self.s.get('/api/match').get_json()
         self.assertEqual(overview['resumable']['matchId'], match_id)
         self.assertEqual(self.s.post('/api/match/resume', {'matchId': match_id}).status_code, 200)
+        self.s.wait_state({'complete'})
+
+    def test_a_match_whose_model_is_gone_is_not_resumed(self):
+        # a model the match's settings turn on, no longer installed: the resume is refused, not run on a weaker model (REL-06)
+        self.s.script.write_text(json.dumps({'delay': .1, 'outcomes': {'1': ['slow']}}), encoding='utf-8')
+        match_id = self.s.post('/api/match/start', dict(BODY, workers=1)).get_json()['matchId']
+        journal = self.s.root/'journal.jsonl'
+        deadline = time.time()+30
+        while time.time() < deadline and not (journal.exists() and '"segment": 1' in journal.read_text(encoding='utf-8')):
+            time.sleep(.05)
+        self.assertEqual(self.s.post('/api/match/stop', {}).status_code, 200)
+        self.s.wait_state({'stopped'})
+        with mock.patch.object(self.s.server, 'missing_models', lambda settings: ['the ball model (models/ballnet.pt)']):
+            r = self.s.post('/api/match/resume', {'matchId': match_id})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('The ball model (models/ballnet.pt) is not installed', r.get_json()['error'])
+        self.assertEqual(self.s.post('/api/match/resume', {'matchId': match_id}).status_code, 200)   # installed again
         self.s.wait_state({'complete'})
 
     def test_pause_and_resume(self):

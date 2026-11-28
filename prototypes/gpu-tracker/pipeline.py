@@ -974,6 +974,29 @@ def ballnet_file(config):
     return path if path.is_absolute() else ROOT/path
 
 
+def missing_models(config):
+    """The model files the settings turn on (playerModel, ballModel) that are not on this computer, in words ('the
+    player model (models/players.pt)'), or []. A run with one missing used to carry on with the default detector or the
+    older ball path, with only a progress line (audit REL-06): the server refuses such a run instead."""
+    out = []
+    choice = config.get('playerModel')
+    if choice and player_model_path(config) is None:
+        path = PLAYER_MODEL if choice is True or choice in ('auto', 'on', 'true') else Path(str(choice))
+        out.append(f'the player model ({_shown_path(path)})')
+    path = ballnet_file(config)
+    if path is not None and not path.is_file():
+        out.append(f'the ball model ({_shown_path(path)})')
+    return out
+
+
+def _shown_path(path):
+    path = Path(path)
+    try:
+        return path.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def ballnet_path(config):
     """The ball model file a run uses (ballnet_file), when the file exists and a CUDA GPU is present; else None (the
     final ball path is ball_path.py's, as before)."""

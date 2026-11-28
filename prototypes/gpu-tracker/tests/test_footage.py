@@ -34,6 +34,7 @@ def load_server(root):
     pipeline.ROOT, pipeline.RESOURCES = Path(root), types.SimpleNamespace(load=lambda *a: None)
     pipeline.metadata, pipeline.run = (lambda path: dict(META)), (lambda *a, **k: None)
     pipeline.gpu_info = lambda: {'name': 'test', 'torch': '-', 'cuda': '-', 'memoryGB': 0}
+    pipeline.missing_models = lambda config: []   # every model installed (server.refuse_missing_models)
     download = types.ModuleType('download_model')
     download.get_model = lambda: None
     saved = {k: sys.modules.get(k) for k in ('pipeline', 'download_model')}
@@ -49,6 +50,25 @@ def load_server(root):
             else:
                 sys.modules[k] = v
     return module
+
+
+class MissingModels(unittest.TestCase):
+    """A footage choice whose model file is not on this computer is refused: the run used to carry on quietly with the
+    default detector or the older ball path (audit REL-06)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.server = load_server(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_missing_model_refuses_the_run(self):
+        self.server.missing_models = lambda config: ['the player model (models/players.pt)'] if config.get('playerModel') else []
+        with self.assertRaises(ValueError) as caught:
+            self.server.validate({'footage': 'singleCamera'}, META)
+        self.assertTrue(str(caught.exception).startswith('The player model (models/players.pt) is not installed'), caught.exception)
+        self.assertEqual(self.server.validate({'footage': 'broadcast'}, META)['footage'], 'broadcast')   # its models are here
 
 
 class Choices(unittest.TestCase):

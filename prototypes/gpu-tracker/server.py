@@ -20,7 +20,7 @@ import footage
 import home
 from download_model import get_model
 from fullmatch import routes as match_routes
-from pipeline import RESOURCES, ROOT, gpu_info, metadata, run
+from pipeline import RESOURCES, ROOT, gpu_info, metadata, missing_models, run
 from soccer import analytics, calibration, team_shape
 
 
@@ -56,6 +56,18 @@ def _number(payload, key, default, low, high, message):
     if not math.isfinite(value) or not low <= value <= high:
         raise ValueError(message)
     return value
+
+
+def refuse_missing_models(settings):
+    """ValueError when a model the settings turn on is not on this computer (pipeline.missing_models): the run would
+    quietly use a weaker one (audit REL-06)."""
+    missing = missing_models(settings)
+    if missing:
+        names, one = ' and '.join(missing), len(missing) == 1
+        it = 'it' if one else 'them'
+        raise ValueError(f"{names[0].upper()}{names[1:]} {'is' if one else 'are'} not installed on this computer, and the "
+                         f'footage chosen needs {it}: without {it} the analysis would quietly use a weaker model. Install '
+                         'the PitchIQ models, or choose the other footage.')
 
 
 def validate(payload, meta):
@@ -132,6 +144,7 @@ def validate(payload, meta):
             # The ball model (soccer/ballnet.py): BallNet finds the ball on every frame and replaces the final ball path
             # (pipeline.finalize_ballnet). Stored only when on, so runs without it keep exactly their old settings and results.
             settings['ballModel'] = True
+    refuse_missing_models(settings)
     if 'detectBatch' in payload:
         # Frames per whole-frame detector call on the prefetch worker; the page does not set it (pipeline.DETECT_BATCH applies).
         settings['detectBatch'] = int(_number(payload, 'detectBatch', 1, 1, 16, 'Detector batch must be between 1 and 16 frames.'))
@@ -1945,6 +1958,7 @@ def main():
     # Full Match Mode (fullmatch/routes.py): its own routes, the shared GPU guard, and a stop when the server exits.
     match = match_routes.register(app, {'video': lambda: active['video'], 'single_busy': lambda: state.get('state') == 'running',
                                         'validate': validate, 'release_models': release_models, 'preload_models': preload_models,
+                                        'check_models': refuse_missing_models,
                                         'runs': ROOT/'runs', 'root': ROOT, 'read_only': args.demo,
                                         'seeds': lambda v: corrections.seed_state(None, corrections.load(v.directory))})
     import atexit

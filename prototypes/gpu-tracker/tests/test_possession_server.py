@@ -61,6 +61,7 @@ def load_server(root, gate):
     pipeline = types.ModuleType('pipeline')
     pipeline.ROOT, pipeline.RESOURCES, pipeline.metadata, pipeline.run = root, types.SimpleNamespace(load=lambda *a: None), metadata, run
     pipeline.gpu_info = lambda: {'name': 'test', 'torch': '-', 'cuda': '-', 'memoryGB': 0}
+    pipeline.missing_models = lambda config: []   # every model installed (server.refuse_missing_models)
     download = types.ModuleType('download_model')
     download.get_model = lambda: None
     saved = {k: sys.modules.get(k) for k in ('pipeline', 'download_model')}
