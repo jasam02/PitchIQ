@@ -236,6 +236,18 @@ DEMO_POST_OK = ('/api/match/intel/build', '/api/possession2/build', '/api/coachi
 DEMO_REFUSED = 'This is a view-only demo: nothing can be uploaded, analysed or changed here.'
 
 
+def port_in_use(port, host='127.0.0.1'):
+    """True when something already answers on host:port: another PitchIQ (or another program). A second server would
+    otherwise load the models again, mark the first one's running match 'stopped' and share the port with it (waitress
+    sets SO_REUSEADDR), splitting the page's requests between the two (audit REL-31)."""
+    import socket
+    try:
+        with socket.create_connection((host, int(port)), timeout=.5):
+            return True
+    except OSError:
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--video', help='Optional: open this video at start. Videos can also be uploaded in the page.')
@@ -250,6 +262,10 @@ def main():
     args = parser.parse_args()
     if args.demo and not args.video:
         parser.error('--demo needs --video (the match the demo shows).')
+    if port_in_use(args.port):
+        print(f'PitchIQ (or another program) is already running at http://127.0.0.1:{args.port}: open that page, or stop it '
+              f'first (another port: --port).', flush=True)
+        raise SystemExit(2)
     gpu = gpu_info()
     if not args.demo:
         preload_models()
