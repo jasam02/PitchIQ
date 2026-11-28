@@ -53,6 +53,15 @@ const clockTenth = t => `${clock(t)}.${Math.floor((t * 10) % 10)}`;
 const noOpenPlay = s => `No open play measured at ${clockTenth(s.t)} (a stoppage, or the camera away from the pitch): team shape is measured in open play only` +
   (Number.isFinite(s.nextObserved) ? `; the next measured moment is ${clockTenth(s.nextObserved)}.` : '.');
 const pct = v => `${Math.round(v * 100)}%`;
+// An average width or depth needs enough of the team in view: 10% of the range and 5 minutes (half the range when shorter)
+// of reliable time. The amateur's 'Average width 32.4 m' rested on 12 s (audit ANA-09).
+const AVG_MIN_SHARE = .10, AVG_MIN_S = 300;
+const avgNeeds = range => Math.min(AVG_MIN_S, Math.max(0, range.t1 - range.t0) / 2);
+const avgEnough = (agg, range) => {
+  if (!agg || agg.mean === null || agg.mean === undefined) return false;
+  const secs = Number.isFinite(agg.reliableSeconds) ? agg.reliableSeconds : (agg.reliableShare || 0) * Math.max(0, range.t1 - range.t0);
+  return (agg.reliableShare || 0) >= AVG_MIN_SHARE && secs >= avgNeeds(range);
+};
 const num = v => (v === null || v === undefined ? '–' : v.toFixed(1));
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
@@ -665,11 +674,16 @@ class TeamShapeView {
     if (change && change.from !== null && change.from !== undefined) notes.push(`From ${clock(change.from)} the team plays with ${change.outfield} outfield players (set by you).`);
     if (this.tab === 'width') {
       const w = d.widthDepth.width, dp = d.widthDepth.depth, wd = s && s.widthDepth;
-      row('Average width', this.metresText(w.mean, est));
-      row('Average depth', this.metresText(dp.mean, est));
-      row('Median width · depth', `${num(w.median)} · ${num(dp.median)}${m}`);
-      row('Width range', w.min === null ? '–' : `${w.min.toFixed(1)}–${w.max.toFixed(1)}${m}`);
-      row('Depth range', dp.min === null ? '–' : `${dp.min.toFixed(1)}–${dp.max.toFixed(1)}${m}`);
+      const okW = avgEnough(w, d.range), okD = avgEnough(dp, d.range);
+      row('Average width', okW ? this.metresText(w.mean, est) : '–', !okW && w.mean !== null && w.mean !== undefined);
+      row('Average depth', okD ? this.metresText(dp.mean, est) : '–', !okD && dp.mean !== null && dp.mean !== undefined);
+      row('Median width · depth', `${okW ? num(w.median) : '–'} · ${okD ? num(dp.median) : '–'}${m}`);
+      row('Width range', !okW || w.min === null ? '–' : `${w.min.toFixed(1)}–${w.max.toFixed(1)}${m}`);
+      row('Depth range', !okD || dp.min === null ? '–' : `${dp.min.toFixed(1)}–${dp.max.toFixed(1)}${m}`);
+      if ((!okW && w.mean !== null && w.mean !== undefined) || (!okD && dp.mean !== null && dp.mean !== undefined)) {
+        const had = Math.round(Number.isFinite(w.reliableSeconds) ? w.reliableSeconds : (w.reliableShare || 0) * Math.max(0, d.range.t1 - d.range.t0));
+        notes.push(`Not enough of the team was in view for an average width or depth: ${had} s of reliable time in this range (an average needs ${Math.round(avgNeeds(d.range))} s and 10% of the range).`);
+      }
       if (wd) {
         const weak = wd.widthStatus === 'partial' || wd.widthStatus === 'estimated';
         row(`Snapshot ${clockTenth(s.t)} width`, wd.width ? `${wd.widthStatus === 'partial' ? '≥ ' : ''}${this.metresText(wd.width.metres, est)}` : '–', weak);
@@ -682,7 +696,7 @@ class TeamShapeView {
       if (this.other && this.other.widthDepth && this.other.team !== team) {
         const o = this.other.widthDepth;
         panel.append(el('h3', '', `Team ${this.other.team}, same range`));
-        row('Average width · depth', `${num(o.width.mean)} · ${num(o.depth.mean)}${m}`);
+        row('Average width · depth', `${avgEnough(o.width, d.range) ? num(o.width.mean) : '–'} · ${avgEnough(o.depth, d.range) ? num(o.depth.mean) : '–'}${m}`);
       }
       if ((w.partialShare || 0) > 0) notes.push(`${pct(w.partialShare)} of the time only a partial spread was observed (an extreme player may have been off camera); those values are lower bounds and are not in the averages.`);
       if ((w.estimatedShare || 0) > 0) notes.push(`${pct(w.estimatedShare)} of the time the shape was mostly made of estimated positions; those values are shown faded and are not in the averages.`);

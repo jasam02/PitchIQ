@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import unittest
 
+import numpy as np
+
 import scene  # noqa: F401  (adds the prototype directory to sys.path)
 from soccer import analytics, team_shape as ts
 import team_shape_synth as syn
@@ -177,6 +179,20 @@ def stoppage_job():
     dump = lambda v: json.loads(json.dumps(v))
     return {'kind': 'shape', 'team': 'A', 'at': 25.0, 'result': result, 'info': {'video': result['video']},
             'report': dump(shape.report('A')), 'other': dump(shape.report('B')), 'snapshot': dump(shape.snapshot('A', 25.0))}
+
+
+def sparse_job():
+    """Team A mostly half in view: all ten placed for 2 s of 40, four of them otherwise (an average from seconds of data;
+    audit ANA-09)."""
+    times, teams, ends = syn.match('4-4-2', '4-3-3', seconds=40, fps=5.0, seed=32)
+    visible = {'A': np.zeros((len(times), 10), bool)}
+    visible['A'][:, :4] = True
+    visible['A'][(times >= 10.0) & (times < 12.0)] = True
+    result = syn.make_result(times, teams, ends, visible=visible)
+    shape = ts.TeamShape(result)
+    dump = lambda v: json.loads(json.dumps(v))
+    return {'kind': 'shape', 'team': 'A', 'at': 11.0, 'result': result, 'info': {'video': result['video']},
+            'report': dump(shape.report('A')), 'other': dump(shape.report('B')), 'snapshot': dump(shape.snapshot('A', 11.0))}
 
 
 def phase_job(view):
@@ -471,6 +487,17 @@ class RegistrationNote(unittest.TestCase):
             self.assertIn('100%', self.medium_shape[tab])
             self.assertNotIn(NOTE, self.high_shape[tab], tab)
         self.assertTrue(any(url.startswith('/api/team-shape/snapshot?') for url in self.medium_shape['asked']))
+
+
+class AverageNeedsData(unittest.TestCase):
+    def test_no_average_from_seconds_of_data(self):
+        sparse, full = run(sparse_job(), shape_job(.9))
+        main = sparse['insight']['width']['main']
+        self.assertIn('Average width –', main)
+        self.assertIn('Average depth –', main)
+        self.assertIn('Not enough of the team was in view for an average width or depth', sparse['width'])
+        self.assertNotIn('Average width –', full['insight']['width']['main'], 'a well observed team keeps its average')
+        self.assertNotIn('Not enough of the team was in view', full['width'])
 
 
 class StoppageSnapshot(unittest.TestCase):

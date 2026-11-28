@@ -595,7 +595,7 @@ def _aggregate(series, key):
     total = sum(r['w'] for r in series)   # the time the samples of the interval stand for
     share = lambda rs: _round(sum(r['w'] for r in rs)/total, 3) if total else 0.0
     agg = {'reliableShare': share(good), 'partialShare': share(part), 'estimatedShare': share(est), 'excessShare': share(exc),
-           'samples': len(good)}
+           'samples': len(good), 'reliableSeconds': _round(sum(r['w'] for r in good), 1)}   # the page needs enough of it (ANA-09)
     known = sum((agg[k] or 0) for k in ('reliableShare', 'partialShare', 'estimatedShare', 'excessShare'))
     agg['unavailableShare'] = _round(max(0.0, 1-known), 3) if total else None
     if good:

@@ -582,6 +582,15 @@ class ReportAndSettings(unittest.TestCase):
         self.assertTrue(live['openPlay'])
         self.assertIsNone(live['nextObserved'])
 
+    def test_the_width_and_depth_say_how_much_reliable_time_they_rest_on(self):
+        # the page shows an average only with enough of it (audit ANA-09: an amateur average from 12 s)
+        times, teams, ends = syn.match('4-4-2', '4-4-2', seconds=60, seed=29)
+        rep = ts.TeamShape(syn.make_result(times, teams, ends)).report('A')
+        for key in ('width', 'depth'):
+            agg = rep['widthDepth'][key]
+            self.assertAlmostEqual(agg['reliableSeconds'], agg['reliableShare']*60.0, delta=1.5)
+            self.assertGreater(agg['reliableSeconds'], 40.0)
+
     def test_a_full_matchs_direction_is_not_set_by_the_coach(self):
         # a full match passes its goal ends and halftime as the direction: source 'match', the halftime switch kept (UIX-24)
         times, teams, ends = syn.match('4-4-2', '4-4-2', seconds=60, seed=28)
