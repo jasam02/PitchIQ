@@ -14,11 +14,13 @@ Run: python -m unittest test_moments_report        (from this directory)
 """
 import re
 import unittest
+from unittest import mock
 
 import moments_synth as ms
 from soccer.moments import engine as en
 from soccer.moments import language as lg
 from soccer.moments import report as rp
+from soccer.moments import value as vl
 from soccer.moments import voice as vc
 from soccer.moments.detectors import detect_all
 
@@ -70,7 +72,10 @@ def build(level, team='A', rotation_in_reach=False):
     engine = en.Engine(data)
     eps = [rp._episode_ids(e, data) for e in detect_all(engine)]
     prof = rp._profile({'level': level, 'ageGroup': 'Adult', 'format': '11v11'})
-    return rp.assemble(data, engine, eps, team, prof, {'A': 'white', 'B': 'red'}, {}, 'test'), s, a, b
+    # the scene stands everyone still but its few movers, which the coaching-value gate's in-play check (median player
+    # speed, audit CVA-14; tested in test_coaching_v5) reads as a dead ball: off here, where the report's sections are tested
+    with mock.patch.object(vl, 'IN_PLAY_MS', 0.0):
+        return rp.assemble(data, engine, eps, team, prof, {'A': 'white', 'B': 'red'}, {}, 'test'), s, a, b
 
 
 class ReportTests(unittest.TestCase):
