@@ -700,8 +700,9 @@ function readableFull(s) {
   if (m) return `Team ${m[1]} \u00b7 Player ${m[2]}`;
   m = s.match(/^([AB])-0*(\d{1,3})\?$/);
   if (m) return `Team ${m[1]} \u00b7 Player ${m[2]} (unconfirmed)`;
-  m = s.match(/^([AB])-\?/);
+  m = s.match(/^([AB])-(?:\?|P\d+$)/);   // a full match's person with no number ('A-P008'): the internal id stays in the tooltip
   if (m) return `Team ${m[1]} \u00b7 unidentified player`;
+  if (/^U-P\d+$/.test(s)) return 'unidentified player';
   m = s.match(/^GK-?([AB])?/i);
   if (m) return m[1] ? `Team ${m[1].toUpperCase()} \u00b7 goalkeeper` : 'Goalkeeper';
   return s;

@@ -56,8 +56,10 @@ def readable(label, short=False):
     m = _re.match(r'^([AB])-0*(\d{1,3})(\?)?$', label)
     if m:
         full = f"Team {m.group(1)} \u00b7 Player {m.group(2)}" + (' (unconfirmed)' if m.group(3) else '')
-    elif _re.match(r'^[AB]-\?', label):
+    elif _re.match(r'^[AB]-(?:\?|P[0-9]+$)', label):
         full = f"Team {label[0]} \u00b7 unidentified player"
+    elif _re.match(r'^U-P[0-9]+$', label):
+        full = 'unidentified player'
     else:
         full = label
     return _re.sub(r'^Team [AB] \u00b7 ', '', full) if short else full
@@ -426,6 +428,20 @@ class MomentsReport(unittest.TestCase):
         e = card(run(mjob(result=result, moments={'A': [ready(r)], 'B': [ready(REPORT_B)]}))[0]['last'], 'mo-e67e0da74a14')
         self.assertTrue(e['who'].startswith(f"Team A (white) {DOT} Player 11 (central midfielder)"), 'the page\'s own label first (the roster now)')
         self.assertIn(['Player 11', 'A-11 (internal id A-P281)'], e['ids'])
+
+    def test_a_person_with_no_label_reads_as_an_unidentified_player(self):
+        # a person the report gives no label (no number, no place) was shown by the raw id 'A-P008' (found live, Nov 28)
+        r = copy.deepcopy(REPORT_A)
+        m = r['moments']['mo-e67e0da74a14']
+        rename = {'A-62': 'A-P281', 'A-63': 'A-P008', 'B-45': 'B-P169'}
+        m['players'] = {k: [rename.get(i, i) for i in v] for k, v in m['players'].items()}
+        m['roles'] = {rename.get(i, i): v for i, v in m['roles'].items()}
+        r['labels'] = {'A-P281': 'A-07?'}
+        e = card(run(mjob(moments={'A': [ready(r)], 'B': [ready(REPORT_B)]}))[0]['last'], 'mo-e67e0da74a14')
+        self.assertEqual(e['who'], f"Team A (white) {DOT} Player 7 (unconfirmed) (central midfielder) {DOT} with unidentified player (left centre-back) "
+                                   f"{DOT} against Team B {DOT} unidentified player (striker)")
+        self.assertNotIn('-P', e['who'], 'never the internal id')
+        self.assertIn(['unidentified player', 'A-P008'], e['ids'], 'the id stays in the tooltip')
 
     def test_an_improvement_shows_its_suggestion_or_that_there_is_none(self):
         o, r = self.out, self.r

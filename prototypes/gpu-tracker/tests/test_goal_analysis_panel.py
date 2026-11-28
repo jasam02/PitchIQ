@@ -54,8 +54,10 @@ def readable(label, short=False):
     m = _re.match(r'^([AB])-0*(\d{1,3})(\?)?$', label)
     if m:
         full = f"Team {m.group(1)} \u00b7 Player {m.group(2)}" + (' (unconfirmed)' if m.group(3) else '')
-    elif _re.match(r'^[AB]-\?', label):
+    elif _re.match(r'^[AB]-(?:\?|P[0-9]+$)', label):
         full = f"Team {label[0]} \u00b7 unidentified player"
+    elif _re.match(r'^U-P[0-9]+$', label):
+        full = 'unidentified player'
     else:
         full = label
     return _re.sub(r'^Team [AB] \u00b7 ', '', full) if short else full
