@@ -270,8 +270,30 @@ def baseline_file(directory):
         return None
     path = os.path.join(directory, 'tactical_baseline.js')
     with open(path, 'wb') as handle:
-        handle.write(done.stdout)
+        handle.write(with_estimate_rule(done.stdout.decode('utf-8')).encode('utf-8'))
     return path
+
+
+def with_estimate_rule(js):
+    """The baseline with the Nov 28 estimate rule of tactical.js (audit CAL-11: an estimated position only with
+    'Estimated positions' on and never inside the camera's view), so that the comparison still checks everything
+    else call for call."""
+    start = js.index('  visible(p) {')
+    end = js.index('  }', start)+3
+    rule = ('  visible(p) {' + chr(10) +
+            "    if (p.kind !== 'P') return true;" + chr(10) +
+            '    if (!this.showLineup()) return false;' + chr(10) +
+            '    return !(this.viewNow && insidePolygon(this.viewNow, p.x, p.y));' + chr(10) +
+            '  }')
+    js = js[:start]+rule+js[end:]
+    anchor = 'const state = this.positions(t);'
+    js = js.replace(anchor, anchor+' const tlv = this.timeline, fv = tlv && state.frame >= 0 && tlv.frames_ ? tlv.frames_[state.frame] : null;'
+                    ' this.viewNow = fv && Array.isArray(fv.view) && fv.view.length >= 3 ? fv.view : null;', 1)
+    helper = ('function insidePolygon(poly, x, y) { let inside = false;'
+              ' for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j];'
+              ' if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-12) + xi) inside = !inside; } return inside; }' +
+              chr(10))
+    return js.replace("'use strict';", "'use strict';" + chr(10) + helper, 1)
 
 
 @unittest.skipUnless(NODE, 'needs node to run the page script')
@@ -497,7 +519,8 @@ class StabilizedBoardTests(unittest.TestCase):
                 rings += any(c[0] == 'arc' and abs(c[1]-x) < 1e-6 and abs(c[2]-y) < 1e-6 for c in log)
                 if q:
                     lines += segment(log, (x, y), px(q))
-        raw_shown = sum(len(f['state']['raw']) for f in both['states'])
+        # an estimate is drawn only with 'Estimated positions' on (audit CAL-11), so its raw position has no cross here
+        raw_shown = sum(1 for f in both['states'] for p in f['state']['raw'] if p.get('source') != 'PREDICTED')
         self.assertEqual(markers, raw_shown)
         self.assertEqual(rings, 0)
         self.assertGreater(lines, .8*raw_shown)

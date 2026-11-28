@@ -108,6 +108,13 @@ class TeamShapeView {
   }
 
   phaseView() { return this.tab === 'formation' && PHASE_VIEWS.includes(this.formationView) ? this.formationView : null; }
+  endsAt() {
+    // {left, right}: the team defending each goal at the snapshot's time, as the page's 2D board names them; null when
+    // not known (the view's own labels then)
+    const t = this.shot && Number.isFinite(this.shot.t) ? this.shot.t : null;
+    if (t === null || !this.board || typeof this.board.goalEnds !== 'function') return null;
+    try { const e = this.board.goalEnds(t); return e && (e.left || e.right) ? e : null; } catch (err) { return null; }
+  }
   placeUnder() { this.under.hidden = !this.active || !!this.phaseView(); }   // the snapshot slider and history serve "Over time" only
 
   setActive(on) {
@@ -287,8 +294,11 @@ class TeamShapeView {
         if (!this.phasePitch || this.phasePitch.key !== k) this.phasePitch = {key: k, layer: this.view.drawPitch(g, ends)};
         c.drawImage(this.phasePitch.layer, 0, 0);
       } else {
-        if (!this.view.pitchLayer || this.view.pitchLayer.width !== g.width) this.view.pitchLayer = this.view.drawPitch(g);
-        c.drawImage(this.view.pitchLayer, 0, 0);
+        // the goals named as they were at the snapshot's time: the ends change at halftime (audit UIX-10: at 47:38 this
+        // board said 'Team B goal' on the left while the 2D tab, right, said Team A's: it used the first segment's labels)
+        const ends = this.endsAt(), ek = `${g.width}|${ends ? `${ends.left || ''}|${ends.right || ''}` : '-'}`;
+        if (!this.shotPitch || this.shotPitch.key !== ek) this.shotPitch = {key: ek, layer: this.view.drawPitch(g, ends || undefined)};
+        c.drawImage(this.shotPitch.layer, 0, 0);
       }
       this.legend.replaceChildren();
       if (this.data && this.shot) {

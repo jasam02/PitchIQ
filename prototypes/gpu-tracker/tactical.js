@@ -48,6 +48,15 @@ const NEUTRAL = '#8d99a6';   // a goalkeeper whose team is not known yet
 const POSITION_MODES = ['raw', 'stabilized', 'both'];   // the developer comparison of the drawn positions (Debug positions)
 const POSITIONS_KEY = 'pitchiq.tactical.positions';      // ... remembered per viewer, not per video
 const SOURCE = {O: 'OBSERVED', I: 'INTERPOLATED', P: 'PREDICTED'};
+function insidePolygon(poly, x, y) {
+  // ray casting: (x, y) inside the polygon [[x, y], ...] (the same coordinates)
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-12) + xi) inside = !inside;
+  }
+  return inside;
+}
 const TENTATIVE = /[^-?]\?$/;   // a provisional slot label of a full match ('A-04?', 'GK-A?'), not 'A-?' (no slot)
 
 // ---------- timeline ----------
@@ -517,6 +526,7 @@ class TacticalView {
     ctx.clearRect(0, 0, g.width, g.height);
     ctx.drawImage(this.pitchLayer, 0, 0);
     const state = this.positions(t);
+    this.viewNow = this.viewAt(state);                             // the camera's view now: no estimate is drawn inside it
     if (this.showFootprint()) this.drawFootprint(ctx, g, state);   // layer 2b: what the camera sees of the pitch
     for (const overlay of this.overlays) overlay(ctx, g, state);   // layer 3: future analytics
     this.drawPlayers(ctx, g, state, selected);                     // layers 4 and 5
@@ -528,11 +538,17 @@ class TacticalView {
     return state;
   }
 
-  drawFootprint(ctx, g, state) {
+  viewAt(state) {
+    // the pitch polygon the camera sees on this frame (normalized pitch coordinates), or null
     const tl = this.timeline;
-    if (!tl || state.frame < 0 || !tl.frames_) return;
+    if (!tl || !state || state.frame < 0 || !tl.frames_) return null;
     const view = tl.frames_[state.frame] && tl.frames_[state.frame].view;
-    if (!Array.isArray(view) || view.length < 3) return;
+    return Array.isArray(view) && view.length >= 3 ? view : null;
+  }
+
+  drawFootprint(ctx, g, state) {
+    const view = this.viewAt(state);
+    if (!view) return;
     ctx.save();
     ctx.beginPath();
     view.forEach(([vx, vy], i) => { const [px, py] = g.toPx(vx, vy); if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); });
@@ -543,9 +559,12 @@ class TacticalView {
   }
 
   visible(p) {
-    // Estimates are shown when they are reasonably certain; the full lineup shows every estimate the timeline has.
+    // An estimate (a player out of view, placed by imputation) is drawn only with 'Estimated positions' on, and never
+    // inside the camera's view: there the video shows whether the player is there. Drawn by default they were 4% (BAR-RMA)
+    // and 17% (amateur) of the markers, half of them inside the view, some on empty grass (audit CAL-11).
     if (p.kind !== 'P') return true;
-    return this.showLineup() || (Number.isFinite(p.sigma) ? p.sigma <= RULES.uncertainSigma : true);
+    if (!this.showLineup()) return false;
+    return !(this.viewNow && insidePolygon(this.viewNow, p.x, p.y));
   }
 
   drawPlayers(ctx, g, state, selected) {
