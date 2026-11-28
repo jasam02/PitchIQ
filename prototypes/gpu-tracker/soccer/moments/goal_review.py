@@ -209,6 +209,23 @@ def clamp_window(seconds):
     return float(min(WINDOW_RANGE[1], max(WINDOW_RANGE[0], float(seconds)))) if _num(seconds) else WINDOW_S
 
 
+UNNAMED = re.compile(r'^(?:[ABU]-P[0-9]+|[AB]-[?].*)$')   # an internal person id or an anonymous track's key
+
+
+def _readable_label(label):
+    """A player label as a coach may read it: an internal id ('B-P169') or an anonymous key ('A-?s19t489') is 'an
+    unidentified Team B player' (audit UIX-03)."""
+    lab = str(label or '')
+    if UNNAMED.match(lab):
+        return f"an unidentified Team {lab[0]} player" if lab[0] in 'AB' else 'an unidentified player'
+    return lab
+
+
+def _identity_words(x):
+    lab = _readable_label(x.get('label'))
+    return lab if lab.startswith('an unidentified') else f"{lab} {x.get('identity')}"
+
+
 class Review:
     """The review of one goals.Goal from its breakdown (a goal_story.Story); see the module doc."""
 
@@ -1364,10 +1381,10 @@ class Review:
                 detail.append({'label': 'In numbers', 'text': line})
         vis = self._visibility(t, [i for i in p['players'] if isinstance(i, (int, np.integer))])
         detail.append({'label': 'Evidence', 'text': f"{gq.TIER_WORDS[tier]}; on screen {round(100*vis)}%; identities: "
-                                                    + (', '.join(f"{x['label']} {x['identity']}" for x in players) or 'none named')
+                                                    + (', '.join(_identity_words(x) for x in players) or 'none named')
                                                     + '. Generated automatically from the tracking; not reviewed on video yet.'})
         popup = {'category': info['label'], 'categoryTitle': info['title'], 'tone': info['tone'], 'title': p['title'],
-                 'time': self.clock(t), 'players': [x.get('name') or x['label'] for x in players if x['role'] == 'primary'] or [self._tw(p['team'])],
+                 'time': self.clock(t), 'players': [x.get('name') or _readable_label(x['label']) for x in players if x['role'] == 'primary'] or [self._tw(p['team'])],
                  'what': p['observed'], 'why': why, 'better': better, 'pointer': pointer, 'other': other['text'] if other else None}
         if atk.get('heading') and p['side'] == 'scoring':
             # Goal Analysis V4's popup: POSITIVE ATTACKING ACTION, what happened, why it worked, the coaching pointer
