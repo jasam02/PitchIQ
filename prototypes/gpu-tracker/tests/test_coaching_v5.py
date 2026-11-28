@@ -433,6 +433,24 @@ def ep(kind, t, team='A', category='positive', v5=True, strength=.8, people=('p1
     return out
 
 
+class MovingData(FakeData):
+    """FakeData with eight people moving at `speed` m/s on every sample (5 Hz from 0 s), for the in-play check."""
+
+    def __init__(self, speed):
+        n = 200
+        self.t = np.arange(n)*.2
+        self.pid = np.tile(np.arange(8), n)
+        self.vx = np.full(8*n, float(speed))
+        self.vy = np.zeros(8*n)
+        self.team_of = np.array([1, 1, 1, 1, 2, 2, 2, 2])
+
+    def rows(self, s):
+        return slice(8*s, 8*s+8)
+
+    def sample_at(self, t):
+        return int(np.clip(round(t/.2), 0, len(self.t)-1))
+
+
 def run_select(eps):
     return vl.select(eps, FakeData(), 'intermediate', lambda k: True, lambda k: True)
 
@@ -455,6 +473,16 @@ class Gate(unittest.TestCase):
     def test_a_weak_consequence_is_not_featured(self):
         strengths, _, _, _ = run_select([ep('press_delayed', 10, strength=.3)])
         self.assertEqual(strengths, [])
+
+    def test_a_moment_while_nobody_moves_is_not_featured(self):
+        # a dead ball the match state called play: everyone standing (amateur B 35:51, median 0.87 m/s; audit CVA-14)
+        e = dict(ep('lost_again', 10, category='improvement'), t0=8.0, t1=14.0)
+        still = vl.select([dict(e)], MovingData(.5), 'intermediate', lambda k: True, lambda k: True)
+        self.assertEqual(still[1], [])
+        self.assertIn('inPlay', vl.assess(dict(e), MovingData(.5), 'intermediate', lambda k: True, lambda k: True)['failed'])
+        moving = vl.select([dict(e)], MovingData(2.0), 'intermediate', lambda k: True, lambda k: True)
+        self.assertEqual([x['kind'] for x in moving[1]], ['lost_again'])
+        self.assertIsNone(vl.play_speed(FakeData(), e), 'no velocities: not measured, not held against it')
 
     def test_one_situation_is_shown_once(self):
         strengths, _, _, _ = run_select([ep('press_won', 10), ep('interception', 12)])   # same player, 2 s apart

@@ -5,6 +5,8 @@ check; otherwise it stays available as supporting data ('more moments'), never p
     action        there is an identifiable action with a start and an end (a run, a press, a ball won, a recovery, a
                   support movement, a first decision after a regain) - a static picture of positions is not one
     context       what is needed to understand it was known: the ball (seen, or the carrier seen) and the area in view
+    in play       play was on through it: the median speed of the placed players of IN_PLAY_MS or more (a dead ball the
+                  match state called play: amateur B 35:51 'gave it straight back', 0.87 m/s; audit CVA-14)
     consequence   the action changed something (an option created, the ball won, the attack forced back or slowed, the
                   space exposed and used, the ball moved forward, the ball lost again) - CONSEQUENCE_MIN or stronger
     explainable   the report has words for why it mattered (coach_words.KINDS)
@@ -46,6 +48,8 @@ RISK_TAXONOMY = {'free_between_lines': 'Defensive unit disconnected', 'gap_attac
                  'exposed_channel': 'Failure to protect a high-risk area'}
 CONSEQUENCE_MIN = .5
 MIN_BOX_PX = 24.0
+IN_PLAY_MS = 1.0          # m/s: the median, over a moment's window, of the placed players' median speed per sample
+IN_PLAY_MIN_PEOPLE = 6    # ... counted on the samples with this many people placed
 SAME_S = 5.0
 KIND_DECAY, DIMENSION_DECAY = .6, .85
 MAX_PER_KIND = 2
@@ -89,6 +93,26 @@ def video_size(data, ep):
     return float(box[3])*H
 
 
+def play_speed(data, ep):
+    """The median, over the episode's window (t0..t1), of the placed people's median speed per sample (m/s), or None
+    when it cannot be measured (no velocities, too few people placed)."""
+    vx, vy, team_of = getattr(data, 'vx', None), getattr(data, 'vy', None), getattr(data, 'team_of', None)
+    if vx is None or vy is None or team_of is None or not hasattr(data, 'sample_at'):
+        return None
+    try:
+        a, b = data.sample_at(float(ep['t0'])), data.sample_at(float(ep['t1']))
+    except (KeyError, TypeError, ValueError):
+        return None
+    per = []
+    for s in range(a, b+1):
+        r = data.rows(s)
+        v = np.hypot(vx[r], vy[r])
+        keep = np.isfinite(v) & (team_of[data.pid[r]] > 0)
+        if int(keep.sum()) >= IN_PLAY_MIN_PEOPLE:
+            per.append(float(np.median(v[keep])))
+    return float(np.median(per)) if per else None
+
+
 def assess(ep, data, band, explainable, lesson):
     """The gate's checks and the score of one episode (see the module doc): {'gate', 'checks', 'failed', 'score',
     'videoPx'}. explainable / lesson: kind -> bool (the words and pointers the report has)."""
@@ -102,6 +126,8 @@ def assess(ep, data, band, explainable, lesson):
         checks['action'] = bool(ep.get('action'))
         checks['context'] = ctx.get('ball') in ('observed', 'inferred') and float(ctx.get('view') or 0) >= .75
         checks['consequence'] = float(cons.get('strength') or 0) >= CONSEQUENCE_MIN
+        speed = play_speed(data, ep)
+        checks['inPlay'] = speed is None or speed >= IN_PLAY_MS
         strength = float(ep.get('score') or 0)*float(cons.get('strength') or 0)
     elif kind in RISKS:
         used = (ep.get('outcome') or {}).get(RISKS[kind]) is True
