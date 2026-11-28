@@ -333,6 +333,16 @@ class TheSequence(unittest.TestCase):
         self.assertTrue({'creation', 'finish'} <= phases)
         self.assertTrue({'decisive', 'development'} & phases)
 
+    def test_a_pass_that_ran_past_its_target_is_not_told_to_be_firmer(self):
+        # COA-13: 'A softer pass, or a first touch that kills the ball' beside the pointer 'Pass firmly to your team-mate's
+        # feet' (amateur 69:08)
+        node = next(n for n in self.seq.nodes if n['kind'] == 'pass_not_received')
+        self.assertEqual(node['pointer'], 'execution_soft')
+        from soccer.moments import goal_review as gr
+        for text in gr.POINTERS['execution_soft'].values():
+            self.assertNotIn('firm', text.lower())
+        self.assertIn('firmly', gr.POINTERS['execution']['development'], 'a pass that fell short is still told to be firmer')
+
     def test_the_moments_are_distinct_in_time_order_and_keep_the_finish(self):
         ts = [g['t'] for g in self.chosen]
         self.assertEqual(ts, sorted(ts))

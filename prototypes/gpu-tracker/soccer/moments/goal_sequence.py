@@ -1507,7 +1507,7 @@ class Sequence:
             self._node(e, 'conceding', 'pass_not_received', 'Pass not kept', 'TECHNICAL_EXECUTION_ERROR', obs_c,
                        interpretation="Either the pass was too strong or the first touch missed it. The contact itself "
                                       "can't be seen, so check it on the video.",
-                       alternative='A softer pass, or a first touch that kills the ball, keeps possession here.', pointer='execution',
+                       alternative='A softer pass, or a first touch that kills the ball, keeps possession here.', pointer='execution_soft',
                        value=.95, players=[ran_past, p], related=[w], pair=pair,
                        draw={'focus': [(ran_past, 'review'), (w, 'strength')], 'support': [p], 'ballPath': e['t0']-.4},
                        details=[f"The ball left the passer at about {f['leaveMs']:.0f} m/s and was seen on "

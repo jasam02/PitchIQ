@@ -185,6 +185,10 @@ POINTERS = {
     'execution': {'development': 'Pass firmly to your team-mate\u2019s feet.',
                   'intermediate': 'Practise the weight and accuracy of passes when an opponent is closing.',
                   'advanced': 'Weight and disguise under pressure: the pass must beat the opponent\u2019s closing speed.'},
+    # a pass that ran past its target: the weight and the first touch, never 'pass firmly' beside 'a softer pass' (COA-13)
+    'execution_soft': {'development': 'Pass so your team-mate can stop the ball, and cushion your first touch.',
+                       'intermediate': 'Weight the pass for the receiver, and cushion the first touch so the ball stays close.',
+                       'advanced': 'Pace and first touch together: a pass the receiver can kill under pressure, and a touch that does.'},
     'decision': {'development': 'Look before you pass: is someone in the way?',
                  'intermediate': 'Before passing, check where the opponents are and pick the open team-mate.',
                  'advanced': 'Scan before receiving: avoid the lane an opponent covers when a safer option is open.'},
@@ -851,7 +855,7 @@ class Review:
             cat, title = 'TECHNICAL_EXECUTION_ERROR', f'{what.capitalize()} ran past its target'
             comps = [{'kind': 'technical', 'text': f"Heading for {self._who(tgt)}, the ball passed {f['targetClosestM']:.0f} m from him and was taken {f['takenAtM']-f['targetM']:.0f} m beyond him."}]
             alt = 'The receiver may have stopped or checked his run; the ball contact itself is not visible.'
-            ptr = 'execution'
+            ptr = 'execution_soft'
         elif execution:
             cat, title = 'TECHNICAL_EXECUTION_ERROR', f'{what.capitalize()} did not reach its target'
             comps = [{'kind': 'technical', 'text': f"Heading for {toward}, the ball was taken {f['takenAtM']:.0f} m out, short of the {f['targetM']:.0f} m to {'him' if not ambiguous else 'them'}, slowed to about {f['arrivalSpeed']:.0f} m/s."}]
