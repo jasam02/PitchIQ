@@ -493,10 +493,10 @@ class AverageNeedsData(unittest.TestCase):
     def test_no_average_from_seconds_of_data(self):
         sparse, full = run(sparse_job(), shape_job(.9))
         main = sparse['insight']['width']['main']
-        self.assertIn('Average width –', main)
-        self.assertIn('Average depth –', main)
+        self.assertIn('Average width \u2013', main)
+        self.assertIn('Average depth \u2013', main)
         self.assertIn('Not enough of the team was in view for an average width or depth', sparse['width'])
-        self.assertNotIn('Average width –', full['insight']['width']['main'], 'a well observed team keeps its average')
+        self.assertNotIn('Average width \u2013', full['insight']['width']['main'], 'a well observed team keeps its average')
         self.assertNotIn('Not enough of the team was in view', full['width'])
 
 
