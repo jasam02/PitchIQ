@@ -8,7 +8,11 @@ ball did not answer. What followed, within CONSEQUENCE_S of the pressure arrivin
     press_won          POSITIVE     the ball changed to the pressing team (by the presser, or by a team-mate while the
                                     presser was still within STILL_M of the carrier at the carrier's last touch: one
                                     coordinated action); a loss with no presser within UNFORCED_M in the UNFORCED_S
-                                    before it was an unforced error and is never credited
+                                    before it was an unforced error and is never credited. Only a MEANINGFUL win
+                                    (actions.py, 'what a win of the ball needs'): the ball seen through the change and
+                                    the pressing team keeping it KEPT_S (5 s) or more; a win given back sooner is no
+                                    'won the ball back' (amateur 2026-12-03 by eye: 3 of 4 such moments were a sighting
+                                    or two of the ball beside the presser's team-mate, the carrier's team keeping it)
     press_forced_back  POSITIVE     the carrier's next pass or carry went BACK_M or more towards their own goal: the press
                                     stopped the ball going forward without winning it
     press_delayed      POSITIVE     the carrier kept the ball DELAY_MIN_S or more after the pressure arrived and gained under
@@ -28,6 +32,7 @@ from collections import Counter
 
 import numpy as np
 
+from .. import actions as am
 from . import v5base as vb
 
 NAME = 'pressing'
@@ -154,6 +159,10 @@ def _consequence(A, team, c, presser, s_a, s_p):
         still = pp is not None and cp is not None and math.hypot(pp[0]-cp[0], pp[1]-cp[1]) <= STILL_M
         if end.b.pid != presser and not still:
             return None, 'turnover_not_linked'
+        if not A.seen_between(end):
+            return None, 'won_unseen'
+        if not A.kept_for(end.b, am.KEPT_S):
+            return None, 'won_not_kept'
         return 'press_won', {'transfer': end, 'cover': cover, 'second': second, 'byPresser': end.b.pid == presser}
     # the next thing the carrier did with the ball
     nxt = A.after.get(c.index)

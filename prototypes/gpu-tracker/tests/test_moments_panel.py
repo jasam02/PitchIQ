@@ -243,6 +243,7 @@ function summary(s) {
     height: n.style.height, marks: n.children.filter((c) => c.dataset && c.dataset.mark).map((c) => ({id: c.dataset.mark, cls: c.className, left: c.style.left, bottom: c.style.bottom, label: c.attrs['aria-label']}))}));
   const build = one(s.main, (n) => has(n, 'km-build')), gen = build && one(build, (n) => n.dataset.km === 'generate'), status = build && one(build, (n) => n.dataset.km === 'status');
   const bar = build && one(build, (n) => n.tagName === 'PROGRESS'), more = one(s.main, (n) => has(n, 'km-more-list'));
+  const head = build && one(build, (n) => has(n, 'km-build-head'));
   // the Goals section: its groups and goal cards (a finding: its own text, the source chip, the time link)
   const goals = find(s.main, (n) => n.tagName === 'ARTICLE' && n.dataset.goal).map((n) => {
     const score = one(n, (m) => m.dataset.km === 'score'), named = n.attrs['aria-labelledby'];
@@ -264,7 +265,10 @@ function summary(s) {
     cards, halves,
     rows: find(s.main, (n) => n.tagName === 'LI' && has(n, 'km-row')).map((n) => ({moment: n.dataset.moment, text: n.textContent, cls: n.className})),
     build: build ? {state: build.dataset.state, button: text(gen), disabled: gen.disabled, primary: has(gen, 'primary'), status: text(status), error: has(status, 'error'),
-                    bar: {hidden: bar.hidden, value: bar.value, max: bar.max}} : null,
+                    bar: {hidden: bar.hidden, value: bar.value, max: bar.max}, title: head ? text(head.children[0]) : null,
+                    elapsed: text(one(build, (n) => has(n, 'km-elapsed'))), stepsHidden: (one(build, (n) => n.tagName === 'OL') || {}).hidden,
+                    steps: find(build, (n) => n.tagName === 'LI').map((n) => [n.className, n.textContent, n.attrs['aria-current'] || null]),
+                    art: find(build, (n) => has(n, 'km-art')).length} : null,
     profile: text(one(s.main, (n) => n.dataset.km === 'profile')), summaryText: text(one(s.main, (n) => n.dataset.km === 'summary')),
     counts: text(one(s.main, (n) => n.dataset.km === 'counts')),
     teams: find(s.main, (n) => n.tagName === 'BUTTON' && n.dataset.team).map((n) => ({team: n.dataset.team, text: n.textContent, pressed: n.attrs['aria-pressed']})),
@@ -576,6 +580,31 @@ class MomentsStates(unittest.TestCase):
         self.assertIn('Read for Adult', first['profile'], 'the profile it is built for')
         asked = lambda o: sum(1 for a in o['asked'] if a.startswith('/api/coaching/moments?'))
         self.assertEqual(asked(out['polled']), asked(first) + 1, 'asked again')
+        self.assertEqual([s['key'] for s in out['last']['sections']], SECTIONS)
+
+    def test_the_build_card_shows_the_steps_the_server_names_and_the_time(self):
+        # fullmatch/routes.py moments_step: {stage, step, steps (report.STAGES), done/of while the match is read, elapsed}
+        steps = ['reading the match', 'finding the key moments', 'analysing the goals', 'measuring the full match', 'writing the report']
+        reading = {'state': 'building', 'profile': PROFILE,
+                   'progress': {'stage': 'reading the match', 'step': 1, 'steps': steps, 'done': 12, 'of': 33, 'elapsed': 8.4}}
+        finding = {'state': 'building', 'profile': PROFILE, 'progress': {'stage': 'finding the key moments', 'step': 2, 'steps': steps, 'elapsed': 75.2}}
+        out = run(mjob(hold=True, moments={'A': [reading, finding, ready(REPORT_A)]},
+                       steps=[{'do': 'release', 'hold': True, 'name': 'polled'}, {'do': 'release', 'hold': False}]))[0]
+        f = out['first']['build']
+        self.assertEqual((f['state'], f['title'], f['art']), ('building', 'Building the coaching report', 1))
+        self.assertEqual(f['status'], 'Reading the match: 12 of 33 segments')
+        self.assertEqual(f['bar'], {'hidden': False, 'value': 12, 'max': 165}, 'the first of five steps, 12 of its 33 segments read')
+        self.assertEqual(f['steps'], [['now', 'Reading the match', 'step'], ['todo', 'Finding the key moments', None], ['todo', 'Analysing the goals', None],
+                                      ['todo', 'Measuring the full match', None], ['todo', 'Writing the report', None]])
+        self.assertFalse(f['stepsHidden'])
+        self.assertEqual(f['elapsed'], '0:08', 'the time from the server: a reload keeps it')
+        p = out['polled']['build']
+        self.assertEqual(p['status'], 'Finding the key moments\u2026')
+        self.assertEqual(p['bar'], {'hidden': False, 'value': 1, 'max': 5}, 'one step of five done')
+        self.assertEqual([x[0] for x in p['steps']], ['done', 'now', 'todo', 'todo', 'todo'])
+        self.assertEqual(p['elapsed'], '1:15')
+        last = out['last']['build']
+        self.assertEqual((last['state'], last['bar']['hidden'], last['elapsed'], last['stepsHidden']), ('ready', True, '', True))
         self.assertEqual([s['key'] for s in out['last']['sections']], SECTIONS)
 
     def test_missing_then_generate(self):
@@ -914,7 +943,8 @@ def player(script, view0=(400, 520), match=False):
     block = span(src, 'let coachMark=null;', COACH_BLOCK_END)
     text = (PLAYER.replace('BLOCK', block).replace('FRAMEINDEX', js_function(src, 'frameIndex')).replace('VIEW0', f'{view0[0]}, {view0[1]}')
             .replace('MATCH', 'true' if match else 'false').replace('SCRIPT', script).replace('EVJSON', json.dumps(EV)))
-    done = subprocess.run([NODE, '-e', text], capture_output=True, text=True, encoding='utf-8', timeout=120)
+    # on stdin, not '-e': the page block outgrows a Windows command line (32767 characters)
+    done = subprocess.run([NODE, '-'], input=text, capture_output=True, text=True, encoding='utf-8', timeout=120)
     if done.returncode:
         raise AssertionError(done.stderr[-3000:])
     return json.loads(done.stdout)
@@ -1010,6 +1040,23 @@ video.play(); $('coachChipBack').onclick(); out.back = {shown: shown[shown.lengt
         self.assertEqual(out['video']['view'], '2D')
         self.assertEqual(out['nav'], [1, -1])
         self.assertEqual(out['back'], {'shown': 'coaching', 'paused': True, 'revealed': ['mo-1']})
+
+    def test_a_clip_with_its_own_back(self):
+        # a clip opened from another list (Analytics -> Attacking) carries its own back: the chip's back button takes its
+        # label and goes there, the mark cleared; a moment without one keeps 'Report' and the coaching report
+        out = player(r"""
+const ev = EVJSON, went = [];
+watchMoment(Object.assign({}, ev, {back: {label: 'Attacking', title: 'Back to the Attacking list', go: () => went.push('go')}}));
+draw(); out.label = {text: $('coachChipBack').textContent, title: $('coachChipBack').title};
+video.play(); $('coachChipBack').onclick();
+out.back = {went: went.slice(), cleared: coachMark === null, paused: video.paused, shown: shown.slice(), revealed: revealed.slice(), text: $('coachChipBack').textContent};
+watchMoment(Object.assign({}, ev, {back: {label: 'Attacking'}})); draw(); out.noGo = $('coachChipBack').textContent;
+watchMoment(ev); draw(); out.plain = {text: $('coachChipBack').textContent, title: $('coachChipBack').title};
+""")
+        self.assertEqual(out['label'], {'text': 'Attacking', 'title': 'Back to the Attacking list'})
+        self.assertEqual(out['back'], {'went': ['go'], 'cleared': True, 'paused': True, 'shown': ['tracking'], 'revealed': [], 'text': 'Report'})
+        self.assertEqual(out['noGo'], 'Report', 'a back without somewhere to go is ignored')
+        self.assertEqual(out['plain'], {'text': 'Report', 'title': 'Back to the coaching report'})
 
     def test_a_moment_in_a_view_not_loaded_yet(self):
         # match playback: the shown view (frames 100-200) does not have the moment; the player waits for the view owning

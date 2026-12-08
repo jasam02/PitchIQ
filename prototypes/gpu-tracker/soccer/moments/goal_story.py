@@ -64,6 +64,7 @@ BOX_DEPTH, BOX_HALF, BOX_MARGIN_M = 16.5, 20.16, 1.0
 BALL_SHARE = .4           # the ball (or a named carrier) placed on less of the attack: the phases are split by time
 RUN_SPEED, RUN_MIN_S, RUN_M = 4.5, 1.0, 12.0
 NEAR_M = 20.0             # players this close to the ball count as 'around the ball'
+NUMBERS_MIN = 3           # ... counted on at least this many samples of the decisive phase with the ball seen
 OPTION_MIN_M, OPTION_MAX_M, LANE_M = 5.0, 25.0, 2.5
 FAST_S = 12.0             # a goal this soon after the ball was won: a quick transition
 DIRECT_M, DIRECT_S = 30.0, 10.0
@@ -352,6 +353,18 @@ class Story:
         self.facts['ballShare'] = round(float(known.mean()), 2) if n else 0.0
         self.facts['seconds'] = round(a['tE']-a['t0'], 1)
 
+    def _seen(self, t0, t1):
+        """Indices into the series of the samples from t0 to t1 with the ball seen there: tracked by the camera and not an
+        island of its track (actions.ball_islands), every count measured."""
+        c, d = self.series, self.d
+        isl = self.e.actions.islands
+        out = []
+        for k in np.flatnonzero((c['t'] >= t0-1e-6) & (c['t'] <= t1+1e-6) & (c['src'] == 1)):
+            s = int(c['s'][k])
+            if d.ballState[s] == 1 and not isl[s] and np.isfinite(c['att'][k]) and np.isfinite(c['deff'][k]):
+                out.append(int(k))
+        return np.array(out, int)
+
     def _at(self, t):
         """Index into the series of the sample nearest t."""
         return int(np.clip(np.searchsorted(self.series['t'], t-1e-6), 0, len(self.series['t'])-1))
@@ -619,14 +632,22 @@ class Story:
                 if r['nearestM'] is not None and r['nearestM'] > TRACK_M:
                     self._add('conceded', 'untracked_run', r['t1'], self._phase_of(r['t1']), 'tracking', 'measured', dict(r), [r['pid']])
                 break
-        # numbers around the ball at the decisive key frame
+        # numbers around the ball in the decisive phase: the middle count over the samples the ball was seen in it (tracked,
+        # not an island of the track), the attackers' count rounded down and the defenders' up. One frame's count claims
+        # too much where the tracking loses people: amateur 78:26, 'one defender against two attackers' at the goal line
+        # while three defenders and the keeper stood in the box unplaced; over the phase, around the dribbler, they were there
         dec = next((ph for ph in self.phases if ph['key'] == 'decisive'), None)
         if dec is not None:
             k = self._at(dec['tKey'])
-            att, dfn = c['att'][k], c['deff'][k]
-            if np.isfinite(att) and np.isfinite(dfn) and att >= 2 and att >= dfn and c['ndef'][k] >= 3:
-                self._add('scored', 'numbers', dec['tKey'], 'decisive', 'tracking', 'measured', {'att': int(att), 'def': int(dfn)})
-                self._add('conceded', 'outnumbered', dec['tKey'], 'decisive', 'tracking', 'measured', {'att': int(att), 'def': int(dfn)})
+            sel = self._seen(dec['t0'], dec['t1'])
+            if len(sel) >= NUMBERS_MIN:
+                att = int(np.percentile(c['att'][sel], 50, method='lower'))
+                dfn = int(np.percentile(c['deff'][sel], 50, method='higher'))
+                # a tie is no finding: the tracking places defenders in a crowded goalmouth least (amateur 78:26, '3 v 3'
+                # around the ball with three defenders, keeper included, against two attackers on the video)
+                if att >= 2 and att > dfn and float(np.median(c['ndef'][sel])) >= 3:
+                    self._add('scored', 'numbers', dec['tKey'], 'decisive', 'tracking', 'measured', {'att': att, 'def': dfn})
+                    self._add('conceded', 'outnumbered', dec['tKey'], 'decisive', 'tracking', 'measured', {'att': att, 'def': dfn})
             gdec = c['gs'][k]
             if self.beaten and self.facts.get('coverBeatenAt') is not None:
                 self._add('conceded', 'cover_beaten', self.facts['coverBeatenAt'], 'decisive', 'tracking', 'measured',
@@ -702,13 +723,14 @@ class Story:
         return float(np.sum(np.where((cols['state'] == code) & (hi > lo), hi-lo, 0.0)))
 
     def strike_place(self):
-        """Where the ball was struck from: the ball at the last sample before the strike's first fast step (within 0.45 s),
-        else at the strike's sample, from the goal the scoring team attacks; None without either."""
+        """Where the ball was struck from: the ball at the strike's sample (the last sighting at the shooter's feet,
+        goals.Goal._strike), else at the sample before it (within 0.45 s), from the goal the scoring team attacks; None
+        without either."""
         d, g = self.d, self.g
         if g.t_strike is None:
             return None
         s1 = d.sample_at(g.t_strike)
-        for s in (s1-1, s1):
+        for s in (s1, s1-1):
             if 0 <= s < d.samples and np.all(np.isfinite(d.ball[s])) and d.calibrated[s] and g.t_strike-float(d.t[s]) <= .45:
                 return g._ball_place(s)
         return None

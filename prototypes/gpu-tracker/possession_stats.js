@@ -197,6 +197,13 @@ function el(tag, cls, text) {
   return e;
 }
 const textNode = (t) => global.document.createTextNode(t);
+function scanArt() {
+  // a small pitch with a beam sweeping across it and the players lighting up as it passes (index.html .pq-pitch)
+  const art = el('div', 'pq-pitch');
+  art.setAttribute('aria-hidden', 'true');
+  art.append(el('b'), el('i'), el('i'), el('i'), el('i'), el('i'));
+  return art;
+}
 function swatch(cls, background, opacity) {
   const s = el('i', 'ps-sw' + (cls ? ' ' + cls : ''));
   if (background) s.style.background = background;
@@ -785,7 +792,13 @@ class PossessionStatsView {
     const line = (text, cls) => { const p = el('p', 'ps-msg' + (cls ? ' ' + cls : '')); p.append(el('i'), el('span', null, text)); return p; };
     if (!this.result) nodes.push(line(EMPTY, 'off'));
     else if (st === 'idle' || (this.loading && !this.record && st !== 'building')) nodes.push(line('Working out possession…', 'busy'));
-    else if (st === 'building') nodes.push(this.buildCard());
+    else if (st === 'building') {
+      // the card stays while the build runs and only its words, bar and percentage change: the bar glides to the new
+      // value and the pitch scan runs on
+      const b = this.buildEl;
+      if (b && b.card.parentElement === box && box.children.length === 1) { this.fillBuild(b); box.hidden = false; return; }
+      nodes.push(this.buildCard());
+    }
     else if (st === 'missing' || st === 'needs-state') nodes.push(this.startCard(st));
     else if (st === 'error') {
       const p = line(info.error || 'Possession could not be worked out.', 'error');
@@ -805,14 +818,22 @@ class PossessionStatsView {
     box.hidden = !nodes.length;
   }
   buildCard() {
-    const info = this.stateInfo || {}, p = finite(info.progress) ? Math.max(0, Math.min(1, info.progress)) : 0;
-    const card = el('div', 'ps-build'), text = el('div', 'ps-build-text'), bar = el('progress');
+    const card = el('div', 'ps-build'), text = el('div', 'ps-build-text'), stage = el('span'), bar = el('progress'), pct = el('b', 'ps-build-pct');
     card.dataset.ps = 'building';
-    text.append(el('b', null, 'Working out possession'), el('span', null, info.stage ? capital(sentence(info.stage)) : 'Starting.'));
-    bar.max = 1; bar.value = p;
+    text.append(el('b', null, 'Working out possession'), stage);
+    bar.max = 1;
     bar.setAttribute('aria-label', 'Possession build progress');
-    card.append(text, bar, el('b', 'ps-build-pct', `${Math.round(p * 100)}%`));
+    card.append(scanArt(), text, bar, pct);
+    this.buildEl = {card, stage, bar, pct};
+    this.fillBuild(this.buildEl);
     return card;
+  }
+  fillBuild(b) {
+    const info = this.stateInfo || {}, p = finite(info.progress) ? Math.max(0, Math.min(1, info.progress)) : 0;
+    const words = info.stage ? capital(sentence(info.stage)) : 'Starting.', pct = `${Math.round(p * 100)}%`;
+    if (b.stage.textContent !== words) b.stage.textContent = words;
+    b.bar.value = p;
+    if (b.pct.textContent !== pct) b.pct.textContent = pct;
   }
   startCard(st) {
     const card = el('div', 'ps-build'), text = el('div', 'ps-build-text'), id = this.matchId(), info = this.stateInfo || {};

@@ -24,7 +24,6 @@ class Engine:
         self.data = data
         self.ctx = {t: cx.TeamContext(data, t) for t in 'AB'}
         self.roles = {t: rl.Roles(data, self.ctx[t]) for t in 'AB'}
-        self._role_cache = {}
         self.timings = {'context': round(time.perf_counter()-started, 2)}
 
     @property
@@ -36,11 +35,12 @@ class Engine:
         return self._actions
 
     def role(self, team, pid, s):
-        """Role record of `pid` (team `team`) at sample s, cached per (pid, 5 s bucket)."""
-        key = (int(pid), int(s)//25)
-        if key not in self._role_cache:
-            self._role_cache[key] = self.roles[team].role_at(pid, float(self.data.t[s]))
-        return self._role_cache[key]
+        """Role record of `pid` (team `team`) at sample s: roles.Roles.role_at at that sample's own time (a bisection, no
+        cache needed), so the answer never depends on what asked before. (A cache per person and 5 s, filled at whichever
+        sample asked first, named players differently in a fresh build, where every detector asks first, and in one from
+        the cached episodes: BAR-RMA 40:58's runner 'Player 6' and 'right centre-back', 146 texts of the match's two
+        reports.)"""
+        return self.roles[team].role_at(pid, float(self.data.t[s]))
 
     def live(self, team):
         """Samples a detector may look at: calibrated, direction known, not a dead ball."""

@@ -23,6 +23,7 @@
 'use strict';
 
 const TABS = ['heatmap', 'average', 'trail'];
+const BUSY = {heatmap: 'Computing the heatmap', average: 'Computing the average position', trail: 'Computing the movement trail'};
 const CURRENT_WINDOW = 300;   // s, the server's five-minute block
 const THIRD_TEXT = {own: 'own third', middle: 'middle third', final: 'final third'};
 const THIRD_LABEL = {own: 'Own third', middle: 'Middle third', final: 'Final third'};
@@ -116,6 +117,7 @@ class AnalyticsView {
     this.ctx = this.canvas.getContext('2d');
     this.notice = options.notice;
     this.status = options.status;
+    this.busy = options.busy || null;    // {box, text, sub}: the overlay over the board while an answer is computed (shared with team shape)
     this.legend = options.legend;
     this.insights = options.insights || null;   // the insight panel beside the pitch (rows of label / value)
     this.c = options.controls;
@@ -151,7 +153,7 @@ class AnalyticsView {
     this.view = result ? Tactical.create({canvas: this.canvas, controls: {}}) : null;
     if (this.view) this.view.load(result, info);
     this.fillPlayers();
-    if (!result) { this.setNotice('Player analytics appear here after a run.'); this.setStatus(''); this.clear(); this.describe(null, 'Player analytics appear here after a run.'); return; }
+    if (!result) { ++this.seq; this.setBusy(null); this.setNotice('Player analytics appear here after a run.'); this.setStatus(''); this.clear(); this.describe(null, 'Player analytics appear here after a run.'); return; }
     this.request();
   }
 
@@ -218,18 +220,22 @@ class AnalyticsView {
   async request() {
     if (!this.result) return;
     const player = this.c.player.value;
-    if (!player) { this.data = null; this.dataKey = null; this.setNotice('No confirmed player of this team has pitch positions.'); this.setStatus(''); this.clear(); this.describe(null, 'No confirmed player of this team has pitch positions.'); return; }
+    // a selection answered at once (no player, or the cache) supersedes an answer still on its way, and its overlay
+    if (!player) { ++this.seq; this.setBusy(null); this.data = null; this.dataKey = null; this.setNotice('No confirmed player of this team has pitch positions.'); this.setStatus(''); this.clear(); this.describe(null, 'No confirmed player of this team has pitch positions.'); return; }
     const key = this.key();
-    if (this.cache.has(key)) { this.data = this.cache.get(key); this.dataKey = key; this.layerKey = null; this.redraw(); return; }
+    if (this.cache.has(key)) { ++this.seq; this.setBusy(null); this.setStatus(''); this.data = this.cache.get(key); this.dataKey = key; this.layerKey = null; this.redraw(); return; }
     const r = this.range(), seq = ++this.seq;
     const params = new URLSearchParams({player, scope: this.c.scope.value});
     if (r.t0 !== null) { params.set('t0', r.t0); params.set('t1', r.t1); }
     params.set('orient', 'attack');
     if (this.tab === 'trail') params.set('trail', '1');
     this.setStatus('Computing…');
+    const who = this.players().find(q => q.id === player);
+    this.setBusy(BUSY[this.tab] || 'Computing', [who ? who.display || who.id : null, r.range === 'full' ? 'the whole analysed range' : `${clock(r.t0)}\u2013${clock(r.t1)}`].filter(Boolean).join(' \u00b7 '));
     try {
       const data = await this.api('/api/analytics?' + params.toString());
       if (seq !== this.seq) return;   // a newer selection superseded this one
+      this.setBusy(null);
       this.cache.set(key, data);
       // an answer that carries the trail (the trail tab's, or a segment's: the camera's frame, which always carries it)
       // serves every tab
@@ -238,6 +244,7 @@ class AnalyticsView {
       this.redraw();
     } catch (error) {
       if (seq !== this.seq) return;
+      this.setBusy(null);
       this.data = null; this.dataKey = null; this.setNotice(error.message); this.setStatus(''); this.clear(); this.describe(null, error.message);
     }
   }
@@ -245,6 +252,7 @@ class AnalyticsView {
   setPaused(paused) {
     // While paused another analysis (team shape) owns the shared canvas, notice, legend, panel and status line: nothing
     // here writes to them. On resuming, everything is shown again from this view's own state.
+    if (paused) this.setBusy(null);      // before it stops writing: the overlay is the other analysis' then
     this.paused = !!paused;
     if (this.paused) { this.showHalves(false); return; }   // the other analysis draws on the board's canvas
     this.layerKey = null;
@@ -256,6 +264,17 @@ class AnalyticsView {
   // ---------- drawing ----------
   setNotice(text) { if (this.paused) return; if (this.notice.textContent !== text) { this.notice.textContent = text; this.notice.hidden = !text; } }
   setStatus(text) { if (this.paused) return; if (this.status.textContent !== text) this.status.textContent = text; }
+  setBusy(text, sub) {
+    // The overlay over the board (index.html #anBusy) while an answer is computed; it fades in after a moment, so a
+    // cached or quick answer never shows it. Team shape shares it (box.dataset.owner says whose it is).
+    const b = this.busy;
+    if (!b || !b.box || this.paused) return;
+    if (!text) { if (!b.box.hidden && b.box.dataset.owner === 'player') b.box.hidden = true; return; }
+    b.box.dataset.owner = 'player';
+    if (b.text && b.text.textContent !== text) b.text.textContent = text;
+    if (b.sub && b.sub.textContent !== (sub || '')) b.sub.textContent = sub || '';
+    if (b.box.hidden) b.box.hidden = false;
+  }
   clear() { if (this.paused) return; this.showHalves(false); if (this.view) { this.view.resize(); const g = this.view.geometry(); this.ctx.clearRect(0, 0, g.width, g.height); this.ctx.drawImage(this.view.drawPitch(g), 0, 0); } else this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height); this.legend.replaceChildren(); }
   colours() { return this.board ? this.board.colours : {A: '#b98cff', B: '#f6b564'}; }
 

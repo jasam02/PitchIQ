@@ -267,7 +267,7 @@ async function scenario(job) {
 async function paint(job) {
   // the painter on its three pens: SVG diagram and overlay (their elements in drawing order), the video and board canvases (calls)
   const C = sandbox.Coaching, labels = new Map(), colours = {A: '#b98cff', B: '#f6b564'}, out = {};
-  const svgOut = (svg) => find(svg, (m) => ['CIRCLE', 'ELLIPSE', 'RECT', 'POLYGON', 'POLYLINE', 'TEXT'].includes(m.tagName)).map((m) => ({tag: m.tagName,
+  const svgOut = (svg) => find(svg, (m) => ['CIRCLE', 'ELLIPSE', 'RECT', 'POLYGON', 'POLYLINE', 'PATH', 'TEXT'].includes(m.tagName)).map((m) => ({tag: m.tagName,
     fill: m.attrs.fill || null, stroke: m.attrs.stroke || null, opacity: m.attrs['stroke-opacity'] || null, width: m.attrs['stroke-width'] ? Number(m.attrs['stroke-width']) : null,
     r: m.attrs.r ? Number(m.attrs.r) : null, cx: m.attrs.cx ? Number(m.attrs.cx) : null, cy: m.attrs.cy ? Number(m.attrs.cy) : null, points: m.attrs.points || null,
     dash: m.attrs['stroke-dasharray'] || null, text: m.tagName === 'TEXT' ? m.textContent : null}));
@@ -1035,8 +1035,9 @@ def overlay_spec(tier):
 
 @unittest.skipUnless(NODE, 'needs node to run the page scripts')
 class BallDrawing(unittest.TestCase):
-    """paint: the ball (a small light disc with a dark halo, above the players) and its observed path (a thin solid light
-    line, under the players) on the diagram, the board and the video at tier world; unknown element types ignored."""
+    """paint: the ball (a small light disc with a dark halo, above the players; over the video a thin light ring around
+    it, never a disc over the ball) and its observed path (a thin solid light line, under the players; over the video a
+    thin ribbon) on the diagram, the board and the video at tier world; unknown element types ignored."""
 
     @classmethod
     def setUpClass(cls):
@@ -1063,20 +1064,20 @@ class BallDrawing(unittest.TestCase):
     def test_the_video_overlay_at_world_only(self):
         world = self.out['svg_world']
         u = 1920 / 640
-        balls = [x for x in world if x['tag'] == 'CIRCLE' and x['fill'] == '#f4f7f4']
-        self.assertEqual([(b['cx'], b['cy'], b['r']) for b in balls], [(500, 540, jsround(11 * u * .45))])
-        self.assertEqual(len([x for x in world if x['tag'] == 'POLYLINE' and x['points'] == '100,500 300,520 500,540']), 2)
+        u = 1920 / 960                      # the report's frame: TELE units of a picture shown about 960 px wide
+        balls = [x for x in world if x['tag'] == 'CIRCLE' and x['stroke'] == '#f4f7f4']
+        self.assertEqual([(b['cx'], b['cy'], b['r'], b['fill']) for b in balls], [(500, 540, jsround(7 * u), 'none')], 'a thin ring around the ball')
+        self.assertGreaterEqual(len([x for x in world if x['tag'] == 'POLYGON' and x['fill'] == '#f4f7f4']), 1, 'its path: a thin ribbon')
         for tier in ('pinned', 'image'):
             spec = self.out['svg_' + tier]
             with self.subTest(tier=tier):
-                self.assertFalse(any(x['fill'] == '#f4f7f4' for x in spec), 'no ball where the registration is not pitch-accurate')
-                self.assertFalse(any(x['points'] == '100,500 300,520 500,540' for x in spec))
-                self.assertTrue(any(x['tag'] == 'ELLIPSE' for x in spec), 'the player is still drawn')
-        arcs = lambda log: [c for c in log if c[0] == 'arc' and c[1:4] == [250, 270, jsround(11 * u * .5 * .45)]]
-        self.assertEqual(len(arcs(self.out['video_world'])), 1, 'the canvas over the video (960 px wide)')
-        self.assertIn(['set', 'fillStyle', '#f4f7f4'], self.out['video_world'])
+                self.assertFalse(any('#f4f7f4' in (x['fill'], x['stroke']) for x in spec), 'no ball and no path where the registration is not pitch-accurate')
+                self.assertTrue(any(x['tag'] in ('ELLIPSE', 'PATH', 'RECT') for x in spec), 'the player is still drawn (a ring; a box at the image tier)')
+        arcs = lambda log: [c for c in log if c[0] == 'arc' and c[1:4] == [250, 270, jsround(7 * .5)]]
+        self.assertEqual(len(arcs(self.out['video_world'])), 2, 'the canvas over the video (960 px wide): the ring over its dark edge')
+        self.assertIn(['set', 'strokeStyle', '#f4f7f4'], self.out['video_world'])
         self.assertEqual(arcs(self.out['video_image']), [])
-        self.assertNotIn(['set', 'fillStyle', '#f4f7f4'], self.out['video_image'])
+        self.assertNotIn(['set', 'strokeStyle', '#f4f7f4'], self.out['video_image'])
 
     def test_the_board(self):
         log, (x, y), r = self.out['board'], self.out['boardBall'], self.out['boardRadius']

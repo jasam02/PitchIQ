@@ -4,7 +4,10 @@ its target, a challenge, a ball that got away, a change out of sight, a defender
 carry that beat a defender against a sideways one that did not), the goal's strike read on the frames (a saved shot is
 not a goal), and the judged sequence: an early mistake does not hide the later actions, the moments are distinct and in
 time order, the finish is kept, an unseen change is never paused on, the report repeats no sentence, anonymous players
-get no invented identity and no text guesses anyone's gender.
+get no invented identity and no text guesses anyone's gender. The Dec 2 'questions' clip (BAR-RMA 89:17-89:29): a
+0.3 s jump of the ball track to another object is not the ball (no 50 m 'through ball' of a 17 m pass), a ball rolling
+past a player untouched is not his (a struck one is), a short pass behind a running team-mate is the passer's loss,
+and a counter-attack's quick run in transition that the first pass found is a key moment of its own.
 
 Frames are built at 15 a second from pitch positions with a simple camera (image x = 100 + 33 x, y = 300 + 33 y, every
 player 60 px tall, about 1.8 m), so the ball at a player's feet in the image is the ball at his feet on the pitch.
@@ -458,6 +461,170 @@ class TheSequence(unittest.TestCase):
         seq.build()
         self.assertFalse([e for e in seq.ev if e['kind'] != 'shot'])
         self.assertEqual(seq.moments(4), [])
+
+class TheBallsIslands(unittest.TestCase):
+    """actions.ball_islands, the rule both the goal analysis (Frames) and the action layer use."""
+    def test_a_short_jump_to_another_object_is_not_the_ball(self):
+        from soccer.moments.actions import ball_islands
+        t = np.arange(0, 3.0, .2)
+        xy = np.array([[50.0+2.0*x, 50.0] for x in t])
+        xy[7:9] = [76.0, 9.0]                                    # 0.2 s at the far touchline (BAR-RMA 89:21)
+        isl = ball_islands(t, xy)
+        self.assertEqual(list(np.flatnonzero(isl)), [7, 8])
+
+    def test_a_flicker_to_a_still_spot_keeps_the_ball_moving_on(self):
+        from soccer.moments.actions import ball_islands
+        # the ball crosses into the box while the track flicks to a still spot (BAR-RMA 53:25): the spot goes, not the ball
+        t = np.arange(0, 3.0, .2)
+        xy = np.array([[20.0-3.0*x, 40.0] for x in t])
+        for k in (5, 6, 10, 11):
+            xy[k] = (17.9, 31.6)
+        isl = ball_islands(t, xy)
+        self.assertEqual(list(np.flatnonzero(isl)), [5, 6, 10, 11])
+
+    def test_a_fast_pass_and_a_long_stretch_are_the_ball(self):
+        from soccer.moments.actions import ball_islands
+        t = np.arange(0, 3.0, .2)
+        xy = np.array([[30.0+25.0*x, 34.0] for x in t])        # a 25 m/s ball: fast, never a jump
+        self.assertFalse(ball_islands(t, xy).any())
+        xy = np.array([[30.0, 34.0]]*8+[[70.0, 10.0]]*7)        # the track moves on for 1.2 s: that is the ball now
+        self.assertFalse(ball_islands(t, xy).any())
+
+    def test_no_pass_is_read_from_a_jump_of_the_track(self):
+        # a1 passes 17 m to a2; for 0.3 s the track sits on a spot 40 m away beside a3 (BAR-RMA 89:21)
+        def ball(t):
+            if t < 1.0:
+                return (40.3, 30)
+            if 1.6 <= t < 1.9:
+                return (70.0, 9.5)
+            if t <= 2.2:
+                return (40.3+(t-1.0)*13.5, 30+(t-1.0)*2.0)
+            return (56.6, 32.4)
+        players = {'a1': ('A', 'PLAYER', still((40, 30))), 'a2': ('A', 'PLAYER', still((56.4, 32.4))),
+                   'a3': ('A', 'PLAYER', still((70.2, 9.5))), 'b1': ('B', 'PLAYER', still((48, 40)))}
+        F = frames(0, 3, players, ball)
+        self.assertGreater(F._drop_islands(), 0)
+        ev, _ = run_actions(F)
+        passes = [(e['actor'], e['receiver']) for e in ev if e['kind'] == 'pass']
+        self.assertEqual(passes, [('a1', 'a2')])
+
+
+class TheBallWentPast(unittest.TestCase):
+    def test_a_ball_rolling_past_a_player_untouched_is_not_his(self):
+        # the ball rolls at 6 m/s along y = 30; a2 runs across it the other way and it passes right by his feet
+        ball = lambda t: (40.3, 30) if t < 1.0 else (40.3+6.0*(t-1.0), 30)          # noqa: E731
+        players = {'a1': ('A', 'PLAYER', still((40, 30))), 'a2': ('A', 'PLAYER', lerp((46.2, 33), (46.2, 27), 1.0, 2.5)),
+                   'b1': ('B', 'PLAYER', still((55, 30)))}
+        F = frames(0, 3, players, ball)
+        _, sp = run_actions(F, team='B')
+        self.assertNotIn('a2', [s['key'] for s in sp])
+        self.assertIn('a2', [b['key'] for b in F.brushes])
+
+    def test_a_ball_struck_at_a_players_feet_is_his(self):
+        # slow before a1's touch, fast after it: struck there, never 'went past' (Veo 69:24: the shot)
+        def ball(t):
+            if t < 1.0:
+                return (40.0+2.5*t, 30)
+            if t < 1.2:
+                return (42.5, 30)
+            return (42.5+22.0*(t-1.2), 30)
+        players = {'a1': ('A', 'PLAYER', still((42.4, 30.2))), 'b1': ('B', 'PLAYER', still((37, 36)))}
+        F = frames(0, 2, players, ball)
+        sp = gq.spells(F, gq.holders(F))
+        self.assertIn('a1', [s['key'] for s in sp])
+
+
+def counter_scenario():
+    """B has the ball; b1 plays it short behind b2, who is running across (the ball passes 1.3 m behind him), and a1 takes
+    it at t = 2.37; a2 breaks forward down the right at once and a1 finds him at t = 4.0; a2 carries on and passes to a3,
+    who scores at t = 8.2. The goal is a counter-attack (goals.Goal.counter)."""
+    def a1(t):
+        return (42.0, 34.0) if t < 2.37 else lerp((42.0, 34.0), (50.0, 36.0), 2.37, 4.0)(t)
+
+    def a2(t):
+        return lerp((44.0, 44.0), (56.35, 56.35), 2.2, 5.2)(t) if t < 5.2 else lerp((56.35, 56.35), (75.0, 48.0), 5.2, 7.0)(t)
+    a3 = lerp((78.0, 42.0), (85.0, 38.0), 5.0, 7.6)
+
+    def ball(t):
+        if t < 1.0:
+            return (51.8, 34.0)
+        if t <= 2.37:
+            return (51.8-7.0*(t-1.0), 34.0)
+        if t <= 4.0:
+            return (a1(t)[0]+.3, a1(t)[1])
+        if t <= 5.2:
+            return lerp((50.3, 36.0), (56.6, 56.4), 4.0, 5.2)(t)
+        if t <= 7.0:
+            return (a2(t)[0]+.3, a2(t)[1])
+        if t <= 7.6:
+            return lerp((75.3, 48.0), (85.3, 38.0), 7.0, 7.6)(t)
+        if t <= 8.2:
+            return (85.3, 38.0)
+        if t <= 9.0:
+            return lerp((85.3, 38.0), (104.8, 34.0), 8.2, 9.0)(t)
+        return (104.8, 34.0)
+    players = {'b1': ('B', 'PLAYER', still((52.0, 34.0))), 'b2': ('B', 'PLAYER', lerp((48.0, 37.0), (48.0, 29.0), 0.0, 3.0)),
+               'a1': ('A', 'PLAYER', a1), 'a2': ('A', 'PLAYER', a2), 'a3': ('A', 'PLAYER', a3),
+               'b3': ('B', 'PLAYER', still((70.0, 30.0))), 'b4': ('B', 'PLAYER', still((88.0, 30.0))),
+               'k': ('B', 'GOALKEEPER', still((103.0, 34.0)))}
+    F = frames(0, 9.5, players, ball)
+    g = Goal('A', strike=8.2)
+    g.counter = {'kind': 'counter_attack', 'wonAt': 2.37, 'zone': 'own_half', 'seconds': 6.0, 'progressM': 52.0,
+                 'paceMS': 8.7, 'fromGoalM': 63.0, 'afterSetPiece': None}
+    names = {'a1': 'A-05', 'a2': 'A-10', 'a3': 'A-09', 'b1': 'B-04', 'b2': 'B-02'}
+    seq = gq.Sequence(Data(), None, g, 0.0, 8.2, name=lambda k: names.get(k, 'a player'), team_word=lambda t: f'Team {t}',
+                      frames=F, strike=8.2)
+    seq.build()
+    return seq
+
+
+class TheCounterAttack(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.seq = counter_scenario()
+        cls.chosen = cls.seq.moments(4)
+        cls.sec = cls.seq.sections(cls.chosen, 'intermediate', gq.POINTERS)
+
+    def test_the_pass_behind_the_runner_is_the_passers_loss(self):
+        c = self.seq.creation
+        self.assertEqual((c['actor'], c['opponent']), ('a1', 'b1'))
+        self.assertEqual(c['facts']['missed']['receiver'], 'b2')
+        node = next(n for n in self.seq.nodes if n['kind'] == 'pass_behind')
+        self.assertEqual((node['side'], node['players']), ('conceding', ['b1']))
+        self.assertIn('b2', node['related'])
+        self.assertIn('B-04', node['observed'])
+        self.assertIn('behind B-02', node['observed'])
+        self.assertEqual(node['pointer'], 'pass_in_front')
+        self.assertIn('in front of the runner', node['alternative'])
+        self.assertTrue(node['facts'].get('counterStart', {}).get('missed'))
+
+    def test_the_quick_run_in_transition_is_a_moment_of_its_own(self):
+        tr = self.seq.transition
+        self.assertIsNotNone(tr)
+        self.assertEqual((tr['runner'], tr['passer']), ('a2', 'a1'))
+        node = tr['node']
+        self.assertEqual((node['kind'], node['title'], node['phase']), ('transition', 'Quick run in transition', 'development'))
+        self.assertIn('As soon as Team A won the ball, A-10 broke forward down the right, and A-05 found them', node['observed'])
+        self.assertEqual(node['pointer'], 'transition_outlet')
+        kinds = [m['kind'] for g in self.chosen for m in g['members']]
+        self.assertIn('pass_behind', kinds)
+        self.assertIn('transition', kinds)
+        self.assertEqual(len([n for n in self.seq.nodes if n['kind'] == 'transition']), 1)
+
+    def test_the_overview_tells_the_start_and_the_transition(self):
+        ov = self.sec['overview']
+        self.assertIn('with a pass behind its runner', ov)
+        self.assertIn('A-10 broke forward at once and A-05 found them', ov)
+        self.assertNotIn('a quick run in transition (', ov)                    # told once, not again in the list
+
+    def test_no_transition_moment_without_a_counter(self):
+        seq = counter_scenario()
+        self.assertIsNotNone(seq.transition)
+        g = Goal('A', strike=8.2)                                               # the same play, not a counter
+        seq2 = gq.Sequence(Data(), None, g, 0.0, 8.2, frames=seq.F, strike=8.2)
+        seq2.build()
+        self.assertIsNone(seq2.transition)
+        self.assertNotIn('transition', [n['kind'] for n in seq2.nodes])
 
 
 if __name__ == '__main__':

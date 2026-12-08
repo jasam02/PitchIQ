@@ -978,6 +978,9 @@ function build(id, snaps, clip, A) {
   if (!shapeTeams.length) hideAll(document, '#analyticsPanel .an-cats button[data-cat="team"]');
   const analytics = Analytics.create({canvas: $('analyticsCanvas'), notice: $('analyticsNotice'), status: $('anStatus'), legend: $('anLegend'), video: anClock,
     board: tactical, api: staticApi, colourInputs: [$('teamAColour'), $('teamBColour')], insights: $('anInsights'),
+    // the snapshot was taken from a full match, with the app's two-halves map shown in place of the board's canvas: the
+    // module is given it so it hides it again (this video is one map; else a frozen heatmap covers every tab)
+    halvesCanvas: $('anHalves'),
     controls: {tabs: [...document.querySelectorAll('#analyticsPanel [data-cat-tabs=player] button')], team: $('anTeam'), player: $('anPlayer'),
                range: $('anRange'), custom: $('anCustom'), t0: $('anT0'), t1: $('anT1'), scope: $('anScope'), scopeWrap: $('anScopeWrap')}});
   const teamShape = TeamShape.create({canvas: $('analyticsCanvas'), notice: $('analyticsNotice'), status: $('anStatus'), legend: $('anLegend'),

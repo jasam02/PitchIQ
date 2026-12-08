@@ -71,6 +71,8 @@ class TeamShapeView {
     this.ctx = this.canvas.getContext('2d');
     this.notice = options.notice;
     this.status = options.status;
+    this.busy = options.busy || null;   // {box, text, sub}: the overlay over the board while something is worked out (shared with the player analytics)
+    this.computing = false;
     this.legend = options.legend;
     this.insights = options.insights;
     this.c = options.controls;
@@ -130,6 +132,7 @@ class TeamShapeView {
   placeUnder() { this.under.hidden = !this.active || !!this.phaseView(); }   // the snapshot slider and history serve "Over time" only
 
   setActive(on) {
+    if (!on) this.setBusy(null);         // before it stops writing: the overlay is the player analytics' again
     this.active = !!on;
     this.placeUnder();
     if (!this.active) return;
@@ -182,6 +185,7 @@ class TeamShapeView {
   empty(text) {
     // Nothing to show (no result, an invalid range, a failed request): the pitch alone and the reason, everywhere.
     this.message = text || EMPTY; this.data = null; this.other = null; this.shot = null; this.layerKey = null;
+    this.computing = false;
     this.setStatus('');
     this.redraw();
   }
@@ -192,9 +196,11 @@ class TeamShapeView {
     if (r.invalid) { ++this.seq; this.empty('Enter both times of the custom range, in seconds.'); return; }
     const seq = ++this.seq, team = this.c.team.value;
     this.setStatus('Computing team shape…');
+    this.computing = true; this.paintBusy();
     try {
       const data = await this.fetchReport(team);
       if (seq !== this.seq) return;
+      this.computing = false;
       if (data.range.note === 'outside') {
         const [s0, s1] = data.range.segment;
         this.empty(`The range ${clock(r.t0)}–${clock(r.t1)} lies outside the analysed segment (${clock(s0)}–${clock(s1)}).`);
@@ -215,6 +221,7 @@ class TeamShapeView {
       if (this.tab === 'formation' && this.period === null) this.period = this.bestPeriodIndex(t);
       this.layerKey = null;
       await this.setSnap(t, true);
+      if (seq === this.seq) this.paintBusy();   // the snapshot shown (or failed): the overlay goes
     } catch (error) {
       if (seq !== this.seq) return;
       this.empty(error.message);
@@ -280,9 +287,31 @@ class TeamShapeView {
   // ---------- drawing ----------
   setNotice(text) { if (!this.active) return; if (this.notice.textContent !== text) { this.notice.textContent = text; this.notice.hidden = !text; } }
   setStatus(text) { if (!this.active) return; if (this.status.textContent !== text) this.status.textContent = text; }
+  setBusy(text, sub) {
+    // The overlay over the board (index.html #anBusy): a pitch being scanned, what is worked out and a sweep. It fades in
+    // after a moment, so a quick answer never shows it; the player analytics share it (box.dataset.owner says whose).
+    const b = this.busy;
+    if (!b || !b.box || !this.active) return;
+    if (!text) { if (!b.box.hidden && b.box.dataset.owner === 'team') b.box.hidden = true; return; }
+    b.box.dataset.owner = 'team';
+    if (b.text && b.text.textContent !== text) b.text.textContent = text;
+    if (b.sub && b.sub.textContent !== (sub || '')) b.sub.textContent = sub || '';
+    if (b.box.hidden) b.box.hidden = false;
+  }
+  paintBusy() {
+    // A report being asked for, or (formations with and without the ball shown) the match's possession being worked out.
+    const ph = this.data && this.data.formation && this.data.formation.phases;
+    if (this.computing) {
+      const r = this.range(), what = r.custom && !r.invalid ? `${clock(r.t0)}\u2013${clock(r.t1)}` : 'the whole analysed range';
+      this.setBusy('Computing team shape', `Team ${this.c.team.value} \u00b7 ${what}`);
+    } else if (this.phaseView() && ph && !ph.available && ph.building) {
+      this.setBusy('Working out the match\u2019s possession', 'The shapes with and without the ball follow it (about a minute the first time).');
+    } else this.setBusy(null);
+  }
 
   redraw() {
     if (!this.active) return;
+    this.paintBusy();
     if (!this.view) {
       // No result: an empty board, the reason, and no chart or history.
       this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);

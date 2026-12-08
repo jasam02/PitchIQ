@@ -20,6 +20,7 @@ Confidence (high / medium / low): the lower of presence (the share of the window
 margin to the nearest line boundary (metres between the player's depth and the middle of the gap to the next line).
 Roles are an inference from positions: the report states role-based criticism more softly at medium and drops it at low.
 """
+import bisect
 from collections import defaultdict
 
 import numpy as np
@@ -195,20 +196,40 @@ class Roles:
             names = [r['role'] for _, r in items]
             for _, r in items:
                 r['stability'] = round(names.count(r['role'])/len(names), 2)
+        # per person, the window centres in time order (all of them, and those of the defensive organisation) and their
+        # records: role_at looks the nearest up by bisection, cheap enough to answer every sample exactly (Engine.role)
+        self._index = {}
+        for pid, items in self.by_pid.items():
+            items = sorted(items, key=lambda it: it[0])
+            dfn = [it for it in items if it[1].get('basis') == 'defending']
+            self._index[pid] = ([c for c, _ in items], [r for _, r in items], [c for c, _ in dfn], [r for _, r in dfn])
+
+    @staticmethod
+    def _nearest(centres, records, t):
+        """(distance, record) of the window centre nearest t (the earlier one on a tie), or None."""
+        i = bisect.bisect_left(centres, t)
+        best = None
+        for j in (i-1, i):
+            if 0 <= j < len(centres):
+                dist = abs(centres[j]-t)
+                if best is None or dist < best[0]:
+                    best = (dist, records[j])
+        return best
 
     def role_at(self, pid, t):
         """The role record of person `pid` at time t: the nearest window within DEFENDING_NEAR_S that saw the team's
         defensive organisation, else the nearest window within NEAR_S. A window of the team's own possession places a
         full back who pushed on among the midfielders (on a synthetic scene a left midfielder became a 'wing-back' and
         a striker who dropped deep a 'midfielder'), so it is only the fallback."""
-        items = self.by_pid.get(int(pid))
-        if not items:
+        idx = self._index.get(int(pid))
+        if idx is None:
             return None
-        defending = [it for it in items if it[1].get('basis') == 'defending' and abs(it[0]-t) <= DEFENDING_NEAR_S]
-        if defending:
-            return min(defending, key=lambda it: abs(it[0]-t))[1]
-        best = min(items, key=lambda it: abs(it[0]-t))
-        return best[1] if abs(best[0]-t) <= NEAR_S else None
+        centres, records, d_centres, d_records = idx
+        near = self._nearest(d_centres, d_records, t)
+        if near is not None and near[0] <= DEFENDING_NEAR_S:
+            return near[1]
+        near = self._nearest(centres, records, t)
+        return near[1] if near is not None and near[0] <= NEAR_S else None
 
     def shape_at(self, t):
         if not self.windows:

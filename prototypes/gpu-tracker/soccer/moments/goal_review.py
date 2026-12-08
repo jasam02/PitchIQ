@@ -1395,6 +1395,10 @@ class Review:
             popup.update(category=atk['heading'], whyLabel='Why it worked.')
             if atk.get('evidence'):
                 popup['evidence'] = atk['evidence']
+        if isinstance(p.get('card'), dict):
+            # what the moment was when its classification can't say it (goal_sequence._counter_start: 'Ball lost', the
+            # turnover a counter-attack came from); the classification itself stays
+            popup.update({k: v for k, v in p['card'].items() if k in ('category', 'categoryTitle', 'tone')})
         role = self.ROLE_OF_PHASE.get(p['phase'], 'contributing')
         audit = {'timestamp': round(t, 3), 'clock': self.clock(t), 'players': players, 'observed': p['observed'],
                  'interpretation': p['interpretation'], 'consequence': p.get('consequence'), 'alternative': better,
@@ -1404,7 +1408,7 @@ class Review:
         return {'id': rid, 'index': k, 'source': 'sequence', 't': round(float(ev['time']), 3), 'frame': ev['frame'], 'seek': ev['seek'],
                 'clock': self.clock(t), 'type': p['kind'], 'classification': cat, 'categoryLabel': info['label'],
                 'title': p['title'], 'side': p['side'], 'team': p['team'], 'polarity': info['polarity'], 'role': role,
-                'roleLabel': ROLES[role], 'phase': p['phase'], 'phaseLabel': gq.PHASE_LABELS.get(p['phase'], p['phase']),
+                'roleLabel': ROLES[role], 'phase': p['phase'], 'phaseLabel': self.v3.phase_label(p['phase']),
                 'primaryPlayers': [x['id'] for x in players if x['role'] == 'primary'],
                 'relatedPlayers': [x['id'] for x in players if x['role'] == 'related'], 'players': players,
                 'observed': p['observed'], 'context': None, 'interpretation': p['interpretation'], 'consequence': p.get('consequence'),
@@ -1437,6 +1441,10 @@ class Review:
                  if k not in ('passed',)}
             if 'passed' in e['facts']:
                 f['passed'] = [self._pid(x) for x in e['facts']['passed'] if isinstance(x, (int, np.integer))]
+            if isinstance(e['facts'].get('missed'), dict):
+                # the team-mate a pass went behind (goal_sequence._missed): an id, as the other people here
+                mr = e['facts']['missed'].get('receiver')
+                f['missed'] = dict(e['facts']['missed'], receiver=self._pid(mr) if isinstance(mr, (int, np.integer)) else None)
             out.append({'type': e['kind'], 't': round(e['t'], 3), 'clock': self.clock(e['t']), 'team': e['team'],
                         'actor': self._pid(e['actor']) if isinstance(e['actor'], (int, np.integer)) else None,
                         'receiver': self._pid(e['receiver']) if isinstance(e['receiver'], (int, np.integer)) else None,
@@ -1491,7 +1499,7 @@ class Review:
                    'sections': sections}
         w = self.window
         replay = {'start': w['t0'], 'end': w['t1'], 'autoPause': True, 'leadS': 2.0,
-                  'segments': [{'t0': w['t0'], 't1': w['t1'], 'label': 'The attack' if self.g.kind != 'penalty' else 'The play that won the penalty'}]
+                  'segments': [{'t0': w['t0'], 't1': w['t1'], 'label': self._attack_label()}]
                   + ([{'t0': w['kick']['t0'], 't1': w['kick']['t1'], 'label': 'The penalty kick'}] if w.get('kick') else []),
                   'pauses': [{'id': m['id'], 't': m['t'], 'seek': m['seek'], 'frame': m['frame']} for m in moments],
                   'goal': round(self.ball_in(), 2)}
@@ -1522,6 +1530,12 @@ class Review:
                 'summary': summary, 'replayConfiguration': replay, 'reviewStatus': 'system', 'actions': self._v3_actions(),
                 'audit': gq.audit(seq), 'candidates': len(seq.nodes), 'sequenceGraph': graph, 'notes': notes,
                 'writingCheck': self._writing(moments, sections)}
+
+    def _attack_label(self):
+        """The replay's segment: 'The counter-attack' for a goal from one (counter.py), 'The play that won the penalty'."""
+        if self.g.kind == 'penalty':
+            return 'The play that won the penalty'
+        return {'counter_attack': 'The counter-attack', 'high_turnover': 'The ball won back and the attack'}.get(self.g.kind, 'The attack')
 
     def _writing(self, moments, sections):
         """voice.audit over what the coach reads (the popups and the sections): sentences carrying a raw label, a measurement, a
@@ -1568,7 +1582,7 @@ class Review:
         factors = self._factors(chosen, moments, groups)
         w = self.window
         replay = {'start': w['t0'], 'end': w['t1'], 'autoPause': True, 'leadS': 2.0,
-                  'segments': [{'t0': w['t0'], 't1': w['t1'], 'label': 'The attack' if self.g.kind != 'penalty' else 'The play that won the penalty'}]
+                  'segments': [{'t0': w['t0'], 't1': w['t1'], 'label': self._attack_label()}]
                   + ([{'t0': w['kick']['t0'], 't1': w['kick']['t1'], 'label': 'The penalty kick'}] if w.get('kick') else []),
                   'pauses': [{'id': m['id'], 't': m['t'], 'seek': m['seek'], 'frame': m['frame']} for m in moments],
                   'goal': round(float(self.g.t_in), 2)}

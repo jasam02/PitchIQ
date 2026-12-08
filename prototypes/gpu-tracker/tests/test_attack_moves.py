@@ -541,7 +541,9 @@ NODE, PANEL_RUN = _node_harness()
 
 @unittest.skipUnless(NODE, 'needs node to run the page scripts')
 class PageDrawing(unittest.TestCase):
-    """coaching.js paint(): the space a run attacked, the pass line, the back line and a run's marks, by tier."""
+    """coaching.js paint(): the space a run attacked, the pass line, the back line and a run's marks, by tier (over the
+    video in the broadcast look of Dec 2: a soft area, ribbons, the back line in dashed pieces, a run's steps as dots whose
+    words appear only with the style's 'Measurements and notes')."""
 
     @classmethod
     def setUpClass(cls):
@@ -563,20 +565,22 @@ class PageDrawing(unittest.TestCase):
 
     def test_world_draws_the_space_the_pass_the_line_and_the_marks(self):
         sh = self.world['overlay']['shapes']
-        self.assertTrue(any(s['tag'] == 'POLYGON' and s['fillOpacity'] == '0.16' for s in sh), 'the space: a faint area')
-        self.assertIn('run start', [t['text'] for t in self.world['overlay']['texts']])
-        self.assertTrue(any(s['tag'] == 'POLYLINE' and s['dash'] for s in sh), 'the back line: a thin dashed line')
+        space = [s for s in sh if s['tag'] == 'POLYGON' and s['fill'] == '#5ef2c8' and s['fillOpacity']]
+        self.assertTrue(space and all(float(s['fillOpacity']) <= .16 for s in space), 'the space: a faint area')
+        self.assertTrue(any(s['tag'] == 'CIRCLE' and s['fill'] == '#5ef2c8' for s in sh), 'the run start: a small mark on the path')
+        self.assertNotIn('run start', [t['text'] for t in self.world['overlay']['texts']], 'its words only on request (no clutter)')
+        self.assertGreater(len([s for s in sh if s['tag'] == 'POLYGON' and s['fill'] == '#F1F5F2']), 1, 'the back line: thin dashed pieces')
 
     def test_pinned_keeps_the_back_line_only(self):
         sh = self.pinned['overlay']['shapes']
-        self.assertFalse(any(s['tag'] == 'POLYGON' and s['fillOpacity'] == '0.16' for s in sh))
-        self.assertNotIn('run start', [t['text'] for t in self.pinned['overlay']['texts']])
-        self.assertTrue(any(s['tag'] == 'POLYLINE' and s['dash'] for s in sh))
+        self.assertFalse(any(s['tag'] == 'POLYGON' and s['fill'] == '#5ef2c8' for s in sh), 'no space and no pass where the registration is not pitch-accurate')
+        self.assertFalse(any(s['tag'] == 'CIRCLE' and s['fill'] == '#5ef2c8' for s in sh), 'no run marks')
+        self.assertGreater(len([s for s in sh if s['tag'] == 'POLYGON' and s['fill'] == '#F1F5F2']), 1, 'the back line through the feet of the defenders stays')
         self.assertLess(len(sh), len(self.world['overlay']['shapes']))
 
     def test_the_diagram_draws_all_four(self):
         d = self.diagram['diagram']
-        self.assertTrue(any(s['tag'] == 'POLYGON' and s['fillOpacity'] == '0.16' for s in d['shapes']))
+        self.assertTrue(any(s['tag'] == 'POLYGON' and s['fillOpacity'] == '0.12' for s in d['shapes']), 'the space: a faint area')
         self.assertIn('received', [t['text'] for t in d['texts']])
 
 

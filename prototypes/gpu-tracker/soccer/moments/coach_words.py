@@ -71,6 +71,10 @@ POINTERS = {
                    'intermediate': 'After winning the ball, make the first pass a safe one to a free team-mate.',
                    'advanced': 'Secure the first pass after a regain unless the forward pass is clearly on.'},
 }
+PASS_POINTERS = {'development': 'Pass into the space in front of a running team-mate, softly enough for them to reach it.',
+                 'intermediate': "Play the ball into the runner's path, weighted so they take it in their stride.",
+                 'advanced': "Through-ball weight: the ball should die into the runner's stride, before the keeper or the cover can get to it."}
+SET_PIECE_WORDS = {'CORNER_KICK': 'corner', 'FREE_KICK': 'free kick', 'THROW_IN': 'throw-in'}   # counter.SET_PIECE_WORDS
 TITLE_BY_FEATURE = (('between', 'Run between two defenders'), ('behind', 'Run in behind the defence'),
                     ('overlap', 'Overlapping run'), ('underlap', 'Run inside the ball carrier'),
                     ('betweenLines', 'Run into space between the lines'), ('option', 'Run that opened a passing option'))
@@ -189,6 +193,75 @@ def _where(w):
     return 'into an open passing lane ahead of the ball'
 
 
+def _w_run_pass(w, pa, where, one):
+    """A good run and the pass played into it that did not reach the runner (offball.py, passing.attempt): into the
+    space ahead of them and too hard (the right pass, the weight off), or cut out; and where the pass should have gone
+    (facts['option'], passing.best_target) when that was somewhere else."""
+    opt = w.f.get('option') if isinstance(w.f.get('option'), dict) else {}
+    right = pa.get('right')
+    feet_by = w.who('feetBy', 'defender') if w.f.get('feetBy') else None
+    by = w.who('by', 'opponent') if w.f.get('by') else None
+    runner, passer = w.who('runner', 'runner'), w.who('carrier', 'passer')
+    if pa.get('outcome') == 'overhit' and pa.get('aim') == 'space':
+        hard = 'just a touch too hard' if pa.get('touch') else 'too hard'
+        # 'the right pass' only when the best target (passing.best_target) was a ball into the space too: otherwise the
+        # model found no safe target (right None) or a better one at the feet (right False), and the words stay neutral
+        finding = (f"{w.who('runner', 'runner', True, one)} ran {where} and {w.who('carrier', 'passer', para=one)} "
+                   + ('made the right pass, into the space ahead of them' if right else
+                      'played the ball into the space ahead of them') + f"; it was {hard}.")
+        what = (f"At {w.clock}, {runner} ran {where}. {vc.cap(passer)} played the ball into the space ahead of them"
+                + (f" rather than to their feet, where {feet_by} could have cut it out" if feet_by and right else '')
+                + f". The ball ran on ahead of {runner}" + (f" and {by} got to it first." if by else '.'))
+        if right:
+            why = w.band_pick('A pass into the space in front of a running team-mate is the right pass.',
+                              "Passing into the space ahead of the runner, not to their feet, is what puts a runner through: "
+                              "the idea was right.",
+                              "The through ball into the runner's path was the right option; only the weight was off.")
+            assessment = 'The right run and the right pass: only the weight was off. A touch softer and the runner is through.'
+        elif right is False:
+            why = 'A ball into the space can put a runner through, but here a pass to their feet was the safer option.'
+            assessment = 'A good run. The pass into the space was a touch too hard; a pass to their feet was also on.'
+        else:
+            why = w.band_pick('A pass into the space in front of a running team-mate can put them through.',
+                              'A ball into the space ahead of the runner can put them through; this one ran a little too far.',
+                              "A ball into the runner's path can beat the line; this one was weighted a little too far.")
+            assessment = 'A good run, and the ball went into the space ahead of them: only the weight was off.'
+        after = (f"{vc.cap(by)} got to the ball before {runner}." if by else f"The ball ran away from {runner}.")
+        return finding, what, why, after, assessment
+    if pa.get('outcome') == 'behind':
+        # the ball went where the runner had been (passing.behind): the pass, not the run, is the point; the suggested
+        # pass (facts['option']) shows where it should have gone
+        ahead = opt.get('kind') == 'space'
+        finding = (f"{w.who('runner', 'runner', True, one)} ran {where}, but {w.who('carrier', 'passer', para=one)}'s "
+                   f"pass went behind them.")
+        what = (f"At {w.clock}, {runner} ran {where}. {vc.cap(passer)} played the ball behind them, where they had been, so "
+                f"they could not take it on the run" + (f", and {by} got to it first." if by else '.')
+                + (' A pass into the space ahead of them was on.' if ahead else ''))
+        why = w.band_pick('The run gave the player on the ball a forward pass; the pass needed to go in front of the runner.',
+                          "The run created the forward option; the pass had to lead the runner, into the space they were "
+                          "running into.",
+                          "The run opened the line; the ball had to go into the runner's stride, not behind it.")
+        after = (f"{vc.cap(by)} got to the ball." if by else f'{w.O} had the ball.')
+        assessment = 'A good run; the pass went behind the runner. Lead the runner: pass into the space they are running into.'
+        return finding, what, why, after, assessment
+    # cut out
+    into = 'into the space ahead of them' if pa.get('aim') == 'space' else 'to their feet'
+    finding = (f"{w.who('runner', 'runner', True, one)} ran {where}; {w.who('carrier', 'passer', para=one)}'s pass {into} "
+               f"was cut out" + (f" by {by}." if by else '.'))
+    better = ''
+    if pa.get('aim') == 'feet' and opt.get('kind') == 'space':
+        better = ' A pass into the space ahead of the runner was on, where the defender could not reach it.'
+    what = (f"At {w.clock}, {runner} ran {where} and {passer} played the ball {into}, but "
+            + (f"{by} got to it first." if by else 'the other team got to it first.') + better)
+    why = w.band_pick('The run gave the player on the ball a forward pass.',
+                      'The run created the forward option; the pass did not get through.',
+                      'The run opened the line; the pass into it was read.')
+    after = f'{w.O} had the ball.'
+    assessment = ('A good run. The pass to the feet was the one the defender could reach: the space ahead was the better ball.'
+                  if better else 'A good run; the pass into it did not get through this time.')
+    return finding, what, why, after, assessment
+
+
 def _short_where(w):
     feats = w.f.get('features') or []
     return next((text for key, text in SHORT_WHERE if key in feats), 'in space')
@@ -199,14 +272,24 @@ def _run_title(ep):
     feats = set(facts.get('features') or [])
     if facts.get('direction') == 'back':
         return 'Dropped in to offer a passing option'
+    tail = ''
+    pa = facts.get('pass') if isinstance(facts.get('pass'), dict) else None
+    if ep['kind'] == 'run_unrewarded' and pa:
+        # the pass played into the run (passing.attempt)
+        if pa.get('outcome') == 'overhit':
+            tail = ', through ball a touch too hard' if pa.get('touch') and pa.get('aim') == 'space' else ', pass too hard'
+        elif pa.get('outcome') == 'cut_out':
+            tail = ', pass cut out'
+        elif pa.get('outcome') == 'behind':
+            tail = ', pass played behind them'
     for key, text in TITLE_BY_FEATURE:
         if key in feats or facts.get('overlap') == key:
             if ep['kind'] == 'run_found':
                 if facts.get('freeAtReception') is False:
                     text = text.replace(' into space', '')       # marked as the ball arrived (audit CVP-07)
                 return text.replace('Run ', 'Run and pass ', 1) if text.startswith('Run ') else text+', found by a pass'
-            return text
-    return 'Run into space'
+            return text+tail
+    return 'Run into space'+tail
 
 
 def _w_run(w):
@@ -228,6 +311,9 @@ def _w_run(w):
             ('in space away from ' + w.O + chr(39) + 's defenders') if w.f.get('freeAtReception') else None
         after = f"{w.who('runner', 'runner', start=True)} {'took the ball ' + place if place else 'received the ball'}."
         return finding, what, why, after, 'A good decision from both the runner and the passer, and well executed.'
+    pa = w.f.get('pass') if isinstance(w.f.get('pass'), dict) else None
+    if kind == 'run_unrewarded' and pa and pa.get('outcome') in ('overhit', 'cut_out', 'behind'):
+        return _w_run_pass(w, pa, where, one)
     if kind == 'run_unrewarded':
         if w.f.get('direction') == 'back':
             finding = f"{w.who('runner', 'runner', True, one)} dropped into an open lane to give the player on the ball an option."
@@ -275,8 +361,14 @@ def _w_run(w):
     else:
         away = {'back': 'backwards', 'sideways': 'sideways'}.get(nxt, 'elsewhere')
         finding = f"{w.who('runner', 'runner', True, one)} was free {_short_where(w)}, but the ball went {away} instead."
-    what = (f"At {w.clock}, {w.who('runner', 'runner')} made a good run {where}. For a moment the passing lane from "
-            f"{w.who('carrier', 'ball carrier')}, who had nobody close to them, looked open.")
+    opt = w.f.get('option') if isinstance(w.f.get('option'), dict) else {}
+    if opt.get('kind') == 'space':
+        # the suggested pass goes ahead of the runner (passing.best_target), and the words say so
+        what = (f"At {w.clock}, {w.who('runner', 'runner')} made a good run {where}. For a moment a pass from "
+                f"{w.who('carrier', 'ball carrier')}, who had nobody close to them, into the space ahead of the runner looked on.")
+    else:
+        what = (f"At {w.clock}, {w.who('runner', 'runner')} made a good run {where}. For a moment the passing lane from "
+                f"{w.who('carrier', 'ball carrier')}, who had nobody close to them, looked open.")
     instead = {'back': 'going back', 'sideways': 'playing it short and sideways', 'lost': 'losing the ball'}.get(nxt, 'the other choice')
     why = w.band_pick('A forward pass to the runner could have set up an attack.',
                       f'A forward pass into that run could have put the team through; {instead} gave the opponents time to recover.',
@@ -430,12 +522,28 @@ def _w_transition(w):
             'This looks like a slow reaction to losing the ball; the tracking shows where players went, not why.'
     if kind == 'quick_attack':
         place = {'own_third': ' in their own third', 'middle': ' in midfield', 'high': ' high up the pitch'}.get(w.f.get('where'), '')
-        finding = f"{w.who('winner', None, True, one)} won the ball{place} and {w.T} attacked quickly before {w.O} could reorganise."
-        what = f"At {w.clock}, {w.who('winner')} won the ball and {w.T} moved it forward quickly"
+        c = w.f.get('counter') if isinstance(w.f.get('counter'), dict) else {}
+        sp = SET_PIECE_WORDS.get(c.get('afterSetPiece'))
+        frm = f" from {w.O}'s {sp}" if sp else ''
+        if c.get('kind') == 'counter_attack':
+            # the counter-attack rule (counter.py, the goals' rule): a fast, direct attack from a regain
+            finding = f"{w.who('winner', None, True, one)} won the ball{place}{frm} and {w.T} broke forward on the counter-attack."
+            what = f"At {w.clock}, {w.who('winner')} won the ball{frm} and {w.T} went straight forward on the counter"
+        elif c.get('kind') == 'high_turnover':
+            finding = f"{w.who('winner', None, True, one)} won the ball high up the pitch{frm} and {w.T} attacked straight away."
+            what = f"At {w.clock}, {w.who('winner')} won the ball close to {w.O}'s goal{frm} and {w.T} attacked at once"
+        else:
+            finding = f"{w.who('winner', None, True, one)} won the ball{place} and {w.T} attacked quickly before {w.O} could reorganise."
+            what = f"At {w.clock}, {w.who('winner')} won the ball and {w.T} moved it forward quickly"
         what += f", with {w.who('mover', 'team-mate')} taking it on." if w.f.get('mover') else '.'
-        why = w.band_pick('Going forward straight away caught the other team out.',
-                          f'Attacking straight away caught {w.O} before they could get back into shape.',
-                          'Attacking the transition beat the opponents before their rest defence could organise.')
+        if sp:
+            why = w.band_pick(f"Going forward straight away caught {w.O} with players still up for their {sp}.",
+                              f"Attacking straight away caught {w.O} with players still forward from their {sp}.",
+                              f"Countering at once exploited {w.O}'s players committed to their {sp} before they could recover.")
+        else:
+            why = w.band_pick('Going forward straight away caught the other team out.',
+                              f'Attacking straight away caught {w.O} before they could get back into shape.',
+                              'Attacking the transition beat the opponents before their rest defence could organise.')
         return finding, what, why, f'{w.T} had the ball well up the pitch within seconds.', \
             f'Attacking the moment {w.T} won the ball was the right decision.'
     place = {'own_third': ' near their own goal', 'middle': ' in midfield', 'high': ' high up the pitch'}.get(w.f.get('where'), '')
@@ -460,6 +568,15 @@ WRITERS = {'run_found': _w_run, 'run_unrewarded': _w_run, 'run_not_found': _w_ru
 def title(ep):
     if ep['kind'] in ('run_found', 'run_unrewarded'):
         return _run_title(ep)
+    if ep['kind'] == 'quick_attack':
+        # the counter-attack rule (counter.py): the goals' words for the same thing
+        c = (ep.get('facts') or {}).get('counter')
+        c = c if isinstance(c, dict) else {}
+        sp = SET_PIECE_WORDS.get(c.get('afterSetPiece'))
+        if c.get('kind') == 'counter_attack':
+            return f"Counter-attack after defending a {sp}" if sp else 'Counter-attack after winning the ball'
+        if c.get('kind') == 'high_turnover':
+            return 'Won the ball high up and attacked at once'
     if ep['kind'] == 'press_won':
         coordinated = ep.get('taxonomy') == 'Successful coordinated press'
         return TITLES_EXTRA['press_won'][1 if coordinated else 0]
@@ -510,7 +627,10 @@ def details(ep):
              'offLineM': 'stood {} m off the passing line at the pass', 'progressM': 'ball taken {} m forward afterwards',
              'ownDepthM': '{} m from their own goal line', 'othersBack': '{} other players got back', 'seconds': 'within {} s',
              'slowPlayers': '{} players slow to recover', 'heldS': 'ball held {} s after winning it',
-             'secondsToLoss': 'lost again after {} s', 'closestToGoalM': 'attack got within {} m of goal', 'passes': '{} passes'}
+             'secondsToLoss': 'lost again after {} s', 'closestToGoalM': 'attack got within {} m of goal', 'passes': '{} passes',
+             'passAheadM': 'the pass stayed {} m ahead of the runner at its nearest',
+             'passBehindM': 'the pass went {} m behind the runner at its nearest',
+             'optionAheadM': 'the suggested pass {} m ahead of the runner'}
     for k, fmt in names.items():
         if g(k) is not None and k != 'viewShare' and not (k in ('progressM', 'openS') and not g(k)):
             parts.append(fmt.format(g(k)))
@@ -530,8 +650,12 @@ def moment_text(ep, names, level):
     'details'} of a V5 moment (ep: an episode with person indices)."""
     w = _W(ep, names, level)
     finding, what, why, after, assessment = WRITERS[ep['kind']](w)
+    pointer = POINTERS.get(ep['kind'], {}).get(w.band, '')
+    pa = (ep.get('facts') or {}).get('pass')
+    if ep['kind'] == 'run_unrewarded' and isinstance(pa, dict) and pa.get('outcome') in ('overhit', 'cut_out', 'behind'):
+        pointer = PASS_POINTERS.get(w.band, PASS_POINTERS['intermediate'])     # the pass into the run is the point too
     return {'title': title(ep), 'finding': vc.cap(finding), 'what': vc.cap(what), 'why': why, 'after': after,
-            'assessment': assessment, 'pointer': POINTERS.get(ep['kind'], {}).get(w.band, ''), 'suggestion': None,
+            'assessment': assessment, 'pointer': pointer, 'suggestion': None,
             'alternatives': [], 'reliability': reliability_text(ep), 'details': details(ep)}
 
 

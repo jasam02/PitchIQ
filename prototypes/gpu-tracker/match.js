@@ -50,7 +50,7 @@ const MAX_VIEWS = 3;           // views kept (one is 80-100 MB of JSON)
 const RETRY_MS = 5000;         // a view that failed to load is asked again after this long
 const ANCHOR_STEP = 25;        // frames between the anchors of the panels' match-level object
 const OUTSIDE = -1e9;          // a time no frame is near: the overlay and the board draw nothing
-const SCOPED = ['/api/analytics', '/api/team-shape', '/api/possession', '/api/possession2', '/api/coaching'];
+const SCOPED = ['/api/analytics', '/api/team-shape', '/api/possession', '/api/possession2', '/api/coaching', '/api/attacking'];
 const BUSY_MODES = ['running', 'pausing', 'stopping', 'assembling'];
 const ORIG = Symbol('assembled');   // what renameView changed, as the view was assembled (not enumerable, not serialized)
 
@@ -76,6 +76,8 @@ function show(el, on) { if (el) el.hidden = !on; }
 function setText(el, value) { if (el && el.textContent !== value) el.textContent = value; }
 // the Analytics tab's ball possession dashboard (index.html possessionStats), loaded like the other panels where the page has one
 function statsPanel() { try { return typeof possessionStats !== 'undefined' && possessionStats ? possessionStats : null; } catch (e) { return null; } }
+// the Analytics tab's attacking dashboard (index.html attackingStats): shots, corners and entries of the open match
+function attackPanel() { try { return typeof attackingStats !== 'undefined' && attackingStats ? attackingStats : null; } catch (e) { return null; } }
 function callPage(name, ...args) {
   const fn = global[name];
   if (typeof fn !== 'function') return undefined;
@@ -544,6 +546,8 @@ function paintProgress() {
   if (bar) { bar.value = progress; bar.setAttribute('aria-valuetext', `${Math.round(progress * 100)}%`); }
   setText(byId('mpPct'), `${Math.round(progress * 100)}%`);
   setText(byId('mpStage'), `Stage: ${s.stage || s.mode}`);
+  const spin = byId('mpSpin');
+  if (spin) show(spin, ['running', 'assembling'].includes(s.mode));
   const seg = s.segments || {}, w = s.workers || {}, v = s.video || {}, eta = s.eta;
   const minutes = (x) => (isNum(x) ? Math.floor(x / 60) : 0);
   const workers = Array.isArray(w.list) ? w.list.filter((x) => x.state === 'busy' && x.segment !== null && x.segment !== undefined) : [];
@@ -1194,7 +1198,7 @@ function analyticsObject(m) {
 function loadPanels(m) {
   m.object = matchObject(m);
   relabelRanges(true);
-  for (const [name, panel] of [['analytics', analytics], ['team shape', teamShape], ['coaching', coaching], ['possession', possession], ['ball possession', statsPanel()]]) {
+  for (const [name, panel] of [['analytics', analytics], ['team shape', teamShape], ['coaching', coaching], ['possession', possession], ['ball possession', statsPanel()], ['attacking', attackPanel()]]) {
     if (!panel) continue;
     try {
       const answer = panel.load(name === 'analytics' ? analyticsObject(m) : m.object, info);
@@ -1295,7 +1299,7 @@ function leave(options) {
   try { tactical.load(null, info); } catch (e) { console.error(e); }
   callPage('buildPresence');
   pitchIndex = [];
-  for (const panel of [analytics, teamShape, coaching, possession, statsPanel()]) { if (!panel) continue; try { panel.load(null, info); } catch (e) { console.warn(e); } }
+  for (const panel of [analytics, teamShape, coaching, possession, statsPanel(), attackPanel()]) { if (!panel) continue; try { panel.load(null, info); } catch (e) { console.warn(e); } }
   relabelRanges(false);
   const box = byId('roster');
   if (box) box.textContent = 'No result yet.';
@@ -2525,6 +2529,7 @@ function drawStatus() {
   el.hidden = !s;
   if (!s) return;
   el.classList.toggle('error', !!s.error);
+  el.classList.toggle('busy', !!s.busy && !s.error);
   el.replaceChildren(mk('i'), mk('span', null, s.text));
   el.title = s.title || s.text;
 }

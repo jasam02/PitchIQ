@@ -8,19 +8,24 @@ challenge. Read from the action layer's turnovers (actions.py); a turnover a pre
     tackle_won     POSITIVE  'challenge' (the ball changed at close range) after the winner closed in on the carrier
                              (APPROACH_M or more in the APPROACH_S before): the ball won from the carrier; the tackle
                              itself is not seen, so the words say 'won the ball from', never 'tackled'
-A win is worth showing only when the team then had the ball (the new possession lasted KEPT_S or more, or had a pass,
-or carried the ball PROGRESS_M forward): a win given straight back is left out here (transition.py looks at that).
+A win is worth showing only when it was a MEANINGFUL win (actions.py, 'what a win of the ball needs'): the team that lost
+it had it (HAD_SAMPLES), the ball was seen through the change, and the winning team kept it for KEPT_S (5 s) or more,
+the winner keeping it or passing to team-mates who did. A win given back sooner is left out here (transition.py looks at
+that: 'lost_again'). (Before 2026-12-03 a new possession of 2 s, one pass or a 10 m carry was enough: by eye on the
+amateur match, 'Team A kept the ball afterwards' was false for 2 of 3 interceptions - out for the opponents' throw-in,
+the opponents back on the ball within 4 s.) PROGRESS_M within PROGRESS_S says whether the team also took it forward.
 Loose balls and changes of possession whose manner is unclear are not reported.
 """
 import math
 from collections import Counter
 
+from .. import actions as am
 from . import v5base as vb
 
 NAME = 'ballwin'
 PRESS_LOOK_S = 4.0
 APPROACH_M, APPROACH_S = 2.0, 1.5
-KEPT_S = 2.0
+KEPT_S = am.KEPT_S
 PROGRESS_M, PROGRESS_S = 10.0, 6.0
 VIEW_R, VIEW_MIN = 10.0, .75
 STATS = Counter()
@@ -62,9 +67,18 @@ def detect(engine):
         if _pressed_before(A, team, x):
             STATS['win_left_to_pressing'] += 1
             continue
+        if not A.had_ball(x.a):
+            STATS['win_rejected_loser_never_had_it'] += 1
+            continue
+        if not A.seen_between(x):
+            STATS['win_rejected_ball_unseen'] += 1
+            continue
+        if not A.kept_for(x.b, KEPT_S):
+            STATS['win_rejected_not_kept'] += 1
+            continue
         q = A.seq_of_control[x.b.index]
         b0 = A.ball(x.b.s0)
-        kept = (q.t1-q.t0) >= KEPT_S or bool(q.passes)
+        kept = True
         progress = 0.0
         if b0:
             d0 = A.depth(team, b0[0], x.b.s0)
@@ -74,9 +88,6 @@ def detect(engine):
                 b = A.ball(c.s1)
                 if b:
                     progress = max(progress, A.depth(team, b[0], c.s1)-d0)
-        if not kept and progress < PROGRESS_M:
-            STATS['win_rejected_given_back'] += 1
-            continue
         s = x.b.s0
         wp = A.pos(winner, s)
         if wp is None:

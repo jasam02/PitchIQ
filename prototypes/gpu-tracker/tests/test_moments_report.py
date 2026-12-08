@@ -237,6 +237,23 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(r['teamLabel'], 'Team B (red)')
 
 
+class BuildStepsTests(unittest.TestCase):
+    def test_a_build_names_its_steps_in_order(self):
+        # The page's build card shows report.STAGES as the build reaches them (fullmatch/routes.py moments_step,
+        # coaching.js kmSteps); without a match state there are no goals to analyse and that step is passed.
+        s, a, b = scene()
+        data = s.build()
+        seen = []
+        with mock.patch.object(rp.md, 'match_data', lambda folder, progress=None: data),              mock.patch.object(rp, '_corrections', lambda folder: ([], {}, set(), {}, None)),              mock.patch.object(rp, 'possession_record', lambda folder: None), mock.patch.object(vl, 'IN_PLAY_MS', 0.0):
+            r = rp.build('no-such-folder', 'A', {'level': 7, 'ageGroup': 'Adult', 'format': '11v11'}, cache=False,
+                         match_index={'teams': {}}, stage=seen.append)
+        self.assertEqual(r['kind'], 'coaching-moments')
+        self.assertTrue(set(seen) <= set(rp.STAGES), seen)
+        steps = [x for k, x in enumerate(seen) if not k or seen[k-1] != x]
+        self.assertEqual(steps, [rp.STAGES[0], rp.STAGES[1], rp.STAGES[3], rp.STAGES[4]])
+        self.assertEqual(len(rp.STAGES), 5)
+
+
 class DrawingTests(unittest.TestCase):
     """A drawing intent's point without a pitch position (a ball sample stored as [NaN, NaN], null once cached) is left
     out; it used to stop the whole report (the amateur re-run of 2026-11-23, team B)."""

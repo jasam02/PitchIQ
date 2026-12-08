@@ -31,6 +31,7 @@ import unittest
 import numpy as np
 
 import moments_synth as ms
+from soccer.moments import counter as ct
 from soccer.moments import engine as en
 from soccer.moments import goals as gl
 from soccer.moments import language as lg
@@ -131,7 +132,11 @@ class CounterAttackTests(unittest.TestCase):
     def test_the_gain_starts_the_attack_and_both_sides_are_told(self):
         s, record, pid = counter_attack()
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
-        self.assertEqual((g.kind, g.start_kind, g.start), ('open_play', 'turnover', 39.8))   # where B lost it
+        # won 54 m from goal, shot 6 s later, 45 m towards goal all forward: a counter-attack (counter.py), started where B
+        # lost it
+        self.assertEqual((g.kind, g.start_kind, g.start), ('counter_attack', 'turnover', 39.8))
+        self.assertEqual((g.counter['kind'], g.counter['zone'], g.counter['reasons']), ('counter_attack', 'own_half', []))
+        self.assertGreaterEqual(g.counter['paceMS'], ct.PACE_MIN_MS)
         self.assertAlmostEqual(g.t_strike, 46.2, places=3)        # the ball's last fast move towards goal (24.5 m/s)
         self.assertAlmostEqual(g.t_in, 46.4, places=3)            # it was in the goal at the next sample
         self.assertEqual(g.quality['placed'], 1.0)
@@ -141,18 +146,19 @@ class CounterAttackTests(unittest.TestCase):
         self.assertEqual(g.facts['box']['attackers'], 3)
         self.assertEqual(g.facts['box']['defenders'], 1)
         scored, conceded = words(g, data, 'scored'), words(g, data, 'conceded')
-        self.assertIn('Won the ball in central midfield and scored about seven seconds later.', scored)   # an estimate: 'about'
+        self.assertIn('Scored from a counter-attack: won the ball in central midfield and scored about seven seconds later, '
+                      'before Team B could get back into shape.', scored)   # an estimate: 'about'
         self.assertIn('Moved the ball about half the length of the pitch towards goal in seven seconds.', scored)
         self.assertIn('Got numbers into the box: three Team A players in and around it when the ball was struck towards goal, '
                       'against one defender, counting the goalkeeper.', scored)
-        self.assertIn(f"Lost the ball in central midfield about seven seconds before the goal; by PitchIQ's estimate of who had the "
-                      f"ball, {named(data, pid['b8'])} had it last.", conceded)
+        self.assertIn(f"Conceded from a counter-attack: lost the ball in central midfield; by PitchIQ's estimate of who had the "
+                      f"ball, {named(data, pid['b8'])} had it last, and Team A scored about seven seconds later.", conceded)
         self.assertTrue(any(t.startswith('Outnumbered in the box: one defender, counting the goalkeeper, against three attackers')
                             for t in conceded), conceded)
         # the numbers behind the words stay in the details
         details = {f['text'][:12]: f['detail'] for f in findings(g, data, 'conceded')}
-        self.assertEqual(details['Lost the bal'], 'Lost the ball in the middle third (centre), about 54 m from its own goal 7 s '
-                                                  'before the goal (possession estimate).')
+        self.assertEqual(details['Conceded fro'], 'Lost the ball in the middle third (centre), about 54 m from its own goal; '
+                                                  'Team A scored 6 s after winning it (possession estimate).')
         self.assertEqual(details['Outnumbered '], '3 Team A players and 1 defender (keeper included) in and around the box at 00:46.')
         # B's back four and three midfielders goal-side (7 of 10): no 'only N' claim
         self.assertEqual(g.facts['goalSideStart']['goalSide'], 7)
@@ -162,16 +168,21 @@ class CounterAttackTests(unittest.TestCase):
         s, record, pid = counter_attack(won=(75, 15))       # A's attacking third, on A's left: B's own third, on B's right
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
         scored, conceded = findings(g, data, 'scored'), findings(g, data, 'conceded')
-        self.assertTrue(any(f['text'].startswith('Won the ball in the final third on the left')
+        # won 29 m from goal and scored 6 s later: a high turnover (counter.py), high up the pitch for A, near B's own goal
+        self.assertTrue(any(f['text'].startswith('Scored after winning the ball back high up the pitch: won the ball in the '
+                                                 'final third on the left')
                             and 'the attacking third (left), about 29 m from goal' in f['detail'] for f in scored), scored)
-        self.assertTrue(any(f['text'].startswith('Lost the ball in their own third on the right')
+        self.assertTrue(any(f['text'].startswith('Conceded after losing the ball close to their own goal: lost the ball in '
+                                                 'their own third on the right')
                             and 'its own third (right), about 29 m from its own goal' in f['detail'] for f in conceded), conceded)
 
     def test_a_record_carries_the_window_to_watch_and_the_sources(self):
         s, record, _ = counter_attack()
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
         r = g.record(lg.Names(data, 'A', {}, {}), lg.clock)
-        self.assertEqual((r['id'], r['team'], r['conceding'], r['kind'], r['startKind']), ('goal-47.0', 'A', 'B', 'open_play', 'turnover'))
+        self.assertEqual((r['id'], r['team'], r['conceding'], r['kind'], r['startKind']),
+                         ('goal-47.0', 'A', 'B', 'counter_attack', 'turnover'))
+        self.assertEqual(r['counter']['kind'], 'counter_attack')
         # the breakdown's window: 2 s before the attack began to 2 s after the ball crossed the line (no celebrations)
         self.assertEqual(r['watch'], {'t0': 37.8, 't1': 48.4})
         self.assertEqual(r['tEstimated'], 46.4)
@@ -240,7 +251,8 @@ class CounterAttackTests(unittest.TestCase):
         self.assertEqual((g.start_kind, g.start), ('turnover', 39.5))
         self.assertTrue(g.facts['gain']['implied'])
         self.assertEqual((g.facts['gain']['lostBy'], g.facts['gain']['wonBy']), (pid['b8'], pid['a7']))
-        self.assertTrue(any(t.startswith('Won the ball in central midfield') for t in words(g, data, 'scored')))
+        self.assertTrue(any(t.startswith('Scored from a counter-attack: won the ball in central midfield')
+                            for t in words(g, data, 'scored')))
         self.assertTrue(any(f"{named(data, pid['b8'])} had it last" in t for t in words(g, data, 'conceded')))
 
     def test_an_untracked_ball_carrier_gives_no_box_count(self):
@@ -473,9 +485,10 @@ class LimitTests(unittest.TestCase):
         loss = rec2([(10, 20, 'A', None), (20, 45, 'B', pid['b8']), (45, 47, None, None)], [change('A', 'B', 19.8, 20.0)])
         (g,), data = analyse(s, match_state([(47.0, 'A')]), loss)
         self.assertEqual((g.start_kind, g.start), ('loss', 45.0))
-        self.assertEqual(words(g, data, 'scored')[0], "Team A scored about a second after Team B lost control of the ball, by "
-                                                      "PitchIQ's estimate of who had the ball; how Team A won it is not clear "
-                                                      "from the tracking.")
+        # lost 13 m from B's goal and scored a second later: a high turnover (counter.py)
+        self.assertEqual(words(g, data, 'scored')[0], "Scored after winning the ball back high up the pitch: Team A scored about "
+                                                      "a second after Team B lost control of the ball, by PitchIQ's estimate of "
+                                                      "who had the ball; how Team A won it is not clear from the tracking.")
         self.assertTrue(words(g, data, 'conceded')[0].startswith('Lost control of the ball about a second before the goal'))
 
     def test_the_findings_read_as_prose_with_the_numbers_in_detail(self):

@@ -19,6 +19,10 @@
     POST /api/possession2/build      {match}: the match's possession v2 record (fullmatch/possession_match.py), on a
                                      thread: the match state first when it is missing, then the frame table (about a
                                      minute once), then the decode (seconds); GET /api/possession2?match= is server.py's
+    POST /api/attacking/check        the coach's check of one shot {match, key, verdict}: 'shot', 'not' or null
+    GET  /api/attacking?match=       the match's shots, corners and entries (fullmatch/attacking.py), made on a thread
+                                     when missing (the match state first; the frame table once); POST /api/attacking/build
+                                     {match} makes it again after a failure
 
 One match is processed at a time, on the whole computer: while it runs the server refuses Segment runs (they would share
 the GPU) and frees its own detectors and embedder (the workers load theirs; the server reloads its pair afterwards).
@@ -102,7 +106,8 @@ def register(app, context):
     'validate' (payload, meta) -> clean run settings (server.validate); 'check_models' (settings) raises ValueError when
     a model they turn on is not installed (server.refuse_missing_models, optional); 'release_models', 'preload_models' (); 'runs'
     the runs folder; 'seeds' (video) -> the corrections' remembered people (or None); 'read_only' (optional): a view-only
-    server (the demo) that changes no manifest. Sets context['match_busy']."""
+    server (the demo) that changes no manifest. Sets context['match_busy'] and context['match_status'] (the status of the
+    match being processed, as GET /api/match/status gives it, or None)."""
     lock = threading.RLock()
     active = {'scheduler': None, 'manifest': None}
     runs = Path(context['runs'])
@@ -115,6 +120,7 @@ def register(app, context):
     def finding_kits():
         return any(j.get('state') == 'finding' for j in kit_jobs.values())
     context['match_busy'] = lambda: busy() or finding_kits()   # a Segment run would share the server's detector
+    context['match_status'] = lambda: current_status()
 
     # A match the server left running (closed or crashed mid-run) is interrupted: resumable, not running. A view-only
     # server changes no manifest (a match another process is running stays running).
@@ -507,6 +513,20 @@ def register(app, context):
     moments_builds = {}               # (match id, team) -> {'state', 'progress', 'error', 'started'}
     moments_lock = threading.Lock()
 
+    def moments_step(name, **more):
+        """A build's progress for the page: {stage, step (1-based; 0 while starting), steps (the names, in order)} and
+        anything more (the segments read: done, of)."""
+        from soccer.moments import report as moments
+        steps = list(moments.STAGES)
+        return dict({'stage': name, 'step': steps.index(name)+1 if name in steps else 0, 'steps': steps}, **more)
+
+    def moments_progress(build):
+        """The stored build's progress with the seconds it has run so far ('elapsed'), as the page shows it."""
+        out = dict(build.get('progress') or {})
+        if isinstance(build.get('started'), (int, float)):
+            out['elapsed'] = round(max(0.0, time.time()-build['started']), 1)
+        return out or None
+
     moments_kits = {}
 
     def moments_teams(folder):
@@ -547,7 +567,7 @@ def register(app, context):
             report = goal_review.with_corrections(report, folder)     # the coach's goal-review corrections, kept apart
             return coaching_text(store, {'state': 'ready', 'report': report, 'profile': profile, 'teams': teams})
         if build.get('state') == 'building':
-            return coaching_text(store, {'state': 'building', 'progress': build.get('progress'), 'profile': profile,
+            return coaching_text(store, {'state': 'building', 'progress': moments_progress(build), 'profile': profile,
                                          'teams': teams})
         return coaching_text(store, {'state': 'missing', 'error': build.get('error'), 'profile': profile, 'teams': teams})
 
@@ -567,24 +587,28 @@ def register(app, context):
         key = (folder.name, team)
         with moments_lock:
             if any(b.get('state') == 'building' for b in moments_builds.values()):
-                return coaching_text(store, {'state': 'building', 'progress': (moments_builds.get(key) or {}).get('progress'),
+                mine = moments_builds.get(key) or {}
+                return coaching_text(store, {'state': 'building', 'progress': moments_progress(mine) if mine.get('state') == 'building' else None,
                                              'busy': True, 'profile': profile, 'teams': teams})
-            moments_builds[key] = {'state': 'building', 'progress': {'stage': 'starting'}, 'started': time.time()}
+            moments_builds[key] = {'state': 'building', 'progress': moments_step('starting'), 'started': time.time()}
+            first = moments_progress(moments_builds[key])
 
-        def progress(i, n):
+        def told(progress):
             with moments_lock:
-                moments_builds[key]['progress'] = {'stage': 'reading the match', 'done': i, 'of': n}
+                if (moments_builds.get(key) or {}).get('state') == 'building':
+                    moments_builds[key]['progress'] = progress
 
         def work():
             try:
-                moments.build(folder, team, profile, progress=progress)
+                moments.build(folder, team, profile, progress=lambda i, n: told(moments_step(moments.STAGES[0], done=i, of=n)),
+                              stage=lambda name: told(moments_step(name)))
                 with moments_lock:
                     moments_builds[key] = {'state': 'ready'}
             except Exception as error:   # noqa: BLE001 - reported to the page
                 with moments_lock:
                     moments_builds[key] = {'state': 'error', 'error': f'The key-moments report could not be built: {error}'}
         threading.Thread(target=work, name='moments-build', daemon=True).start()
-        return coaching_text(store, {'state': 'building', 'progress': {'stage': 'starting'}, 'profile': profile, 'teams': teams})
+        return coaching_text(store, {'state': 'building', 'progress': first, 'profile': profile, 'teams': teams})
 
     def goal_reviews_get(v, folder, mc, store):
         """GET /api/coaching/goal-reviews?match=: the coach's corrections of the match's goal reviews
@@ -1203,6 +1227,98 @@ def register(app, context):
             return jsonify(error=str(error)), 404
         start_possession2(v, folder)
         return jsonify(possession2_answer(folder))
+
+    # ---------- attacking play (fullmatch/attacking.py, soccer/attacking.py): shots, corners, entries over the match ----------
+    attacking_builds = {}      # folder -> {'state', 'progress', 'stage', 'error'}
+
+    def attacking_answer(folder):
+        """The match's attacking analysis for the page: ready (the analysis and the team labels), building (progress),
+        needs-state (the match state is not built: the build makes it first), missing (not made for the match as it is
+        now) or error."""
+        from . import attacking as fa, intel
+        key = str(folder)
+        with lock:
+            build = dict(attacking_builds.get(key) or {})
+        base = {'teams': moments_teams(folder)}
+        if build.get('state') == 'building':
+            return base | {'state': 'building', 'progress': build.get('progress'), 'stage': build.get('stage')}
+        snap = intel.snapshot(folder)
+        if snap is None or snap.get('state') is None:
+            return base | {'state': 'error' if build.get('state') == 'error' else 'needs-state', 'error': build.get('error')}
+        out = fa.latest(folder, snap)
+        if out is None:
+            return base | {'state': 'error' if build.get('state') == 'error' else 'missing', 'error': build.get('error')}
+        return base | {'state': 'ready', 'analysis': out, 'checks': fa.checks(folder)}
+
+    def start_attacking(v, folder):
+        """Make the match's attacking analysis on a thread (one per match at a time): the match state first when it is
+        missing, then the frame table (shared with possession v2; about a minute once), then seconds."""
+        from . import attacking as fa, intel
+        key = str(folder)
+        with lock:
+            if (attacking_builds.get(key) or {}).get('state') == 'building':
+                return
+            attacking_builds[key] = {'state': 'building', 'progress': 0.0, 'stage': 'starting'}
+
+        def progress(f, text):
+            with lock:
+                attacking_builds[key] = {'state': 'building', 'progress': round(float(f), 3), 'stage': text}
+
+        def work():
+            try:
+                snap = intel.snapshot(folder)
+                if snap is None or snap.get('state') is None:
+                    snap = intel.build(folder, video=getattr(v, 'source', None),
+                                       progress=lambda f, text: progress(.4*f, f'Match state: {text}'))
+                fa.build(folder, snap, progress=lambda f, text: progress(.4+.6*f, text))
+                with lock:
+                    attacking_builds[key] = {'state': 'ready'}
+            except Exception as error:   # noqa: BLE001 - reported to the page
+                import traceback
+                traceback.print_exc()
+                with lock:
+                    attacking_builds[key] = {'state': 'error', 'error': f'Attacking play could not be worked out: {error}'}
+        threading.Thread(target=work, name='match-attacking', daemon=True).start()
+
+    @app.get('/api/attacking')
+    def attacking_report():
+        """GET /api/attacking?match=: the answer; a match whose state is built but whose analysis is not (or is stale)
+        starts making it, so a fully analysed match shows it without a click. A failed build is not retried here."""
+        try:
+            v, folder = assembled(request.args.get('match'))
+        except LookupError as error:
+            return jsonify(error=str(error)), 404
+        out = attacking_answer(folder)
+        if out.get('state') == 'missing':
+            start_attacking(v, folder)
+            out = attacking_answer(folder)
+        return jsonify(out)
+
+    @app.post('/api/attacking/build')
+    def attacking_build():
+        body = request.get_json(silent=True) or {}
+        try:
+            v, folder = assembled(body.get('match'))
+        except LookupError as error:
+            return jsonify(error=str(error)), 404
+        start_attacking(v, folder)
+        return jsonify(attacking_answer(folder))
+
+    @app.post('/api/attacking/check')
+    def attacking_check():
+        """POST /api/attacking/check {match, key, verdict}: the coach's check of one shot ('shot', 'not', or null to
+        clear it), kept beside the analysis (fullmatch/attacking.py set_check); answers {checks}."""
+        from . import attacking as fa
+        body = request.get_json(silent=True) or {}
+        try:
+            _, folder = assembled(body.get('match'))
+        except LookupError as error:
+            return jsonify(error=str(error)), 404
+        try:
+            items = fa.set_check(folder, body.get('key'), body.get('verdict'))
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+        return jsonify(checks=items)
 
     @app.post('/api/match/halftime')
     def match_halftime():

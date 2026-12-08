@@ -7,7 +7,10 @@ on single-camera amateur footage names a team for only about an eighth of live p
 consequence (a press that won the ball, a run that opened a passing lane, a recovery that got a player goal-side), so V5
 reads the actions from the ball first and uses the possession record only where the ball was not seen.
 
-CONTROL. A live sample whose ball is tracked on the pitch (ballState 1) is CONTROLLED by the nearest team player when
+CONTROL. A live sample whose ball is tracked on the pitch (ballState 1, with a pitch position: a ball the camera saw but
+the frame's calibration could not place, mostly a ball in the air, is nobody's - amateur 10:59, where a cross flying over
+everyone was 'at the feet' of whoever came first in the frame's list, as were 252 samples, 77 control spells and 53 of
+the 300 turnovers of that match) is CONTROLLED by the nearest team player when
 that player is within FEET_M of it and the ball moves with them (relative speed under REL_MS). Measured on both saved
 matches: the nearest-player distance to the tracked ball peaks at 0.5-1.25 m, and the relative speed of a ball within
 1.5 m of a player has a median of 1.4-1.8 m/s. A sample is CONTESTED when a player of the other team is within
@@ -35,8 +38,31 @@ SEQUENCES. A team's possession sequence: its spells joined by carries, passes an
 It ends at a transfer to the other team, at a dead ball or after SEQ_GAP_S without any control. Depths are in the
 team's coordinates (metres from its own goal line, context.TeamContext.depth).
 
+WHAT A WIN OF THE BALL NEEDS (the detectors' checks; amateur 2026-12-03, by eye: 3 of 4 'won the ball back' moments and 2
+of 3 'kept it afterwards' were wrong, each a sighting or two of the ball beside a player):
+    had_ball     the team that lost it had it: its sequence up to the loss held the ball on HAD_SAMPLES samples or more
+                 with nobody of the other team as near (one sighting next to a player is no possession: amateur 00:32,
+                 an untracked team-mate's pass read as a pass from the opponent who stood by; nor is a foot in on a
+                 carrier: amateur 10:30.5, a defender's two contested samples made the carrier's next touch a 'win')
+    kept_for     a MEANINGFUL win: the winning team still had the ball KEPT_S after the win (the winner kept it, or passed
+                 it to team-mates who did), with nobody of the other team on it meanwhile and the team seen on the ball at
+                 least every KEPT_GAP_S (longer, nobody knows who had it)
+    secure       a real spell at a player's feet (a steal that was then given away): held HELD_S or more, the ball seen
+                 moving with them (its speed known) on most samples and contested on few
+    seen_between the ball seen on SEEN_SHARE of the samples between the two spells of a transfer longer than SEEN_GAP_S: a
+                 win across an unseen stretch is no win anyone saw (the ball out of sight, or in the air)
+
 PRESSURE on a carrier at a sample: the nearest opponent's distance and closing speed (the opponent's velocity towards
 the carrier minus the carrier's own velocity away from them).
+
+THE BALL'S ISLANDS (ball_islands). The tracked sightings read in time order against the last one kept as the ball: a
+stretch of sightings (between two jumps: ISLAND_M or more at over ISLAND_MS) that it cannot reach that way and that lasts
+ISLAND_S or less is another object (a spare ball, a boot, a marking) and not the ball here; a longer one is the ball (the
+track moved on to it). On the two saved matches about 170 such stretches each, 22 and 21 of them with a player 'on' the
+false ball (a pass 50 m away and straight back). Read in time order, a track flicking between the ball and a still object
+keeps the ball (BAR-RMA 53:25: the ball crossed into the box while the track flicked to a still spot by the D). The goal
+analysis drops the same stretches (goal_sequence.Frames._drop_islands; the questions clip, BAR-RMA 89:21: a 0.3 s jump to
+the far touchline made a 50 m through ball of a 17 m pass).
 
 What this layer cannot know: the touch itself (a tackle, a deflection, a first touch's quality), the ball in the air (a
 lofted ball is placed where its projection meets the grass, so only the ends of a flight are trusted), offside, and
@@ -68,6 +94,14 @@ LOOSE_S = .8
 SEQ_GAP_S = 5.0
 NEIGHBOUR_S = .45          # the ball's velocity at a sample: from tracked neighbours at most this far away
 BLIP_S = 2.0               # one sample of the other team between two spells of a team this close together: a blip
+ISLAND_S = 1.0             # the ball's islands (the module doc): a stretch this short ...
+ISLAND_M = 5.0             # ... reached and left by a jump this long ...
+ISLAND_MS = 35.0           # ... at over this speed (goal_sequence.MAX_BALL_MS) ...
+HAD_SAMPLES = 2            # what a win of the ball needs (the module doc): the losing team on the ball this many samples ...
+KEPT_S = 5.0               # ... the winning team still on it this long after the win ...
+KEPT_GAP_S = 3.5           # ... seen on it at least this often meanwhile ...
+HELD_S = 1.0               # ... a steal given away: at the player's feet this long ...
+SEEN_GAP_S, SEEN_SHARE = .6, .5   # ... and the ball seen on half the samples of a transfer longer than this
 
 
 class Control:
@@ -237,10 +271,22 @@ class Actions:
         return out
 
     # ---------------------------------------------------------------- the ball
+    def _islands(self, tracked):
+        """The tracked samples that are islands of the ball's track (ball_islands), as a mask."""
+        d = self.data
+        out = np.zeros(len(tracked), bool)
+        idx = np.flatnonzero(tracked)
+        if len(idx):
+            out[idx[ball_islands(d.t[idx], d.ball[idx])]] = True
+        return out
+
     def _ball_velocity(self):
         d = self.data
         n = d.samples
-        tracked = d.ballState == 1
+        # tracked AND placed on the pitch: a sighting without a pitch position is nobody's (the module doc, CONTROL)
+        tracked = (d.ballState == 1) & np.all(np.isfinite(d.ball), axis=1)
+        self.islands = self._islands(tracked)
+        tracked = tracked & ~self.islands
         v = np.full((n, 2), np.nan)
         for s in np.flatnonzero(tracked):
             lo = s-1 if s-1 >= 0 and tracked[s-1] and d.t[s]-d.t[s-1] <= NEIGHBOUR_S else None
@@ -468,6 +514,68 @@ class Actions:
                 best = c
         return best
 
+    # ---------------------------------------------------------------- what a win of the ball needs (the module doc)
+    def _clear(self, controls):
+        """The samples of these spells on which nobody of the other team was as near the ball (not contested)."""
+        return sum(1 for k in controls for s in k.samples if not self.contested[s])
+
+    def had_ball(self, c, samples=HAD_SAMPLES):
+        """Whether the team of control spell c had the ball: its sequence up to and including c held it on `samples`
+        samples or more with nobody of the other team as near (a challenge on a carrier is no possession of the
+        challenger: amateur 10:30.5, two samples of a defender's foot beside the carrier made a 'win' back)."""
+        q = self.seq_of_control.get(c.index)
+        if q is None:
+            return False
+        return self._clear([k for k in q.controls if k.index <= c.index]) >= samples
+
+    def possessed(self, c, samples=HAD_SAMPLES):
+        """Whether the team that got the ball at control spell c then had it: its sequence from c on held it on
+        `samples` uncontested samples or more (the other team's 'regain' that was one sighting, or a foot in, is no
+        regain)."""
+        q = self.seq_of_control.get(c.index)
+        if q is None:
+            return False
+        return self._clear([k for k in q.controls if k.index >= c.index]) >= samples
+
+    def kept_for(self, c, seconds=KEPT_S):
+        """Whether the team that got the ball at control spell c kept it for `seconds` (the module doc): its sequence
+        still had the ball that long after c began (no transfer to the other team before), the team seen on the ball at
+        least every KEPT_GAP_S meanwhile."""
+        q = self.seq_of_control.get(c.index)
+        if q is None or q.t1-c.t0 < seconds:
+            return False
+        prev = None
+        for k in q.controls:
+            if k.index < c.index:
+                continue
+            if prev is not None and k.t0-prev.t1 > KEPT_GAP_S:
+                return False
+            if k.t0 > c.t0+seconds:
+                break
+            prev = k
+        return True
+
+    def secure(self, c, held_s=HELD_S):
+        """Whether control spell c was a clean spell at the person's feet: held for held_s or more, the ball's speed known
+        (seen moving with them) on most of its samples and contested on few."""
+        if c.t1-c.t0 < held_s:
+            return False
+        known = sum(1 for s in c.samples if np.all(np.isfinite(self.bvel[s])))
+        return known >= .6*len(c.samples) and c.contested <= .3*len(c.samples)
+
+    def seen_between(self, x):
+        """Whether the ball was seen through transfer x: its spells adjacent or SEEN_GAP_S apart or less, else the ball
+        tracked on SEEN_SHARE or more of the samples between them."""
+        if x.b.t0-x.a.t1 <= SEEN_GAP_S or x.b.s0-x.a.s1 <= 1:
+            return True
+        between = range(x.a.s1+1, x.b.s0)
+        return sum(1 for s in between if self.tracked[s]) >= SEEN_SHARE*len(between)
+
+    def real_turnover(self, x):
+        """A change of possession both sides of which were seen (the module doc): the losing team had the ball, the winning
+        team then had it, and the ball was seen through it."""
+        return x.turnover and self.had_ball(x.a) and self.possessed(x.b) and self.seen_between(x)
+
     def pressure(self, carrier_pid, s):
         """(opponent pid, distance m, closing m/s) of the nearest opponent of the carrier at sample s, or None."""
         me = self.pos(carrier_pid, s)
@@ -496,6 +604,34 @@ class Actions:
                 'reads': sum(1 for x in self.transfers if x.kind == 'cut_out' and x.read),
                 'sequences': len(self.sequences), 'ends': dict(Counter(q.end for q in self.sequences)),
                 'seconds': self.seconds}
+
+
+def ball_islands(t, xy, island_s=ISLAND_S, island_m=ISLAND_M, island_ms=ISLAND_MS):
+    """Per placed sighting of the ball (times t, positions xy (n, 2), in time order), whether it is an island (the module
+    doc): read in time order against the last sighting kept, a stretch between two jumps that the kept track cannot
+    reach and that lasts island_s or less is not the ball. The first stretch is kept unless it is that short and the
+    next one, longer, cannot be reached from it (the track started on another object)."""
+    n = len(t)
+    out = np.zeros(n, bool)
+    if n < 2:
+        return out
+
+    def jump(i, j):
+        dist = float(math.hypot(float(xy[j][0]-xy[i][0]), float(xy[j][1]-xy[i][1])))
+        return dist >= island_m and dist > island_ms*max(1e-3, float(t[j]-t[i]))
+    starts = [0]+[i+1 for i in range(n-1) if jump(i, i+1)]
+    ends = starts[1:]+[n]
+    first = 0
+    if len(starts) > 1 and float(t[ends[0]-1]-t[0]) <= island_s and             float(t[ends[1]-1]-t[starts[1]]) > float(t[ends[0]-1]-t[0]):
+        out[:ends[0]] = True
+        first = 1
+    last = None
+    for a, b in zip(starts[first:], ends[first:]):
+        if last is not None and jump(last, a) and float(t[b-1]-t[a]) <= island_s:
+            out[a:b] = True
+            continue
+        last = b-1
+    return out
 
 
 def _off_line(px, py, a, b):

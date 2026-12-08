@@ -380,6 +380,10 @@ def main():
     def possession_stats_script():
         return send_file(ROOT/'possession_stats.js', mimetype='application/javascript')
 
+    @app.get('/attacking.js')
+    def attacking_script():
+        return send_file(ROOT/'attacking.js', mimetype='application/javascript')
+
     @app.get('/home.js')
     def home_script():
         return send_file(ROOT/'home.js', mimetype='application/javascript')
@@ -1778,7 +1782,16 @@ def main():
         v = active['video']
         with gate:
             running = state.get('state') == 'running'
-        return jsonify(matches=home.listing(UPLOADS, ROOT/'runs', uploaded_videos()), open=v.key[:16] if v else None,
+        listing = home.listing(UPLOADS, ROOT/'runs', uploaded_videos())
+        # the match being processed shows the progress the studio's full-match panel shows (its calibration, the frames
+        # tracked so far and the stitching), not only its finished parts
+        live = match['match_status']() if match.get('match_status') else None
+        if live and live.get('mode') in ('running', 'pausing', 'stopping', 'assembling') and isinstance(live.get('progress'), (int, float)):
+            for entry in listing:
+                a = entry.get('analysis') or {}
+                if a.get('state') == 'running' and (a.get('full') or {}).get('id') == live.get('matchId'):
+                    a['progress'], a['stage'] = round(float(live['progress']), 4), live.get('stage')
+        return jsonify(matches=listing, open=v.key[:16] if v else None,
                        busy=bool(running or match['match_busy']()), readOnly=bool(args.demo))
 
     @app.get('/api/home/thumb')

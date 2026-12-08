@@ -1,5 +1,7 @@
 """V5 detector: the seconds after the ball changes teams (actions.py turnovers), for the team that lost it and the team
-that won it.
+that won it. Only a change both sides of which were seen (actions.Actions.real_turnover): the losing team had the ball,
+the winning team then had it, and the ball was seen through the change - a sighting of the ball beside a player is no
+'won the ball' and no 'lost the ball'.
 
 AFTER LOSING IT (a turnover the team gave up at t_l; the players who were AHEAD of the ball then, AHEAD_M or more):
     recovery_sprint  POSITIVE     a player who ran back towards their own goal at RECOVER_MS or faster for RECOVER_S,
@@ -13,18 +15,31 @@ AFTER LOSING IT (a turnover the team gave up at t_l; the players who were AHEAD 
                                   average (seen for most of it)
 AFTER WINNING IT (a turnover the team won at t_w):
     quick_attack     POSITIVE     the team took the ball ATTACK_M or more forward within ATTACK_S, keeping it: a transition
-                                  that used the moment; the winner and whoever moved the ball on are named
-    lost_again       IMPROVEMENT  the team lost the ball again within LOST_S of winning it, the first carrier had it at their
-                                  feet LOST_HELD_S or more without an opponent as close to the ball (a clean spell: time
-                                  to decide, not a 50/50), and a team-mate stood free (nobody within FREE_M) with an open
-                                  lane within FREE_RANGE_M at the carrier's last touch: a moment to review the first
-                                  decision after a regain (interpretation never 'clear')
+                                  that used the moment; the winner and whoever moved the ball on are named. Checked against
+                                  the counter-attack rule (counter.py, the one the goals use) over the COUNTER_MAX_S after
+                                  the regain, to the furthest point the team took the ball while keeping it: facts['counter']
+                                  ('counter_attack' / 'high_turnover', and the opponents' corner, free kick or throw-in the
+                                  regain came from: the match state's restart SET_PIECE_DEFEND_S or less before it,
+                                  counter.set_piece_before; never guessed from where play restarted, which a tracking gap
+                                  can fake: BAR-RMA 61:20 read as 'after a free kick' that way, and the video shows none)
+    lost_again       IMPROVEMENT  a REAL steal given straight back: the team won the ball and lost it again within LOST_S
+                                  (5 s: actions.KEPT_S, the time a win needs to count as kept, so a win is either kept
+                                  or given back), the player who lost it had it at their feet LOST_HELD_S or more in a
+                                  clean spell (actions.Actions.secure: the ball seen moving with them, hardly contested:
+                                  time to decide, not a 50/50), the first touch of the win was a real spell too or the
+                                  team passed it on, the other team then really had the ball (actions.possessed), and a
+                                  team-mate stood free (nobody within FREE_M) with an open lane within FREE_RANGE_M at
+                                  the carrier's last touch: a moment to review the first decision after a regain
+                                  (interpretation never 'clear'). (Before 2026-12-03: LOST_S 3 s and a 0.8 s spell,
+                                  which a cross flying over a player passed: amateur 10:59.)
 """
 import math
 from collections import Counter
 
 import numpy as np
 
+from .. import actions as am
+from .. import counter as ct
 from . import v5base as vb
 
 NAME = 'transition'
@@ -35,7 +50,7 @@ DANGER_M = 30.0
 REGAIN_S = 10.0
 SLOW_PROGRESS_M, SLOW_WINDOW_S, SLOW_N, SLOW_NEAR_M, SLOW_MS = 20.0, 8.0, 2, 30.0, 2.5
 ATTACK_M, ATTACK_S = 20.0, 8.0
-LOST_S, LOST_HELD_S = 3.0, .8
+LOST_S, LOST_HELD_S = am.KEPT_S, am.HELD_S
 FREE_M, FREE_RANGE_M = 5.0, 15.0
 VIEW_MIN = .7
 SAMPLE_S = .2
@@ -216,6 +231,32 @@ def _protected(A, team, s, p):
     return out
 
 
+def _counter_check(A, team, x, q, d0):
+    """counter.classify for the attack after the regain x: the furthest point the team took the ball within
+    counter.COUNTER_MAX_S while keeping it, the ball's depth every counter.STEP_S on the way; None when the ball was not
+    seen to go forward."""
+    d, ctx = A.data, A.ctx[team]
+    far, s_far = 0.0, None
+    for c in q.controls:
+        if c.t0 > x.b.t0+ct.COUNTER_MAX_S:
+            break
+        bb = A.ball(c.s1)
+        if bb and float(ctx.depth(bb[0], c.s1))-d0 > far:
+            far, s_far = float(ctx.depth(bb[0], c.s1))-d0, c.s1
+    if s_far is None:
+        return None
+    t_far = float(d.t[s_far])
+    depths = []
+    for t in np.arange(float(x.b.t0)+ct.STEP_S, t_far-.25, ct.STEP_S):
+        lo, hi = d.sample_at(t-ct.STEP_S/2), d.sample_at(t+ct.STEP_S/2)
+        vals = [float(ctx.depth(A.ball(s)[0], s)) for s in range(lo, hi+1) if A.ball(s)]
+        depths.append(float(np.median(vals)) if vals else None)
+    sp = ct.set_piece_before(getattr(d, 'match_state', None), float(x.b.t0), x.a.team)
+    c = ct.classify(float(x.b.t0), t_far, d0, d0+far, depths, float(d.length), sp)
+    return {k: c.get(k) for k in ('kind', 'zone', 'fromGoalM', 'seconds', 'progressM', 'directness', 'paceMS', 'afterSetPiece',
+                                  'reasons')}
+
+
 def _after_win(A, team, x):
     d = A.data
     ctx = A.ctx[team]
@@ -246,25 +287,37 @@ def _after_win(A, team, x):
             facts = {'winner': ['focus', 0], 'mover': ['support', 0] if len(people) > 1 else None, 'wonAt': t_key,
                      'until': float(d.t[s_best]), 'how': x.kind, 'passes': sum(1 for tr in q.passes if tr.b.t0 <= float(d.t[s_best])),
                      'where': 'own_third' if d0 <= 35 else 'middle' if d0 <= 70 else 'high'}
+            cnt = _counter_check(A, team, x, q, d0)
+            facts['counter'] = cnt
+            kind_c = (cnt or {}).get('kind')
+            if kind_c:
+                STATS['quick_attack_'+kind_c] += 1
             STATS['quick_attack'] += 1
             out.append(vb.episode(NAME, 'quick_attack', team, 'positive', t_key, float(d.t[s_best]), x.b.s0, t_key, before,
                                   after, {'focus': [x.b.pid], 'support': people[1:], 'opponents': [x.a.pid]}, {},
                                   {'forwardM': round(best, 1), 'seconds': round(float(d.t[s_best])-t_key, 1),
                                    'passes': facts['passes'], 'viewShare': round(view, 2)},
-                                  dimension='transition', taxonomy='Effective attacking transition',
+                                  dimension='transition',
+                                  taxonomy={'counter_attack': 'Counter-attack', 'high_turnover': 'High turnover attack'}.get(
+                                      kind_c, 'Effective attacking transition'),
                                   action={'type': 'counter_attack', 'evidence': x.evidence},
                                   context={'ball': x.evidence, 'carrierEvidence': 'observed', 'view': round(view, 2)},
                                   consequence={'type': 'progressed', 'observed': True, 'strength': .8},
                                   decision=vb.decision('good', 'successful', 'success'), ev_level=level, ev_reasons=reasons,
                                   interpretation='clear' if x.evidence == 'observed' else 'plausible', draw=draw, facts=facts,
                                   phase_=vb.phase(A, team, x.b.s0), outcome={'forwardM': round(best, 1)}, strength=.8))
-    # lost again straight away
+    # lost again straight away: a real steal (the player who lost it had it in a clean spell, and the first touch was one
+    # too or the team passed it on), then a real loss (the other team had it after)
     end = q.endTransfer
     if end is not None and end.b.team != team and end.b.t0-x.b.t0 <= LOST_S:
         first = q.controls[0]
         last = end.a
-        clean = last.team == team and last.t1-last.t0 >= LOST_HELD_S and last.contested <= .3*len(last.samples)
-        if clean and (first.t1-first.t0 >= LOST_HELD_S or last is not first):
+        clean = last.team == team and A.secure(last, LOST_HELD_S)
+        steal = last is first or A.secure(first, LOST_HELD_S) or any(tr.kind == 'pass' for tr in q.transfers)
+        lost = A.possessed(end.b) and A.seen_between(end)
+        if not (steal and lost):
+            STATS['lost_again_rejected_not_seen'] += int(clean)
+        if clean and steal and lost:
             cp = A.pos(last.pid, last.s1)
             free = None
             if cp is not None:
@@ -308,6 +361,9 @@ def detect(engine):
     out = []
     for x in A.transfers:
         if not x.turnover:
+            continue
+        if not A.real_turnover(x):
+            STATS['turnover_not_seen'] += 1
             continue
         out.extend(_after_loss(A, x.a.team, x))
         out.extend(_after_win(A, x.b.team, x))

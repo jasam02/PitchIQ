@@ -338,6 +338,12 @@ class MatchRoutes(unittest.TestCase):
         build = self.s.post(f'/api/coaching/moments/build?match={match_id}', {'team': 'A'})
         self.assertEqual(build.status_code, 200, build.get_data(as_text=True))
         self.assertIn(build.get_json()['state'], ('building', 'ready'))
+        if build.get_json()['state'] == 'building':
+            # the page's build card: the steps the report names (report.STAGES), the one running and the time so far
+            from soccer.moments import report as moments
+            p = build.get_json()['progress']
+            self.assertEqual((p['stage'], p['step'], p['steps']), ('starting', 0, list(moments.STAGES)))
+            self.assertGreaterEqual(p['elapsed'], 0.0)
         deadline, answer = time.time()+60, None
         while time.time() < deadline:
             answer = self.s.get('/api/coaching/moments', match=match_id, team='A').get_json()

@@ -3,6 +3,7 @@ the key moments as a browsable timeline, repeated patterns, training priorities,
 supporting context and what could not be assessed.
 
     build(folder, team, profile)   -> report (dict), cached in assembly/coaching/moments/
+    build(..., stage=say)          say(name) is told each step of STAGES as the build reaches it (the page's build card)
 
 Stages and caches (each keyed by everything it depends on):
     data        soccer/moments/data.match_data: the match as 5 Hz arrays (built once from the views, ~1 min on CAN-ISL)
@@ -55,6 +56,9 @@ ENGINE_VERSION = '2'          # 2: Coaching Intelligence V5 (the action detector
 KIND = 'coaching-moments'
 MAIN_RELIABILITY = ('high', 'medium')
 MAIN_INTERPRETATION = ('clear', 'plausible')
+# the steps of a build, in order, as build(stage=) names them; a cached step passes quickly, 'analysing the goals' only
+# when the match state is built
+STAGES = ('reading the match', 'finding the key moments', 'analysing the goals', 'measuring the full match', 'writing the report')
 DEDUP_S = 4.0
 SEQUENCE_S = 20.0
 PATTERN_MIN, PATTERN_SPACING_S = 3, 20.0
@@ -175,11 +179,13 @@ def _episode_ids(ep, data):
     return _jsonable(out)
 
 
-def analyse(folder, progress=None, cache=True, rec2=None):
+def analyse(folder, progress=None, cache=True, rec2=None, stage=None):
     """(data, engine, episodes with match ids, timings): the match's data and every detector's episodes (cached). rec2:
-    the possession v2 record to use (possession_record), else the stored one."""
+    the possession v2 record to use (possession_record), else the stored one. stage(name): told STAGES[0] and [1]."""
     folder = Path(folder)
+    say = stage or (lambda name: None)
     timings = {}
+    say(STAGES[0])
     started = time.perf_counter()
     data = md.match_data(folder, progress=progress)
     data.folder = folder               # the goal review reads the goal windows' frames again from the views (goal_sequence.py)
@@ -197,9 +203,11 @@ def analyse(folder, progress=None, cache=True, rec2=None):
         from fullmatch import gamestate as gs, halftime as ht
         ht.apply_to_data(data, snap['index'], snap['halftime'])
         data.open_play = gs.eligible(gs.mask_at(snap['masks'], data.t), 'open_play')
+        data.match_state = snap['state']     # its restarts: a counter-attack after the opponents' set piece (counter.py)
         rec = rec2 if rec2 is not None else possession_v2(folder, snap)
         if rec is not None:
             md.apply_possession_v2(data, rec)
+    say(STAGES[1])
     started = time.perf_counter()
     engine = en.Engine(data)
     timings['context'] = round(time.perf_counter()-started, 2)
@@ -325,7 +333,7 @@ def _draw_elements(data, e, draw, convert, size=None):
             if ok(pts):
                 el = {'type': 'passLine', 'from': pts[0], 'to': pts[1]}
                 if d.get('suggested'):
-                    el.update(suggested=True, label='option')
+                    el.update(suggested=True, label=d.get('label') or 'option')     # 'through ball' (passing.best_target)
                 out.append(el)
         elif kind in ('ballPath', 'defLine'):
             known = _known(d.get('points'))
@@ -681,13 +689,16 @@ def performance_scan(folder, engine, rec2, akey, cache=True):
     return out
 
 
-def build(folder, team, profile=None, progress=None, cache=True, match_index=None):
-    """The team's key-moments report (see the module doc)."""
+def build(folder, team, profile=None, progress=None, cache=True, match_index=None, stage=None):
+    """The team's key-moments report (see the module doc). progress(i, n): the match's segments read; stage(name): each
+    step of STAGES as the build reaches it."""
     started = time.perf_counter()
     folder = Path(folder)
+    say = stage or (lambda name: None)
+    say(STAGES[0])
     prof = _profile(profile)
     live_rec = possession_record(folder)
-    data, engine, eps_all, timings, akey = analyse(folder, progress=progress, cache=cache, rec2=live_rec)
+    data, engine, eps_all, timings, akey = analyse(folder, progress=progress, cache=cache, rec2=live_rec, stage=say)
     path = report_path(folder, team, report_key(akey, team, prof))
     if cache and path.is_file():
         try:
@@ -705,6 +716,7 @@ def build(folder, team, profile=None, progress=None, cache=True, match_index=Non
     if snap is not None and snap.get('state') is not None:
         # every goal of the match state: what the team did well before the goals it scored, what went wrong before those
         # it conceded (soccer/moments/goals.py, goal_story.py)
+        say(STAGES[2])
         found = gl.analyse(data, engine, legacy, snap['state'], rec2)
         goals_section = gl.for_team(found, team, lg.Names(data, team, kits, {}, engine), lg.clock, prof['band'], prof['level'])
         attach_drills(goals_section, prof)
@@ -714,6 +726,7 @@ def build(folder, team, profile=None, progress=None, cache=True, match_index=Non
                     g['review']['cache'] = {'match': data.meta.get('matchId'), 'analysisKey': akey, 'team': team,
                                             'profile': {k: prof[k] for k in ('level', 'band', 'ageGroup', 'format')},
                                             'events': _sha(gl.signature(snap['state']))[:12], 'review': goal_review_version()}
+    say(STAGES[3])
     t_perf = time.perf_counter()
     match_analysis = None
     try:
@@ -724,6 +737,7 @@ def build(folder, team, profile=None, progress=None, cache=True, match_index=Non
     except Exception as error:   # noqa: BLE001 - the rest of the report stands; the section says what failed
         match_analysis = {'kind': 'full-match-analysis', 'version': 1, 'error': f'The full match analysis could not be built: {error}'}
     timings['performance'] = round(time.perf_counter()-t_perf, 2)
+    say(STAGES[4])
     report = assemble(data, engine, eps_all, team, prof, kits, timings, akey, started, goals_section=goals_section,
                       match_analysis=match_analysis)
     from . import voice as vc

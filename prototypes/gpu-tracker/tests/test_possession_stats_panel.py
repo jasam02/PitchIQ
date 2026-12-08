@@ -444,7 +444,8 @@ def run(*jobs):
 
 
 def node(script):
-    done = subprocess.run([NODE, '-e', script], capture_output=True, text=True, encoding='utf-8', timeout=120)
+    # on stdin, not '-e': the page blocks some scripts embed outgrow a Windows command line (32767 characters)
+    done = subprocess.run([NODE, '-'], input=script, capture_output=True, text=True, encoding='utf-8', timeout=120)
     if done.returncode:
         raise AssertionError(done.stderr[-3000:])
     return json.loads(done.stdout)
@@ -990,14 +991,18 @@ class PageWiring(unittest.TestCase):
     def test_the_markup(self):
         p = self.page
         self.assertIn('<button type="button" data-cat="team" role="tab" aria-selected="false">Team shape</button>'
-                      '<button type="button" data-cat="possession" role="tab" aria-selected="false">Ball possession</button></div>', p, 'the third category tab')
-        bar = re.search(r'<div class="toolbar" data-cat-bar="possession" hidden>(.*?)</div></div><div class="an-grid">', p)
-        self.assertTrue(bar, 'its toolbar, after the team toolbar in the head')
+                      '<button type="button" data-cat="possession" role="tab" aria-selected="false">Ball possession</button>'
+                      '<button type="button" data-cat="attacking" role="tab" aria-selected="false">Attacking</button></div>', p,
+                      'the third category tab (the fourth, Attacking, after it: test_attacking_panel)')
+        bar = re.search(r'<div class="toolbar" data-cat-bar="possession" hidden>(.*?)</div><div class="toolbar" data-cat-bar="attacking" hidden>', p)
+        self.assertTrue(bar, 'its toolbar, after the team toolbar in the head (the attacking toolbar after it)')
         self.assertIn('<select id="psRange"><option value="full">Entire analysed segment</option><option value="custom">Custom range</option></select>', bar.group(1))
         self.assertRegex(bar.group(1), r'<span id="psCustom" hidden><input type="text" id="psT0"[^>]*> ' + NDASH + r' <input type="text" id="psT1"[^>]*></span>$')
-        self.assertIn('<p id="anStatus"></p></aside></div><div class="ps" id="psDash" role="region" aria-label="Ball possession" hidden></div></div></section>', p,
-                      'the dashboard after the grid, inside the analytics panel')
-        self.assertRegex(p, r'<script src="/analytics.js"></script>\s*<script src="/possession_stats.js"></script>\s*<script src="/teamshape.js"></script>')
+        self.assertIn('<p id="anStatus"></p></aside></div><div class="ps" id="psDash" role="region" aria-label="Ball possession" hidden></div>'
+                      '<div class="ps at" id="atDash" role="region" aria-label="Attacking play" hidden></div></div></section>', p,
+                      'the dashboard after the grid, inside the analytics panel (the attacking dashboard after it)')
+        self.assertRegex(p, r'<script src="/analytics.js"></script>\s*<script src="/possession_stats.js"></script>\s*<script src="/attacking.js"></script>'
+                            r'\s*<script src="/teamshape.js"></script>')
         self.assertRegex(p, r'<script src="/coaching.js"></script>\s*<script src="/possession.js"></script>\s*<script>')
         self.assertIn('.an-grid[hidden],#psDash[hidden],.ps [hidden],#psCustom[hidden]{display:none!important}', p, 'the flex and grid rows hide')
         self.assertNotRegex(p, r'innerHTML')
@@ -1012,7 +1017,7 @@ class PageWiring(unittest.TestCase):
             self.assertIn(part, line)
         self.assertLess(src.index('const possessionStats='), src.index('const analyticsCats='), 'made before the categories that switch it')
         self.assertIn("analytics.setPaused(cat!=='player');teamShape.setActive(cat==='team');possessionStats.setActive(cat==='possession');", src)
-        self.assertIn("if(grid)grid.hidden=cat==='possession';$('psDash').hidden=cat!=='possession';", src)
+        self.assertIn("if(grid)grid.hidden=cat==='possession'||cat==='attacking';$('psDash').hidden=cat!=='possession';$('atDash').hidden=cat!=='attacking';", src)
         self.assertIn('teamShape.load(null,info);coaching.load(null,info);possession.load(null,info);possessionStats.load(null,info);', src)
         self.assertIn('teamShape.load(data,info);coaching.load(data,info);possession.load(data,info);possessionStats.load(data,info);', src)
 
@@ -1035,31 +1040,36 @@ const mk = (attrs) => Object.assign({hidden: false, dataset: {}, attrs: {}, cls:
   classList: {toggle(c, on) { on ? this.owner.cls.add(c) : this.owner.cls.delete(c); }}, setAttribute(k, v) { this.attrs[k] = v; },
   addEventListener(t, f) { this.listeners[t] = f; }}, attrs);
 const own = (e) => { e.classList.owner = e; return e; };
-const buttons = ['player', 'team', 'possession'].map((c) => own(mk({dataset: {cat: c}})));
-const tabs = ['player', 'team'].map((c) => own(mk({dataset: {catTabs: c}}))), bars = ['player', 'team', 'possession'].map((c) => own(mk({dataset: {catBar: c}})));
-const grid = own(mk({})), els = {analyticsPanel: own(mk({})), psDash: own(mk({hidden: true}))};
+const buttons = ['player', 'team', 'possession', 'attacking'].map((c) => own(mk({dataset: {cat: c}})));
+const tabs = ['player', 'team'].map((c) => own(mk({dataset: {catTabs: c}}))), bars = ['player', 'team', 'possession', 'attacking'].map((c) => own(mk({dataset: {catBar: c}})));
+const grid = own(mk({})), els = {analyticsPanel: own(mk({})), psDash: own(mk({hidden: true})), atDash: own(mk({hidden: true}))};
 const document = {querySelectorAll: (q) => q.includes('.an-cats') ? buttons : q.includes('data-cat-tabs') ? tabs : bars, querySelector: () => grid};
 const $ = (id) => els[id];
 const analytics = {setPaused: (v) => calls.push('paused ' + v)}, teamShape = {setActive: (v) => calls.push('team ' + v)};
-const possessionStats = {setActive: (v) => calls.push('possession ' + v)};
+const possessionStats = {setActive: (v) => calls.push('possession ' + v)}, attackingStats = {setActive: (v) => calls.push('attacking ' + v)};
 const setTimeout = (f) => f(), fitStage = () => calls.push('fit');
 LINE
 const out = {};
-for (const c of ['possession', 'team', 'player', 'nonsense']) {
+for (const c of ['possession', 'attacking', 'team', 'player', 'nonsense']) {
   calls.length = 0;
   buttons.find((b) => b.dataset.cat === c) ? buttons.find((b) => b.dataset.cat === c).listeners.click() : analyticsCats.set(c);
-  out[c] = {cat: analyticsCats.get(), calls: calls.slice(), grid: grid.hidden, dash: els.psDash.hidden, bars: bars.map((b) => b.hidden), tabs: tabs.map((b) => b.hidden),
+  out[c] = {cat: analyticsCats.get(), calls: calls.slice(), grid: grid.hidden, dash: els.psDash.hidden, at: els.atDash.hidden, bars: bars.map((b) => b.hidden), tabs: tabs.map((b) => b.hidden),
             selected: buttons.map((b) => b.attrs['aria-selected']), mode: [...els.analyticsPanel.cls].sort()};
 }
 process.stdout.write(JSON.stringify(out));
 """.replace('LINE', line)
         out = node(script)
-        self.assertEqual(out['possession'], {'cat': 'possession', 'calls': ['paused true', 'team false', 'possession true', 'fit'], 'grid': True, 'dash': False,
-                                             'bars': [True, True, False], 'tabs': [True, True], 'selected': ['false', 'false', 'true'], 'mode': ['possession-mode']})
-        self.assertEqual(out['team'], {'cat': 'team', 'calls': ['paused true', 'team true', 'possession false', 'fit'], 'grid': False, 'dash': True,
-                                       'bars': [True, False, True], 'tabs': [True, False], 'selected': ['false', 'true', 'false'], 'mode': ['team-mode']})
-        self.assertEqual(out['player']['calls'], ['paused false', 'team false', 'possession false', 'fit'])
-        self.assertEqual((out['player']['grid'], out['player']['dash'], out['player']['mode']), (False, True, []))
+        self.assertEqual(out['possession'], {'cat': 'possession', 'calls': ['paused true', 'team false', 'possession true', 'attacking false', 'fit'], 'grid': True,
+                                             'dash': False, 'at': True, 'bars': [True, True, False, True], 'tabs': [True, True],
+                                             'selected': ['false', 'false', 'true', 'false'], 'mode': ['possession-mode']})
+        self.assertEqual(out['attacking'], {'cat': 'attacking', 'calls': ['paused true', 'team false', 'possession false', 'attacking true', 'fit'], 'grid': True,
+                                            'dash': True, 'at': False, 'bars': [True, True, True, False], 'tabs': [True, True],
+                                            'selected': ['false', 'false', 'false', 'true'], 'mode': ['attacking-mode']})
+        self.assertEqual(out['team'], {'cat': 'team', 'calls': ['paused true', 'team true', 'possession false', 'attacking false', 'fit'], 'grid': False, 'dash': True,
+                                       'at': True, 'bars': [True, False, True, True], 'tabs': [True, False], 'selected': ['false', 'true', 'false', 'false'],
+                                       'mode': ['team-mode']})
+        self.assertEqual(out['player']['calls'], ['paused false', 'team false', 'possession false', 'attacking false', 'fit'])
+        self.assertEqual((out['player']['grid'], out['player']['dash'], out['player']['at'], out['player']['mode']), (False, True, True, []))
         self.assertEqual(out['nonsense']['cat'], 'player')
 
     @unittest.skipUnless(NODE, 'needs node to run the page script')
@@ -1110,8 +1120,9 @@ process.stdout.write(JSON.stringify(out));
             return any(path == p or path.startswith(p + '?') or path.startswith(p + '/') for p in scoped)
         self.assertTrue(scope('/api/possession2') and scope('/api/possession2?t0=600&t1=900') and scope('/api/possession2/build'))
         self.assertIn("function statsPanel() { try { return typeof possessionStats !== 'undefined' && possessionStats ? possessionStats : null; } catch (e) { return null; } }", m)
-        self.assertIn("['possession', possession], ['ball possession', statsPanel()]]) {\r\n    if (!panel) continue;", m.replace('\r\n', '\n').replace('\n', '\r\n'))
-        self.assertIn('for (const panel of [analytics, teamShape, coaching, possession, statsPanel()]) { if (!panel) continue; try { panel.load(null, info); }', m)
+        self.assertIn("['possession', possession], ['ball possession', statsPanel()], ['attacking', attackPanel()]]) {\r\n    if (!panel) continue;",
+                      m.replace('\r\n', '\n').replace('\n', '\r\n'))
+        self.assertIn('for (const panel of [analytics, teamShape, coaching, possession, statsPanel(), attackPanel()]) { if (!panel) continue; try { panel.load(null, info); }', m)
 
     def test_the_server_serves_the_script(self):
         self.assertIn("@app.get('/possession_stats.js')\n    def possession_stats_script():\n        return send_file(ROOT/'possession_stats.js', mimetype='application/javascript')",

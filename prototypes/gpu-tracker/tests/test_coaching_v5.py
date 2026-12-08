@@ -5,6 +5,9 @@ strong coaching finding may come out:
 - the action layer: a pass between two team-mates; one person on two tracks is never a pass; a pass cut out by a player
   who stepped into its line ('read'); a pass played straight to an opponent (not anticipation); a duel next to the passer
   is not an interception; one sighting of the ball near an opponent is a blip, not two turnovers;
+- what a win of the ball needs (actions.py): kept KEPT_S by the winner or passed on to team-mates who kept it, else no
+  interception; a foot in on a carrier (contested samples only) is no possession of either side; a change of team across
+  a stretch the ball was not seen is no win; a real steal given straight back with a team-mate free is 'lost again';
 - runs: a run between two defenders and in behind with the lane open is a good run even when the pass never comes
   ('run_unrewarded'), the same run found by a pass ('run_found'); the option missed only when the carrier had the ball
   unpressed and went back ('run_not_found'), never when the carrier was pressed; a run into occupied space and a run
@@ -30,7 +33,7 @@ from soccer.moments import engine as en
 from soccer.moments import language as lg
 from soccer.moments import value as vl
 from soccer.moments import voice as vc
-from soccer.moments.detectors import ballwin, offball, pressing
+from soccer.moments.detectors import ballwin, offball, pressing, transition
 
 
 def fly(s, t0, t1, a, b):
@@ -76,7 +79,9 @@ class ActionLayer(unittest.TestCase):
         A = am.Actions(data, en.Engine(data).ctx)
         self.assertFalse([x for x in A.transfers if x.kind == 'pass'], A.transfers)
 
-    def interception_scene(self, read):
+    def interception_scene(self, read, kept_until=20.0):
+        """B's left central midfielder passes at 14 s; A's left central midfielder cuts it out at 14.6 s and keeps it
+        until kept_until (KEPT_S or longer: a meaningful win)."""
         s = ms.Scene(40, 'A')
         a, b = s.add_team('A'), s.add_team('B')
         s.ball_with(b['LCM'], 10, 14)
@@ -88,7 +93,7 @@ class ActionLayer(unittest.TestCase):
         else:
             s.place(a['LCM'], 10, 52.6, 0.0)                       # standing in the pass's way already
         fly(s, 14, 14.6, start, target)
-        s.ball_with(a['LCM'], 14.6, 18)
+        s.ball_with(a['LCM'], 14.6, kept_until)
         data = s.build()
         return s, a, b, data
 
@@ -120,6 +125,77 @@ class ActionLayer(unittest.TestCase):
         data = s.build()
         A = am.Actions(data, en.Engine(data).ctx)
         self.assertFalse([x for x in A.transfers if x.kind == 'cut_out'], A.transfers)
+
+    def test_a_cut_out_given_straight_back_is_no_interception(self):
+        # A cut the pass out but gave the ball to B 3.4 s later: no meaningful win of the ball
+        s, a, b, _ = self.interception_scene(read=True, kept_until=18.0)
+        fly(s, 18.0, 18.6, at(s, a['LCM'], 17.8), at(s, b['RS'], 18.6))
+        s.ball_with(b['RS'], 18.6, 25.0)
+        data = s.build()
+        A = am.Actions(data, en.Engine(data).ctx)
+        cut = [x for x in A.transfers if x.kind == 'cut_out'][0]
+        self.assertTrue(A.real_turnover(cut))
+        self.assertFalse(A.kept_for(cut.b, am.KEPT_S))
+        self.assertEqual(kinds(ballwin.detect(en.Engine(data))), [])
+
+    def test_a_real_steal_given_straight_back_is_lost_again(self):
+        # A cut the pass out (a real win: B had it, A held it 1 s at the feet) and passed it straight to a B player 2 s
+        # later while the right midfielder stood free 12 m away with an open lane: the first decision after the regain
+        s, a, b, _ = self.interception_scene(read=True, kept_until=16.0)
+        s.place(a['RM'], 10, 52.0, -12.0)
+        fly(s, 16.0, 16.6, at(s, a['LCM'], 15.8), at(s, b['RS'], 16.6))
+        s.ball_with(b['RS'], 16.6, 25.0)
+        data = s.build()
+        eps = [e for e in transition.detect(en.Engine(data)) if e['team'] == 'A']
+        self.assertEqual(kinds(eps), ['lost_again'])
+        self.assertEqual(eps[0]['players']['focus'], [a['LCM']])
+        self.assertEqual(eps[0]['players']['support'], [a['RM']])
+
+    def test_a_cut_out_kept_by_passing_it_on_is_an_interception(self):
+        # the winner held it 1.4 s and passed it to a free team-mate (the right midfielder, 13 m from any opponent) who
+        # kept it: the team kept the ball
+        s, a, b, _ = self.interception_scene(read=True, kept_until=16.0)
+        fly(s, 16.0, 17.2, at(s, a['LCM'], 15.8), at(s, a['RM'], 17.2))
+        s.ball_with(a['RM'], 17.2, 22.0)
+        data = s.build()
+        A = am.Actions(data, en.Engine(data).ctx)
+        cut = [x for x in A.transfers if x.kind == 'cut_out'][0]
+        self.assertTrue(A.kept_for(cut.b, am.KEPT_S))
+        self.assertEqual(kinds(ballwin.detect(en.Engine(data)), 'A'), ['interception'])
+
+    def test_a_foot_in_on_the_carrier_is_no_possession(self):
+        # an A player gets a foot in beside B's carrier for two samples (contested) and B carries on: neither change of
+        # team the action layer reads is a real one
+        s = ms.Scene(40, 'A')
+        a, b = s.add_team('A'), s.add_team('B')
+        s.ball_with(b['LCM'], 10, 14)
+        cx, cy = at(s, b['LCM'], 14)
+        s.pos[a['LCM']][s.k(13.6):s.k(14.6)] = [cx+.9, cy]
+        for t in (14.0, 14.2):
+            k = s.k(t)
+            s.ball[k] = [cx+.6, cy]                                  # at the A player's foot, the carrier 0.6 m away
+            s.ball_state[k] = 1
+        s.ball_with(b['LCM'], 14.4, 22)
+        data = s.build()
+        A = am.Actions(data, en.Engine(data).ctx)
+        turn = [x for x in A.transfers if x.turnover]
+        self.assertEqual(len(turn), 2, A.transfers)
+        self.assertFalse([x for x in turn if A.real_turnover(x)])
+        self.assertEqual(kinds(transition.detect(en.Engine(data))), [])          # no 'won it' and no 'lost it again'
+
+    def test_a_change_of_team_the_ball_was_not_seen_across_is_no_win(self):
+        s = ms.Scene(40, 'A')
+        a, b = s.add_team('A'), s.add_team('B')
+        s.ball_with(b['LCM'], 10, 14)
+        s.place(a['LCM'], 10, 52.6, 0.0)
+        s.ball_with(a['LCM'], 16.4, 23)                              # the ball not seen from 14 to 16.4 s
+        data = s.build()
+        A = am.Actions(data, en.Engine(data).ctx)
+        turn = [x for x in A.transfers if x.turnover]
+        self.assertEqual(len(turn), 1, A.transfers)
+        self.assertFalse(A.seen_between(turn[0]))
+        self.assertFalse(A.real_turnover(turn[0]))
+        self.assertEqual(kinds(ballwin.detect(en.Engine(data))), [])
 
     def test_one_sighting_of_the_ball_near_an_opponent_is_a_blip(self):
         s = ms.Scene(40, 'A')
@@ -364,7 +440,7 @@ def press_scene(after, approach=True, cover=False):
         s.place(a['LCM'], 10, 50.0, 6.0)
         s.move(a['LCM'], 13.4, 14.6, 52.6, 0.0)
         fly(s, 14, 14.6, start, (52.6, 34.0))
-        s.ball_with(a['LCM'], 14.6, 18)
+        s.ball_with(a['LCM'], 14.6, 20)                             # kept KEPT_S and more: a meaningful win
     elif after == 'back':
         fly(s, 14, 15, start, at(s, b['LCB'], 15))
         s.ball_with(b['LCB'], 15, 18)

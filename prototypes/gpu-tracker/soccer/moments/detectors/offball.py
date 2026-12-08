@@ -22,13 +22,21 @@ into occupied space (CROWD_N team-mates within CROWD_M at its end, or an opponen
 than RELEVANT_M from the ball, or its end was not in view (VIEW_MIN of the area around it).
 
     run_found       POSITIVE      a good run and a pass to the runner (observed or inferred, see actions.py)
-    run_unrewarded  POSITIVE      a good run the ball never came to: the run is still the coaching point
+    run_unrewarded  POSITIVE      a good run the ball never came to: the run is still the coaching point. When the ball WAS
+                                  played into the run and did not reach the runner (passing.attempt: into the space
+                                  ahead of him and too hard, or cut out), the moment is the run and that pass: facts
+                                  ['pass'] (BAR-RMA 27:30: the through ball a touch too hard, which the moment used to
+                                  call 'the pass did not come'), keyed at the release
     run_not_found   IMPROVEMENT   a good run whose option was clearly there and not used: the team-mate on the ball had
                                   it at their feet, nobody within UNPRESSED_M, the lane open for MISSED_OPEN_S or more
                                   while the runner was not beyond the deepest opponent (offside is never judged, so a
                                   runner already past the line is never 'available'), the lane and the runner in view,
                                   and the next action went backwards or sideways to someone else, or lost the ball. The
                                   words say the option looked on, never that the pass would have worked.
+The suggested pass of a run (the dashed 'option' lane) goes where passing.best_target puts it: ahead of a running
+team-mate when that is where he gets the ball first and nobody can cut it out (a through ball into the space), to his
+feet only when that is the best; no suggestion when no such pass was on at the moment (the feet lane alone when it
+was open). facts['option'] keeps it: its kind, how far ahead, and who could have cut out a pass to the feet.
 SUPPORT. A team-mate under pressure (an opponent within PRESSED_M) whose team-mate moved SUPPORT_MOVE_M or more in the
 SUPPORT_LOOK_S before into an open lane SUPPORT_MIN_M..SUPPORT_MAX_M away that was not open before, while the carrier
 had at most one other open option (the movement created the option), ahead of the carrier or free of opponents within
@@ -50,6 +58,7 @@ from collections import Counter
 
 import numpy as np
 
+from .. import passing as ps
 from . import v5base as vb
 
 NAME = 'offball'
@@ -91,6 +100,7 @@ PASSER_NEAR_M = 3.0        # the free team-mate this close to the previous passe
 # lines) is no measured consequence and stays under the gate (audit COA-06: 78 of BAR-RMA's 106 unrewarded runs never
 # had the lane open, and their words said 'a good attacking option')
 UNMEASURED_STRENGTH = .4
+THROUGH_M = 6.0            # a suggested pass this far ahead of the runner is tagged a through ball (passing.best_target)
 RECEPTION_FREE_M = 3.0     # a runner found by a pass took it 'in space' only with no opponent this close (audit CVP-07)
 
 STATS = Counter()          # candidates and why they were rejected (the report's before/after counts read it)
@@ -256,6 +266,24 @@ def _evaluate_run(A, team, pid, sa, sb, found_by):
             'far': far, 'view': view, 'found': found_by, 'stA': st_a, 'stB': st_b, 'seq': q}
 
 
+def _pass_into_run(A, team, pid, r):
+    """(control, passing.attempt) of a pass a team-mate played into this run that never reached the runner: a spell of
+    the team ending from just before the run to just after it, then the ball into the runner's path (or to his feet)
+    and the other team on it, too hard or cut out; None."""
+    seen = set()
+    for s in range(max(0, r['sa']-2), min(A.data.samples-1, r['sb']+3)+1):
+        c = A.control_at(s)
+        if c is None or c.team != team or c.pid == pid or c.index in seen:
+            continue
+        seen.add(c.index)
+        if not r['sa']-2 <= c.s1 <= r['sb']+3:
+            continue
+        att = ps.attempt(A, team, c, pid)
+        if att is not None and att['outcome'] in ('overhit', 'cut_out', 'behind'):
+            return c, att
+    return None
+
+
 def _found_by(A, pid, ta, tb):
     for x in A.transfers:
         if x.kind == 'pass' and x.b.pid == pid and ta-.5 <= x.b.t0 <= tb+RECEIVE_S:
@@ -316,10 +344,16 @@ def _run_episode(A, team, pid, r):
             return None
     sa, sb = r['sa'], r['sb']
     carrier_pid = None
+    into = _pass_into_run(A, team, pid, r) if found is None else None
     if found is not None:
         kind, category = 'run_found', 'positive'
         s_key = int(np.clip(found.a.s1, sa, sb+15))
         carrier_pid = found.a.pid
+    elif into is not None:
+        # the ball was played into the run and did not reach him: the run and that pass, at the release
+        kind, category = 'run_unrewarded', 'positive'
+        s_key = int(into[1]['sRelease'])
+        carrier_pid = into[0].pid
     else:
         missed = None
         if r['onsideOpenS'] >= MISSED_OPEN_S and r['onsideStart'] is not None:
@@ -359,6 +393,12 @@ def _run_episode(A, team, pid, r):
         q, _ = vb.nearest_opponent(A, team, sb, *A.pos(pid, sb)[:2], outfield=True)
         if q is not None:
             defenders = [q]
+    # where the pass to the runner should go at the key moment (passing.best_target), and the pass played into the run
+    best = ps.best_target(A, team, s_key, carrier_pid, pid) if carrier_pid is not None and found is None else None
+    att = into[1] if into is not None else None
+    for extra in ((best or {}).get('feetBy'), (att or {}).get('by')):
+        if extra is not None and extra not in defenders:
+            defenders.append(extra)
     players = {'focus': [pid], 'support': [carrier_pid] if carrier_pid is not None else [], 'opponents': defenders}
     people = [pid]+([carrier_pid] if carrier_pid is not None else [])
     ctrl = A.control_at(s_key)
@@ -378,6 +418,19 @@ def _run_episode(A, team, pid, r):
         consequence = {'type': 'received', 'observed': found.evidence == 'observed', 'strength': .9}
         dec = vb.decision('good', 'successful', 'rewarded')
         taxonomy = 'Good pass-and-run combination' if option else 'Intelligent run into space'
+    elif kind == 'run_unrewarded' and att is not None:
+        # the run, and the pass played into it that did not reach the runner (passing.attempt)
+        # (a pass behind the runner: passing to them was not the problem, where the ball went was: no decision judged)
+        right = None if best is None or att['outcome'] == 'behind' else att['aim'] == best['kind']
+        interp = 'clear' if r['view'] >= .9 and att['outcome'] in ('overhit', 'behind') else 'plausible'
+        consequence = {'type': {'overhit': 'pass_overhit', 'behind': 'pass_behind'}.get(att['outcome'], 'pass_cut_out'),
+                       'observed': True, 'strength': .8}
+        dec = vb.decision('good', 'not_applicable', 'unrewarded')
+        dec['passDecision'] = 'good' if right else 'questionable' if right is False else 'undetermined'
+        dec['passExecution'] = att['outcome']
+        taxonomy = ('Run and through ball, a touch too hard' if att['outcome'] == 'overhit' and att['touch'] and att['aim'] == 'space'
+                    else 'Run and through ball, overhit' if att['outcome'] == 'overhit'
+                    else 'Run, the pass played behind them' if att['outcome'] == 'behind' else 'Run, the pass into it cut out')
     elif kind == 'run_unrewarded':
         interp = 'clear' if (option and r['view'] >= .9) else 'plausible'
         consequence = {'type': 'option_created' if option else 'behind_line' if r['behind'] else 'split_defenders'
@@ -393,7 +446,7 @@ def _run_episode(A, team, pid, r):
     strength = .55+.15*r['behind']+.12*bool(r['between'])+.12*option+.08*r['betweenLines']+.05*r['space']+.05*r['transition'] \
         + .05*bool(r['overlap'])
     t0 = float(d.t[sa])
-    t_end = float(found.b.t0) if found is not None else float(d.t[sb])
+    t_end = float(found.b.t0) if found is not None else float(d.t[max(sb, att['sLast'])]) if att is not None else float(d.t[sb])
     before, after = vb.window(t_key, t0, t_end+1.0)
     draw = [{'type': 'trail', 'who': ['focus', 0], 'points': vb.trail(A, pid, max(0, sa-2), sb)}]
     poly = _space_polygon(A, team, s_key, r)
@@ -406,11 +459,26 @@ def _run_episode(A, team, pid, r):
         bp = vb.ball_path(A, found.a.s1, found.b.s0)
         if len(bp) >= 2:
             draw.append({'type': 'ballPath', 'points': bp})
-    elif carrier_pid is not None and kind in ('run_not_found', 'run_unrewarded') and option:
-        cp, pp = A.near_pos(carrier_pid, s_key), A.near_pos(pid, s_key)
-        if cp and pp:
-            draw.append({'type': 'lane', 'from': [round(cp[0], 2), round(cp[1], 2)], 'to': [round(pp[0], 2), round(pp[1], 2)],
-                         'suggested': True})
+    elif carrier_pid is not None and kind in ('run_not_found', 'run_unrewarded') and (option or att is not None):
+        # the suggested pass: where passing.best_target puts it (ahead of the runner: a through ball), else the lane to
+        # his feet when that was open; never to the feet past a defender who could cut it out
+        cp = A.near_pos(carrier_pid, s_key)
+        to, label = None, 'option'
+        if best is not None:
+            # the tag on the dashed line: a through ball well ahead of him, a pass into the space just ahead, else the option
+            to = (best['x'], best['y'])
+            label = 'through ball' if best['aheadM'] >= THROUGH_M else 'pass into space' if best['kind'] == 'space' else 'option'
+        elif att is None:
+            pp = A.near_pos(pid, s_key)
+            if pp is not None and ps.feet_lane(A, team, s_key, carrier_pid, pid)[0] == 'open':
+                to = (pp[0], pp[1])
+        if cp and to:
+            draw.append({'type': 'lane', 'from': [round(cp[0], 2), round(cp[1], 2)], 'to': [round(to[0], 2), round(to[1], 2)],
+                         'suggested': True, 'label': label})
+        if att is not None:
+            bp = vb.ball_path(A, att['sRelease'], att['sLast'])
+            if len(bp) >= 2:
+                draw.append({'type': 'ballPath', 'points': bp})
     side = r['overlap']
     direction = 'forward' if r['forward'] >= FORWARD_MIN_M else 'back' if r['forward'] <= -FORWARD_MIN_M else 'across'
     facts = {'runner': ['focus', 0], 'carrier': ['support', 0] if carrier_pid is not None else None,
@@ -421,6 +489,17 @@ def _run_episode(A, team, pid, r):
              'next': None}
     if kind == 'run_not_found':
         facts['next'] = missed[2]                     # 'back' / 'sideways' / 'lost'
+    if best is not None:
+        fb = best.get('feetBy')
+        facts['option'] = {'kind': best['kind'], 'aheadM': best['aheadM'], 'leadS': best['lead'], 'feet': best['feet'],
+                           'x': best['x'], 'y': best['y']}
+        facts['feetBy'] = ['opponents', defenders.index(fb)] if fb in defenders and best['feet'] != 'open' else None
+    if att is not None:
+        facts['pass'] = {'aim': att['aim'], 'outcome': att['outcome'], 'touch': att['touch'], 'gapM': att['gapM'],
+                         'right': right, 'release': att['release'], 'unseenS': att['unseenS'],
+                         'behindM': att.get('behindM')}
+        facts['by'] = ['opponents', defenders.index(att['by'])] if att['by'] in defenders else None
+        facts['release'] = att['release']
     if found is not None:
         # nobody within RECEPTION_FREE_M at the reception, that disc in view: the words may say 'in space' (audit CVP-07)
         k = int(found.b.s0)
@@ -434,7 +513,13 @@ def _run_episode(A, team, pid, r):
                 'nearestEndM': round(r['nearB'], 1), 'viewShare': round(r['view'], 2)}
     if r['between']:
         measures['gapM'] = round(r['between'][2], 1)
-    STATS[kind] += 1
+    if att is not None and att['outcome'] == 'behind' and att.get('behindM') is not None:
+        measures['passBehindM'] = att['behindM']              # how far behind the runner, along the run, at its nearest
+    elif att is not None and att['gapM'] is not None:
+        measures['passAheadM'] = att['gapM']                  # how far ahead of the runner the ball stayed, at its nearest
+    if best is not None:
+        measures['optionAheadM'] = best['aheadM']
+    STATS[kind+('_pass_'+att['outcome'] if att is not None else '')] += 1
     return vb.episode(NAME, kind, team, category, t0, t_end, s_key, t_key, before, after, players,
                       {}, measures, dimension='attacking_movement', taxonomy=taxonomy,
                       action={'type': 'run', 'evidence': 'observed'},
@@ -442,7 +527,8 @@ def _run_episode(A, team, pid, r):
                                'view': round(r['view'], 2)},
                       consequence=consequence, decision=dec, ev_level=level, ev_reasons=reasons, interpretation=interp,
                       draw=draw, facts=facts, phase_=vb.phase(A, team, s_key),
-                      outcome={'received': found is not None}, strength=strength)
+                      outcome={'received': found is not None, 'pass': att['outcome'] if att is not None else None},
+                      strength=strength)
 
 
 def _unused_doubt(A, team, c, q, tr, s):

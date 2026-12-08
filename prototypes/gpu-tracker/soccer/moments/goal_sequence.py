@@ -66,6 +66,31 @@ the CONSEQUENCE (what followed in the sequence) and a coaching ALTERNATIVE where
 followed (time) and, only when the same player or the same possession carries on, what it led to. The phases (how the
 chance started, how it developed, the decisive action, the finish) are read from the graph, never invented: a phase
 with no supported node is left out.
+
+A COUNTER-ATTACK'S START (counter.py decides what counts as one; goals.Goal.counter). The turnover a counter began with
+is told from both sides as the start of the counter: where the ball was lost (in the opponents' half, the team's own
+half, close to its own goal), the pressure on the player who lost it (a player of the other team within PRESS_ON_M of
+him, or one who closed PRESS_CLOSING_M or more in the PRESS_LOOK_S before and ended within PRESS_NEAR_M), whether it was
+lost as it arrived (his spell on the ball RECEIVED_S or shorter), and the losing team's shape at that moment (its
+outfield players in view goal-side of the ball; its deepest one's distance from its own goal, HIGH_LINE_M or more:
+pushed up). The loss leads the moment (the goal came from it: BAR-RMA 89:29, where the review used to show only 'Ball
+won' and 'how isn't clear'), with the pressing that won it as the other side's reading; how the ball was lost (the
+touch, the choice, a good tackle) is still never said, and the losing side's classification stays its own action's.
+A ball the losing team PLAYED behind a running team-mate before the other team had it (actions: facts['missed'],
+passing.behind) is told as the pass that lost it: the passer is the moment's player, the team-mate who never had it its
+target (BAR-RMA 89:17: Player 4's pass behind Player 2, who used to be blamed for 0.2 s 'on the ball' as it rolled past
+him); a short 'spell' through which the ball kept its course past a player is not his ball (spells: _went_past).
+
+A COUNTER-ATTACK'S TRANSITION (_transition). Coaching material on attacking transitions puts the first pass after the
+regain and the forward runs that give it a target first (the FA's transition sessions: the first pass, with fast forward
+running by team-mates; immediate runs that stretch the defence before it sets). For a counter's goal, the scoring team's
+runs off the ball that began within TRANSITION_S of the regain (TRANSITION_GAIN_M or more towards goal at TRANSITION_MS or
+faster, start to end) are read, and the first pass of the counter (within TRANSITION_PASS_S) into one of them while it
+was under way is the OUTLET: one moment, 'Quick run in transition', of the run and the pass that found it (a V4
+combination of the same pass is told as it, never twice), with how many outfield players broke forward (gaining
+TRANSITION_COUNT_M or more in the TRANSITION_COUNT_S after the regain; two tracks of one player counted once). No outlet
+(a counter carried by one player, or a first pass to a standing team-mate): no such moment, and the counter's start says
+how many broke forward instead (three or more; Veo 78:26: four, the winner carrying it to the shot).
 """
 import gzip
 import json
@@ -74,6 +99,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import counter as ct
 from . import voice as vc
 
 VERSION = '1'
@@ -87,6 +113,14 @@ FREE_H = 1.2                # nobody this close (in heights): the ball is free
 SPAN_GAP_S = .5             # one holder's frames this close together are one spell
 MIN_SPELL_FRAMES = 2
 BRUSH_FRAMES, BRUSH_MS = 3, 8.0     # a 'spell' this short with the ball this fast: the ball went past him (a brush)
+PAST_S = .3                 # a 'spell' this short in which the ball kept its course (turned under PAST_TURN_DEG from the
+PAST_TURN_DEG = 25.0        # PAST_LOOK_S before it to the PAST_LOOK_S after it, still at PAST_KEEP of its speed) and passed
+PAST_KEEP = .5              # the player PAST_REL_MS faster than they moved with it: it went past them too (a brush; BAR-RMA
+PAST_REL_MS = 4.0           # 89:17, a ball rolling at 5 m/s behind a player running the other way read as 0.2 s on the ball)
+PAST_GAIN = 1.5             # ... never faster after than this times before, PAST_GAIN_MS allowed: a ball that sped up was
+PAST_GAIN_MS = 2.0          # struck there (Veo 69:24: 3 m/s before a defender's challenge, 25 m/s after it: the shot)
+PAST_LOOK_S = .35
+MISS_PLAYED_MS = 4.0        # a ball that left its player this fast was played (judged as a pass: passing.behind)
 OBSERVED_SHARE = .6         # the ball seen on this share of an action's frames: observed
 PLAYED_MS = 6.0             # a ball leaving a player this fast was played (a pass, a shot, a clearance)
 PASS_APART_M = 4.0          # a receiver this far from the passer when the ball left him
@@ -130,6 +164,11 @@ DELAY_M = 5.0
 COVER_M = 15.0
 RECOVER_MS = 4.0
 MAX_BALL_MS = 35.0          # faster than this between two frames: a jump of the ball track, not the ball
+ISLAND_S = 1.0              # a stretch of ball sightings this short that the track kept so far could only reach faster than
+                            # MAX_BALL_MS (ISLAND_M or more away) is another object (a spare ball, a boot): BAR-RMA 89:21,
+                            # the track at the far touchline for 0.3 s made a 50 m 'through ball' of a 17 m pass
+                            # (Frames._drop_islands, actions.ball_islands)
+ISLAND_M = 5.0
 TIERS = ('observed', 'inferred', 'ambiguous')
 
 
@@ -179,6 +218,7 @@ class Frames:
                 self.ball_img[k] = b['img']
             if _num(b.get('ms')):
                 self.ball_ms[k] = float(b['ms'])
+        self.islands = self._drop_islands()
         self._speeds()
         self.tracks = self._tracks()
 
@@ -296,6 +336,21 @@ class Frames:
         return out
 
     # ---- derived
+    def _drop_islands(self):
+        """Ball sightings the ball cannot have made (ISLAND_S, actions.ball_islands: read in time order, a short stretch the
+        track kept so far cannot reach without a jump of ISLAND_M or more at over MAX_BALL_MS is another object): its
+        frames are unseen. Returns the number of frames dropped."""
+        from .actions import ball_islands
+        idx = np.flatnonzero(np.isfinite(self.ball[:, 0]))
+        if len(idx) < 2:
+            return 0
+        drop = idx[ball_islands(self.t[idx], self.ball[idx], ISLAND_S, ISLAND_M, MAX_BALL_MS)]
+        self.ball[drop] = np.nan
+        self.ball_img[drop] = np.nan
+        self.ball_ms[drop] = np.nan
+        self.ball_seen[drop] = False
+        return int(len(drop))
+
     def _speeds(self):
         """The ball's speed where the view did not give one: from its placed positions SPEED_GAP_S apart at most."""
         n = len(self.t)
@@ -448,6 +503,34 @@ def _holder_at(F, k):
     return (p['key'], contested, False, dn, rival[2]['key'] if rival is not None and rival[0] <= HOLD_H*1.5 else None)
 
 
+def _ball_velocity(F, t0, t1):
+    """The placed ball's velocity (vx, vy) m/s from its first to its last placed sighting in [t0, t1], or None."""
+    ks = [k for k in range(F.frame_at(t0), min(len(F.t), F.frame_at(t1)+1)) if t0-1e-6 <= F.t[k] <= t1+1e-6 and np.isfinite(F.ball[k, 0])]
+    if len(ks) < 2 or F.t[ks[-1]]-F.t[ks[0]] < .1:
+        return None
+    dt = float(F.t[ks[-1]]-F.t[ks[0]])
+    return (float(F.ball[ks[-1], 0]-F.ball[ks[0], 0])/dt, float(F.ball[ks[-1], 1]-F.ball[ks[0], 1])/dt)
+
+
+def _went_past(F, sp):
+    """Whether the ball went on past the spell's player untouched (PAST_S): it kept its course from before the spell to
+    after it (its heading, and its speed: not stopped, not struck) and passed the player faster than they moved with it."""
+    a = _ball_velocity(F, sp['t0']-PAST_LOOK_S, sp['t0'])
+    b = _ball_velocity(F, sp['t1'], sp['t1']+PAST_LOOK_S)
+    if a is None or b is None:
+        return False
+    sa, sb = math.hypot(*a), math.hypot(*b)
+    if sa < 2.0 or sb < PAST_KEEP*sa or sb > PAST_GAIN*sa+PAST_GAIN_MS:
+        return False
+    turn = abs((math.atan2(b[1], b[0])-math.atan2(a[1], a[0])+math.pi) % (2*math.pi)-math.pi)
+    if math.degrees(turn) > PAST_TURN_DEG:
+        return False
+    pv = F.velocity(sp['key'], (sp['k0']+sp['k1'])//2, half_s=.3)
+    if pv is None:
+        return False
+    return math.hypot((a[0]+b[0])/2-pv[0], (a[1]+b[1])/2-pv[1]) >= PAST_REL_MS
+
+
 def spells(F, hold):
     """[{key, team, k0, k1, t0, t1, frames, contested}]: one holder's frames closer than SPAN_GAP_S (a holder of the
     other team between them ends it)."""
@@ -471,12 +554,15 @@ def spells(F, hold):
         cur = {'key': key, 'team': team_of.get(key), 'k0': k, 'k1': k, 't0': t, 't1': t, 'frames': 1, 'contested': int(contested)}
     if cur is not None and cur['frames'] >= MIN_SPELL_FRAMES:
         out.append(cur)
-    # a ball going past a player at speed for a frame or two was near him, not his: kept apart as a brush
+    # a ball going past a player at speed for a frame or two was near him, not his: kept apart as a brush; so is a short
+    # 'spell' through which the ball kept its course, passing him faster than he moved with it (_went_past)
     kept = []
     for sp in out:
         ms = F.ball_ms[sp['k0']:sp['k1']+1]
         ms = ms[np.isfinite(ms)]
         if sp['frames'] <= BRUSH_FRAMES and len(ms) and float(np.median(ms)) >= BRUSH_MS:
+            sp['brush'] = True
+        elif sp['t1']-sp['t0'] <= PAST_S and _went_past(F, sp):
             sp['brush'] = True
         kept.append(sp)
     out = [sp for sp in kept if not sp.get('brush')]
@@ -643,6 +729,45 @@ def _aimed_at(F, k_rel, k_rec, passer_key, team):
     return best[1] if best else None
 
 
+def _missed(F, passer_key, team, k_rel, k_rec):
+    """The team-mate a ball played by `passer_key` (frame k_rel) went past BEHIND as they ran before the other team had
+    it (frame k_rec): the team-mate the ball came nearest to on its way, judged by passing.behind. {'receiver', 'how':
+    'behind', 'behindM', 'closestM', 'runnerMs', 't'} or None (nobody near its path, or the nearest one not passed behind:
+    the ball reached them, or they were not running)."""
+    from . import passing as ps
+    near = {}
+    for k in range(k_rel+1, min(k_rec+1, len(F.t))):
+        b = F.ball[k]
+        if not np.isfinite(b[0]):
+            continue
+        for p in F.people[k]:
+            if p['team'] != team or p['key'] == passer_key or p['role'] == 'GOALKEEPER' or p['x'] is None:
+                continue
+            near.setdefault(p['key'], []).append(k)
+    best = None
+    for key, ks in near.items():
+        pairs, times = [], []
+        for k in ks:
+            r = F.at(key, k, .15)
+            v = F.velocity(key, k, half_s=.3)
+            if r is None or v is None:
+                continue
+            pairs.append((float(F.ball[k, 0]), float(F.ball[k, 1]), r[0], r[1], v[0], v[1]))
+            times.append(float(F.t[k]))
+        if not pairs:
+            continue
+        closest = min(math.hypot(q[0]-q[2], q[1]-q[3]) for q in pairs)
+        if best is None or closest < best[0]:
+            best = (closest, key, pairs, times)
+    if best is None or best[0] > ps.BEHIND_NEAR_M:
+        return None
+    res = ps.behind(best[2])
+    if res is None:
+        return None
+    return {'receiver': best[1], 'how': 'behind', 'behindM': res['behindM'], 'closestM': res['closestM'],
+            'runnerMs': res['runnerMs'], 't': round(best[3][res['i']], 2)}
+
+
 def _nearest_other(F, k, key, team):
     me = F.at(key, k, .6)
     if me is None:
@@ -682,8 +807,17 @@ def actions(F, sp, hold, geo, strike_t=None, scoring=None, refine=True):
                 tier = 'inferred'
         if b.get('inferred'):
             facts['traced'] = True              # the new holder known only from the ball's flight they played next
+        # the ball from the release to the reception faster than a ball travels: the track jumped (another object, a
+        # missed sighting): no pass, no turnover is read from it
+        b_rel, b_rec = F.ball[k_rel], F.ball[k_rec]
+        hop = _dist(b_rel, b_rec) if np.all(np.isfinite(b_rel)) and np.all(np.isfinite(b_rec)) else None
+        jumped = hop is not None and hop >= ISLAND_M and hop/max(dt, 1e-3) > MAX_BALL_MS
         if a['team'] == b['team']:
             if a['key'] == b['key']:
+                continue
+            if jumped:
+                ev.append({'kind': 'continued', 't': t_rel, 't0': t_rel, 't1': t_rec, 'team': a['team'], 'actor': a['key'],
+                           'receiver': b['key'], 'opponent': None, 'tier': 'ambiguous', 'facts': dict(facts, jumped=True)})
                 continue
             if (seen >= .3 or dt <= 1.0) and (apart is None or apart >= PASS_APART_M):
                 pb = F.at(b['key'], k_rec, .6)
@@ -704,7 +838,10 @@ def actions(F, sp, hold, geo, strike_t=None, scoring=None, refine=True):
         # a played ball that went past a team-mate of the passer (within his reach, at speed) before the other team took it
         past = [br for br in getattr(F, 'brushes', []) if t_rel-.05 <= br['t0'] <= t_rec and br['team'] == a['team']
                 and br['key'] != a['key']]
-        if close and dt <= 1.2:
+        if jumped:
+            kind, tier = 'change', 'ambiguous'
+            facts['jumped'] = True
+        elif close and dt <= 1.2:
             kind = 'challenge'
             tier = 'inferred' if seen >= .3 or dt <= .6 else 'ambiguous'
         elif leave is not None and leave >= PLAYED_MS and (apart is None or apart > DUEL_M) and seen >= .3:
@@ -731,6 +868,12 @@ def actions(F, sp, hold, geo, strike_t=None, scoring=None, refine=True):
             kind, tier = 'change', 'ambiguous'
         else:
             kind = 'won'
+        if kind in ('won', 'loose', 'interception') and leave is not None and leave >= MISS_PLAYED_MS and not a.get('inferred'):
+            # a ball played past a running team-mate behind them before the other team had it: the pass lost it, not the
+            # team-mate who never had it (passing.behind)
+            miss = _missed(F, a['key'], a['team'], k_rel, k_rec)
+            if miss is not None:
+                facts['missed'] = miss
         ev.append({'kind': kind, 't': t_rel if kind in ('interception', 'loose') else t_rec, 't0': t_rel, 't1': t_rec,
                    'team': b['team'], 'actor': b['key'], 'receiver': None, 'opponent': a['key'], 'tier': tier, 'facts': facts})
     for s in sp:
@@ -1005,7 +1148,26 @@ TIER_WORDS = {'observed': 'observed (the ball and the players seen through the a
 PHASE_LABELS = {'initial': 'Before the chance', 'creation': 'How the chance started', 'development': 'How the attack developed',
                 'decisive': 'The decisive action', 'finish': 'The finish'}
 MOMENT_GAP_S = 2.0          # key moments at least this far apart
+COUNTER_NEAR_S = 1.5        # a counter's regain (goals.py, 5 Hz) and the frames' turnover this close are one
+PRESS_ON_M = 3.0            # a counter's start: a player of the other team this close to the one who lost the ball: tight ...
+PRESS_CLOSING_M = 4.0       # ... or one who closed this much in the PRESS_LOOK_S before the loss ...
+PRESS_NEAR_M = 6.0          # ... ending this close: closing in
+PRESS_LOOK_S = 2.0
+RECEIVED_S = 1.0            # on the ball this long or less before losing it: lost as it arrived
+HIGH_LINE_M = 35.0          # the losing team's deepest outfield player this far or more from its own goal: pushed up (a
+                            # full-size pitch's metres, scaled by counter.scale)
+FEW_BEHIND = 5              # this many or fewer of the losing team's outfield players goal-side of the ball ...
+BEHIND_SEEN = 8             # ... of this many in view or more: few behind the ball (goals.FEW_GOAL_SIDE, GOAL_SIDE_SEEN)
 MOMENT_GAP_FINISH_S = .8    # ... the finish at least this far from the moment before it (a quick goal keeps its finish)
+TRANSITION_S = 1.5          # a counter's transition (_transition): a run off the ball that began this soon after the regain
+TRANSITION_GAIN_M = 6.0     # ... gaining this much towards goal ...
+TRANSITION_MS = 3.5         # ... at this speed or faster, start to end ...
+TRANSITION_MIN_S = 1.5      # ... over this long at least (up to TRANSITION_MAX_S) ...
+TRANSITION_MAX_S = 4.5
+TRANSITION_PASS_S = 6.0     # ... found by the counter's first pass this soon after the regain: the outlet
+TRANSITION_COUNT_S = 5.0    # outfield players gaining TRANSITION_COUNT_M or more this soon after the regain: broke forward
+TRANSITION_COUNT_M = 8.0
+SAME_PLAYER_M = 2.5         # two tracks this close at both ends of the count: one player
 WON_HOW = {'challenge_won': ' in a challenge', 'interception_won': ' with an interception', 'loose_won': ' by getting to a loose ball first',
            'ball_won': ''}
 PLURAL = {'a run off the ball': 'runs off the ball', 'a forward pass': 'forward passes', 'a run with the ball': 'runs with the ball',
@@ -1021,7 +1183,7 @@ CLAUSE = {'pass_not_received': 'a pass not kept', 'pass_intercepted': 'an interc
           'carrier_not_pressed': 'the ball carrier not pressed', 'penalty_won': 'a penalty won',
           'set_piece': 'a set piece', 'combination': 'a run and a pass into it', 'move': 'a run off the ball',
           'line_pass': 'a line-breaking pass', 'run_not_tracked': 'a run not tracked', 'stepped_out': 'a defender stepping out',
-          'no_cover': 'no cover behind the line'}
+          'no_cover': 'no cover behind the line', 'transition': 'a quick run in transition'}
 MIN_MOMENT_VALUE = .45      # a moment below this value is not paused on
 TIER_W = {'observed': 1.0, 'inferred': .85, 'ambiguous': .4}
 PHASE_W = {'creation': 1.0, 'decisive': 1.0, 'development': .8, 'finish': .7, 'initial': .4}
@@ -1076,6 +1238,11 @@ POINTERS = {
     'support_run': {'development': 'Move into space near your team-mate so they can pass to you.',
                     'intermediate': 'Offer a clear passing angle: move to where no defender stands between you and the ball.',
                     'advanced': 'Support angles: keep a lane open to the carrier, at a distance the pass can be played quickly.'},
+    'transition_outlet': {'development': 'When we win the ball, run forward into space straight away, so we can pass to you!',
+                          'intermediate': 'When the ball is won, break forward at once: the first run gives the ball carrier a '
+                                          'forward pass before the defence gets back.',
+                          'advanced': "On the regain, the first runs go forward immediately, wide and in behind, so the "
+                                      "first pass can go forward before the opponents' rest defence sets."},
     'transition_run': {'development': 'When we win the ball, run forward straight away!',
                        'intermediate': 'Attack the space quickly when the ball is won, before the defence gets back.',
                        'advanced': 'First runs on the turnover: attack the space behind before the opponents set their rest defence.'},
@@ -1088,6 +1255,30 @@ POINTERS = {
     'line_step': {'development': 'If a team-mate goes forward to the ball, fill the space behind them.',
                   'intermediate': 'When a defender steps out, the next one drops in behind to cover.',
                   'advanced': 'Step out only with the cover set behind: the line adjusts as one when a defender engages.'},
+    # a pass behind a running team-mate (passing.behind: the turnover's pass lost the ball, not its target)
+    'pass_in_front': {'development': 'Pass to where your team-mate is running, not to where they are now.',
+                      'intermediate': 'Lead the runner: play the pass a step in front of them, into the space they are '
+                                      'running into.',
+                      'advanced': "Weight and direction for the runner: play into their stride, on the side away from the "
+                                  "nearest defender, so they never have to check back."},
+    # a counter-attack's start (the module doc): the pressing that won the ball, and keeping it where a loss is costly
+    'press_counter': {'development': 'Chase the ball together, and when we win it, go forward fast!',
+                      'intermediate': 'Press the receiver as the ball arrives, and attack the space straight away when you win it.',
+                      'advanced': "Press on the receiver's first touch; on the regain, the first pass goes forward into the space "
+                                  "before the opponents recover their shape."},
+    'counter_risk': {'development': 'Look after the ball in the middle of the pitch, and keep some players back when we attack.',
+                     'intermediate': 'In midfield, secure the ball under pressure, and keep the players behind the ball close '
+                                     'enough to stop a counter.',
+                     'advanced': 'Manage counter risk: secure possession in central areas, and set the rest defence (numbers, '
+                                 'height, central cover) for the opponents\' runners.'},
+    'set_piece_rest': {'development': 'At our corners and free kicks, keep some players back.',
+                       'intermediate': 'At your own set pieces, keep players back to stop the counter if the ball is won.',
+                       'advanced': "Set-piece rest defence: players held back against the opponents' quickest runners, "
+                                   "ready to delay the counter."},
+    'secure_near_goal': {'development': 'Near our goal, if in doubt, kick it out!',
+                         'intermediate': 'In your own third, play the safe pass or clear it when an opponent is closing.',
+                         'advanced': 'Build-up security: under pressure in your own third, choose the safe option, with '
+                                     'team-mates ready to support.'},
 }
 
 
@@ -1120,9 +1311,13 @@ class Sequence:
         self.t_strike = shot['t'] if shot else float(goal.t_end)
         # the play up to the strike (what came after it is the goal itself: the keeper picking the ball out, the walk back);
         # the ball leaving the shooter at the strike is the shot, never a pass or a turnover
-        self.ev = [e for e in ev if self.t0-.05 <= e['t'] and (e['t0'] < self.t_strike-.3 or e is shot) and not self._stopped(e['t'])]
+        # a carry under way when the window starts, most of it inside the window, is on the replay too (BAR-RMA 63:09: a
+        # 25 m run down the touchline from 0.9 s before it, split before by a 0.3 s jump of the ball track)
+        self.ev = [e for e in ev if (self.t0-.05 <= e['t'] or (e['kind'] == 'carry' and e['t1']-self.t0 >= .5*(e['t1']-e['t0'])))
+                   and (e['t0'] < self.t_strike-.3 or e is shot) and not self._stopped(e['t'])]
         self.shot = shot if shot in self.ev else None
         self.restart = self._restart()
+        self.counter_origin = None                 # the regain a counter-attack started from, when it is not the last change
         self.creation = self._creation()
         self.runs = self._runs()
         self.responses = self._responses()
@@ -1191,14 +1386,33 @@ class Sequence:
     def _creation(self):
         """The turnover that gave the scoring team the ball it scored with (or its restart of a dead ball): the last
         change to it before the strike with no change back after it; None when it had the ball all through the window
-        (or the change is not seen)."""
+        (or the change is not seen). A goal from a counter-attack (goals.Goal.counter, counter.py) is told from the regain
+        that started the counter: when the other team had the ball between it and the last change only briefly
+        (counter.BRIEF_S, won straight back: a counter-press), that earlier regain is the creation and the brief spell is
+        part of how the attack developed (BAR-RMA 89:29: won in midfield at 89:17, the ball lost for four seconds near
+        the box at 89:23 and won back at 89:27; the review used to start at 89:27 and never showed the loss at 89:17)."""
         last = None
         for e in self.ev:
             if e['t'] >= self.t_strike-.05:
                 break
             if e['kind'] in TURNOVERS or e['kind'] == 'restart':
                 last = e if e['team'] == self.team else None
-        return last
+        c = getattr(self.g, 'counter', None)
+        if not c or not _num(c.get('wonAt')) or (last is not None and last['kind'] == 'restart'):
+            return last
+        won = float(c['wonAt'])
+        near = [e for e in self.ev if e['kind'] in TURNOVERS and e['team'] == self.team and abs(e['t']-won) <= COUNTER_NEAR_S
+                and e['t'] < self.t_strike-.3 and (last is None or e['t'] < last['t']-.3)]
+        if not near:
+            return last
+        origin = min(near, key=lambda e: abs(e['t']-won))
+        if last is not None:
+            # every spell of the other team between the origin and the last change was brief
+            lost = [e['t'] for e in self.ev if e['kind'] in TURNOVERS and e['team'] == self.opp and origin['t'] < e['t'] < last['t']]
+            if lost and last['t']-min(lost) > ct.BRIEF_S+.5:
+                return last
+        self.counter_origin = origin
+        return origin
 
     def _play_from(self):
         """When the scoring team's play began: its turnover, or the moment its restart was played (players walking into
@@ -1404,6 +1618,393 @@ class Sequence:
                 'facts': {'goalSide': len(goal_side), 'inView': len(defs), 'nearestGoalSideM': None if near is None else round(near, 1),
                           'exposed': near is None or near > EXPOSED_M, 'ballToGoalM': round(geo.to_goal(team, b), 1)}}
 
+    # ---------------------------------------------------------------- a counter-attack's start (the module doc)
+    def _press_on(self, key, t):
+        """The scoring team's outfield players around `key` (the player who lost the ball) at t: {'tight': [(m, key)]
+        within PRESS_ON_M, 'closing': [(m, key, m_before)] PRESS_CLOSING_M or more closer than PRESS_LOOK_S before and
+        within PRESS_NEAR_M, 'nearM'}, nearest first; None when he is not placed."""
+        F = self.F
+        k1, k0 = F.frame_at(t), F.frame_at(t-PRESS_LOOK_S)
+        me1, me0 = F.at(key, k1, .6), F.at(key, k0, .6)
+        if me1 is None:
+            return None
+        out = {'tight': [], 'closing': [], 'nearM': None}
+        for p in self._attackers(k1):
+            d1 = _dist(me1, (p['x'], p['y']))
+            out['nearM'] = round(d1, 1) if out['nearM'] is None else min(out['nearM'], round(d1, 1))
+            d0 = _dist(me0, F.at(p['key'], k0, .6))
+            if d1 <= PRESS_ON_M:
+                out['tight'].append((round(d1, 1), p['key']))
+            elif d1 <= PRESS_NEAR_M and d0 is not None and d0-d1 >= PRESS_CLOSING_M:
+                out['closing'].append((round(d1, 1), p['key'], round(d0, 1)))
+        out['tight'].sort(key=lambda r: r[0])
+        out['closing'].sort(key=lambda r: r[0])
+        return out
+
+    def _held_before(self, key, t):
+        """How long `key` had had the ball when he lost it at t (his spells joined across gaps of .4 s or less); None when
+        no spell of his ends there."""
+        mine = sorted((s for s in self.sp if s['key'] == key and s['t0'] <= t+.05), key=lambda s: s['t1'])
+        if not mine or abs(mine[-1]['t1']-t) > .3:
+            return None
+        start = mine[-1]['t0']
+        for s in reversed(mine[:-1]):
+            if start-s['t1'] > .4:
+                break
+            start = s['t0']
+        return float(t-start)
+
+    def _shape_at(self, t, at):
+        """The conceding team's outfield players in view at t: {'inView', 'goalSide' (between `at`, the ball's place, and
+        their own goal), 'deepestM' (the deepest one's distance from their own goal)}; None when nobody is in view."""
+        geo = self.geo
+        defs = self._defenders(self.F.frame_at(t))
+        if not defs or at is None:
+            return None
+        bd = geo.depth(self.team, at[0])
+        return {'inView': len(defs), 'goalSide': sum(1 for p in defs if geo.depth(self.team, p['x']) > bd+.5),
+                'deepestM': round(min(geo.L-geo.depth(self.team, p['x']) for p in defs), 1)}
+
+    def _counter_start(self):
+        """A goal from a counter-attack (goals.Goal.counter, counter.py): the turnover it began with told from both sides
+        as the start of the counter (the module doc). Returns whether it was."""
+        c, cnt = self.creation, getattr(self.g, 'counter', None)
+        if c is None or not cnt or cnt.get('kind') not in ct.KINDS or c['kind'] not in TURNOVERS or c['kind'] == 'change':
+            return False
+        pair = f"x{c['t']:.2f}"
+        sc = next((n for n in self.nodes if n['pair'] == pair and n['side'] == 'scoring'), None)
+        co = next((n for n in self.nodes if n['pair'] == pair and n['side'] == 'conceding'), None)
+        if sc is None or co is None:
+            return False
+        geo = self.geo
+        winner, loser = c['actor'], c['opponent']
+        tw, ow = self.tw(self.team), self.tw(self.opp)
+        kind, sp, zone = cnt['kind'], cnt.get('afterSetPiece'), cnt.get('zone')
+        sp_word = ct.SET_PIECE_WORDS.get(sp)
+        where_c = {'own_half': f"in {tw}'s half", 'opposition_half': 'in their own half', 'high': 'close to their own goal'}.get(zone)
+        where_s = {'own_half': 'in their own half', 'opposition_half': f"in {ow}'s half", 'high': f"close to {ow}'s goal"}.get(zone)
+        press = self._press_on(loser, c['t0'])
+        tight = [k for _, k in press['tight']] if press else []
+        closing = [k for _, k, _ in press['closing']] if press else []
+        # a ball played behind a running team-mate (_n_missed): the passer lost it with the pass, nobody won it off them
+        missed = bool(c['facts'].get('missed'))
+        played = c['kind'] == 'interception' or missed
+        # pressing is told only where the winner took the ball off the player (a challenge, or a ball won from him with
+        # nothing played): a pass cut out or a loose ball picked up was not won by pressing him, whoever stood near
+        direct = c['kind'] in ('won', 'challenge') and not missed
+        pressed = direct and bool(tight or closing)
+        held = self._held_before(loser, c['t0'])
+        received = held is not None and held <= RECEIVED_S
+        # the losing team's shape: goal-side counts as the goal's own finding has them (when the attack began, goals.py),
+        # else the frames' at the loss; the deepest player from the frames
+        at = self.F.at(winner, self.F.frame_at(c['t1']), .6)
+        if at is None and np.isfinite(self.F.ball[self.F.frame_at(c['t1']), 0]):
+            at = tuple(self.F.ball[self.F.frame_at(c['t1'])])
+        shape = self._shape_at(c['t1'], at)
+        g0 = (getattr(self.g, 'facts', None) or {}).get('goalSideStart')
+        behind, seen = (g0['goalSide'], g0['outfield']) if g0 else ((shape['goalSide'], shape['inView']) if shape else (None, 0))
+        few = seen >= BEHIND_SEEN and behind is not None and behind <= FEW_BEHIND
+        high_line = shape is not None and shape['inView'] >= BEHIND_SEEN and shape['deepestM'] >= HIGH_LINE_M*ct.scale(geo.L)
+        record = {'kind': kind, 'zone': zone, 'where': where_c, 'afterSetPiece': sp, 'pressed': pressed, 'tight': tight,
+                  'closing': closing, 'heldS': None if held is None else round(held, 2), 'received': received,
+                  'behind': behind, 'outfield': seen, 'deepestM': shape and shape['deepestM'], 'highLine': high_line, 'few': few,
+                  'missed': missed}
+
+        def was(keys):
+            return 'was' if len(keys) == 1 else 'were'
+        # the losing side: the loss leads the moment (the goal came from it)
+        generic = co['kind'] in ('possession_lost', 'challenge_lost')
+        if generic:
+            lost = 'lost the ball in a challenge' if co['kind'] == 'challenge_lost' else 'lost the ball'
+            base = f"{self._who(loser, start=True)} {lost}" + (f" {where_c}" if where_c else '') + (' as it reached them' if received else '')
+            others = [k for k in tight if k != winner]
+            if winner in closing:
+                how = f"{self.name(winner)} closed in" + (f" while {self._names(others)} {was(others)} already tight on them" if others else '') + ', and won it.'
+            elif winner in tight:
+                how = f"{self.name(winner)} was tight on them and won it."
+            elif pressed:
+                who = tight or closing
+                how = f"{self._names(who)} {was(who)} {'tight on them' if tight else 'closing in'}, and {self.name(winner)} won it."
+            else:
+                how = f"{self.name(winner)} won it; how isn't clear from the tracking."
+            co['observed'] = f"{base}: {how}"
+            co['title'] = ('Lost the ball in a challenge' if co['kind'] == 'challenge_lost' else
+                           'Ball lost under pressure' if pressed else
+                           {'own_half': "Ball lost in the opponents' half", 'opposition_half': 'Ball lost in their own half',
+                            'high': 'Ball lost near their own goal'}.get(zone, 'Ball lost'))
+        elif missed and where_c and co['observed']:
+            # the pass that lost it (_n_missed) is the moment's own account; where it was lost is the counter's
+            co['observed'] = co['observed'].rstrip('.')+f" {where_c}."
+        if sp_word:
+            why = f"{ow} still had players forward from their {sp_word}, and {tw} countered before they got back."
+        elif kind == 'high_turnover':
+            why = f"Losing it that close to their own goal gave {tw} a quick chance before {ow} could get organised."
+        elif high_line and few:
+            why = (f"{ow} had pushed up, with only {vc.count(behind)} of their outfield players behind the ball and space "
+                   f"behind the defence, so {tw} could counter straight away.")
+        elif high_line:
+            why = f"{ow} had pushed up, leaving space behind the defence for {tw} to counter into."
+        elif few:
+            why = f"Only {vc.count(behind)} of {ow}'s outfield players were behind the ball, so {tw} could counter before the rest got back."
+        else:
+            why = f"{tw} countered from there, and the counter-attack ended in the goal."
+        orig = co['interpretation']
+        if orig and co['kind'] != 'possession_lost':
+            # the action's own reading stays: after the counter's (a caveat), or first (a judged pass or touch)
+            why = f"{why} {orig}" if generic else f"{orig} {why}"
+        co['interpretation'] = why
+        indiv = None
+        if co['alternative']:
+            indiv = co['alternative'].rstrip('.')
+        elif generic and pressed:
+            indiv = ('with an opponent closing as the ball arrives, play it first time or shield it' if received else
+                     'under pressure there, protect the ball or release it before the pressure arrives')
+        team = ('at your own set pieces, keep players back to stop the counter' if sp_word else
+                'close to your own goal, play the safe pass or clear it' if kind == 'high_turnover' else
+                'while the team pushes up, keep enough players behind the ball, close enough to delay a counter'
+                if high_line or few else None)
+        parts = [x for x in (indiv, team) if x]
+        if parts:
+            alt = '; '.join(parts)
+            co['alternative'] = alt[:1].upper()+alt[1:]+'.'
+            if not missed:
+                # (a pass behind its runner keeps its own pointer: the pass is the coaching point, the team's part is in
+                # the alternative)
+                co['pointer'] = 'set_piece_rest' if sp_word else 'secure_near_goal' if kind == 'high_turnover' else 'counter_risk'
+        co['value'] = max(co['value'], .9)
+        co['facts']['counterStart'] = record
+        if co['category'] == 'UNDETERMINED':
+            # the card names what it was (the turnover the goal came from); the classification stays the action's own
+            co['card'] = {'category': 'Ball lost', 'tone': 'caution',
+                          'categoryTitle': "The turnover the goal came from; whether the touch, the choice or the tackle "
+                                           "decided it can't be seen"}
+        elif missed:
+            co['card'] = {'category': 'Ball lost', 'tone': 'caution',
+                          'categoryTitle': 'The turnover the goal came from: a pass played behind its runner'}
+        details = []
+        if held is not None:
+            details.append(f"On the ball for {held:.1f} s before {'playing it' if played else 'losing it'}.")
+        if press and press['nearM'] is not None:
+            # (how far the winner closed is the scoring side's number, below)
+            details.append(f"Nearest {tw} player {press['nearM']:.1f} m away when "
+                           f"{'the ball was played' if played else 'it was lost'}."
+                           + ''.join(f" {self._cap(self.name(k))} closed from {d0:.0f} m to {d1:.0f} m in the {PRESS_LOOK_S:.0f} s before."
+                                     for d1, k, d0 in press['closing'][:2] if k != winner))
+        if behind is not None and seen:
+            details.append(f"{behind} of the {seen} {ow} outfield players in view were goal-side of the ball"
+                           + (f"; the deepest was {shape['deepestM']:.0f} m from their own goal." if shape else '.'))
+        if _num(cnt.get('seconds')) and _num(cnt.get('progressM')):
+            details.append(f"The counter: {cnt['progressM']:.0f} m towards goal in {cnt['seconds']:.0f} s "
+                           f"({cnt.get('paceMS') or 0:.1f} m/s), won {cnt.get('fromGoalM') or 0:.0f} m from goal.")
+        co['details'] = [d for d in (co.get('details') or [])+details if d]
+        # the scoring side: the pressing that won it, the start of the counter
+        press_s = pressed and (winner in tight or winner in closing)
+        if pressed:
+            others = [k for k in tight+closing if k != winner]
+            if press_s:
+                sc['observed'] = (f"{self._who(winner, start=True)} closed {self.name(loser)} down"
+                                  + (f", with {self._names(others)} already {'tight on them' if any(k in tight for k in others) else 'closing in'},"
+                                     if others else '')
+                                  + ' and won the ball' + (f" {where_s}." if where_s else '.'))
+            else:
+                sc['observed'] = (f"{self._who(winner, start=True)} won the ball" + (f" {where_s}" if where_s else '')
+                                  + f" after {self._names(others)} pressed {self.name(loser)}.")
+            sc['title'] = 'Pressed and won the ball'
+            sc['category'] = 'SUCCESSFUL_TACTICAL_ACTION'
+            sc['pointer'] = 'press_counter'
+        elif sc['kind'] == 'ball_won' and where_s:
+            sc['observed'] = f"{self._who(winner, start=True)} won the ball from {self.name(loser)} {where_s}."
+        elif missed and where_s and sc['observed']:
+            sc['observed'] = sc['observed'].rstrip('.')+f" {where_s}."
+        if sp_word:
+            began = f"Winning it from {ow}'s {sp_word}, with their players still forward, started the counter-attack."
+        elif kind == 'high_turnover':
+            began = f"Winning it that close to {ow}'s goal gave a quick chance before they could get organised."
+        elif pressed:
+            began = (f"Pressing {'as the ball arrived ' if received else ''}won it back"
+                     + (f" with {ow} committed forward" if high_line or few else '') + ', and the counter-attack started from there.')
+        else:
+            began = 'Winning it there started the counter-attack.'
+        # how many broke forward (the transition's own moment says it when there is one, _transition)
+        tr = getattr(self, 'transition', None)
+        brk = tr['brokeForward'] if tr else self._broke_forward(float(c['t1']))
+        record['brokeForward'] = brk
+        if tr is None and brk >= 3:
+            began += (f" {self._cap(vc.count(brk))} {tw} players broke forward within "
+                      f"{vc.count(int(TRANSITION_COUNT_S))} seconds of the win.")
+        # the action's own reading (an interception read, a duel won) stays first, unless the pressing replaces it
+        sc['interpretation'] = f"{sc['interpretation']} {began}" if sc['interpretation'] and not pressed else began
+        sc['value'] = max(sc['value'], .8)
+        sc['facts']['counterStart'] = record
+        if pressed and winner in closing:
+            d1, _, d0 = next(r for r in press['closing'] if r[1] == winner)
+            sc['details'] = [d for d in (sc.get('details') or [])+[f"Closed from {d0:.0f} m to {d1:.0f} m in the "
+                                                                   f"{PRESS_LOOK_S:.0f} s before winning it."] if d]
+        if brk and tr is None:
+            sc['details'] = (sc.get('details') or [])+[f"{brk} {tw} outfield players gained {TRANSITION_COUNT_M:.0f} m or "
+                                                       f"more towards goal in the {TRANSITION_COUNT_S:.0f} s after the win."]
+        return True
+
+    # ---------------------------------------------------------------- a counter-attack's transition (the module doc)
+    def _transition_runs(self, t_w):
+        """{key: run} of the scoring team's outfield players whose run off the ball began within TRANSITION_S of the regain
+        at t_w: the longest of each ({'key', 't0', 't1', 'gainM', 'speedMs', 'from', 'to'}), measured start to end, never
+        across a jump of the track, and not a carry (the ball at the runner's feet for most of it)."""
+        F, geo, team = self.F, self.geo, self.team
+        out = {}
+        for key, tr in F.tracks.items():
+            if tr['team'] != team or tr['role'] == 'GOALKEEPER':
+                continue
+            ok = np.isfinite(tr['xy'][:, 0])
+            kk, xy = tr['k'][ok], tr['xy'][ok]
+            tt = F.t[kk]
+            sel = (tt >= t_w-.6) & (tt <= t_w+TRANSITION_S+TRANSITION_MAX_S)
+            kk, xy, tt = kk[sel], xy[sel], tt[sel]
+            if len(kk) < 4:
+                continue
+            xy = _despiked(xy, tt)
+            jumped = np.concatenate([[0], np.cumsum(_jumps(xy, tt))])
+            dep = np.array([geo.depth(team, x) for x in xy[:, 0]])
+            # a run off the ball ends when the runner gets the ball (what they did with it after is a carry)
+            got = min((s['t0'] for s in self.sp if s['key'] == key and s['t0'] >= t_w-.1), default=None)
+            best = None
+            for i in range(len(kk)):
+                if tt[i] > t_w+TRANSITION_S:
+                    break
+                for j in range(i+1, len(kk)):
+                    dt = float(tt[j]-tt[i])
+                    if dt > TRANSITION_MAX_S or (got is not None and tt[j] > got+.2):
+                        break
+                    if dt < TRANSITION_MIN_S or jumped[j]-jumped[i] > 0:
+                        continue
+                    gain = float(dep[j]-dep[i])
+                    speed = _dist(xy[i], xy[j])/dt
+                    if gain >= TRANSITION_GAIN_M and TRANSITION_MS <= speed <= HUMAN_MAX_MS and (best is None or gain > best[0]):
+                        best = (gain, i, j, speed)
+            if best is None:
+                continue
+            gain, i, j, speed = best
+            if self.held_by(key, float(tt[i]), float(tt[j])) > .4:
+                continue
+            out[key] = {'key': key, 't0': float(tt[i]), 't1': float(tt[j]), 'gainM': round(gain, 1), 'speedMs': round(speed, 1),
+                        'from': (round(float(xy[i, 0]), 2), round(float(xy[i, 1]), 2)),
+                        'to': (round(float(xy[j, 0]), 2), round(float(xy[j, 1]), 2))}
+        return out
+
+    def _broke_forward(self, t_w):
+        """How many of the scoring team's outfield players gained TRANSITION_COUNT_M or more towards goal in the
+        TRANSITION_COUNT_S after the regain at t_w (seen from it on, no jump of the track; two tracks of one player, in the
+        same place at both ends, counted once)."""
+        F, geo, team = self.F, self.geo, self.team
+        ends = []
+        for key, tr in F.tracks.items():
+            if tr['team'] != team or tr['role'] == 'GOALKEEPER':
+                continue
+            ok = np.isfinite(tr['xy'][:, 0])
+            kk, xy = tr['k'][ok], tr['xy'][ok]
+            tt = F.t[kk]
+            sel = (tt >= t_w-.3) & (tt <= t_w+TRANSITION_COUNT_S)
+            if sel.sum() < 4:
+                continue
+            xy, tt = xy[sel], tt[sel]
+            if tt[0] > t_w+.5:
+                continue
+            xy = _despiked(xy, tt)
+            if np.any(_jumps(xy, tt)):
+                continue
+            dep = np.array([geo.depth(team, x) for x in xy[:, 0]])
+            j = int(np.argmax(dep))
+            if dep[j]-dep[0] >= TRANSITION_COUNT_M:
+                ends.append((tuple(xy[0]), tuple(xy[j])))
+        uniq = []
+        for a, b in ends:
+            if not any(_dist(a, a2) <= SAME_PLAYER_M and _dist(b, b2) <= SAME_PLAYER_M for a2, b2 in uniq):
+                uniq.append((a, b))
+        return len(uniq)
+
+    def _side_words(self, p):
+        """' down the right' / ' down the left' (within the outer 30% of the pitch's width, the scoring team's sides),
+        ' through the middle' (the middle 30%), else ''."""
+        W = self.geo.W
+        y = float(p[1])
+        if abs(y-W/2) <= W*.15:
+            return ' through the middle'
+        if min(y, W-y) <= W*.3:
+            near = y > W/2                       # the touchline at y = W: the right of a team attacking towards x = L
+            right = near if self.geo.sign[self.team] > 0 else not near
+            return ' down the right' if right else ' down the left'
+        return ''
+
+    def _transition(self):
+        """A counter's transition (the module doc): the first pass of the counter, within TRANSITION_PASS_S of the regain,
+        into a run off the ball that began as the ball was won and was under way at the pass. One node, 'Quick run in
+        transition' (a V4 combination of that pass becomes it; a lone run of the runner over it goes). Returns {'runner',
+        'passer', 'pass', 'run', 'brokeForward', 'node'} or None."""
+        c, cnt = self.creation, getattr(self.g, 'counter', None)
+        if c is None or c['kind'] not in TURNOVERS or c['kind'] == 'change' or not cnt or cnt.get('kind') not in ct.KINDS:
+            return None
+        t_w = float(c['t1'])
+        runs = self._transition_runs(t_w)
+        if not runs:
+            return None
+        outlet = None
+        for e in self.ev:
+            if e['kind'] != 'pass' or e['team'] != self.team or e['t0'] < t_w-.1:
+                continue
+            if e['t0'] > t_w+TRANSITION_PASS_S or e['t0'] >= self.t_strike-.3:
+                break
+            r = runs.get(e['receiver'])
+            fwd = e['facts'].get('forwardM')
+            if r is not None and r['t0'] <= e['t0'] and r['t1'] >= e['t0']-1.5 and (fwd is None or fwd >= 0):
+                outlet = (e, r)
+                break
+        if outlet is None or outlet[0] is self._decisive:
+            return None                         # (the decisive pass is told as the decisive action)
+        e, r = outlet
+        R, P = e['receiver'], e['actor']
+        brk = self._broke_forward(t_w)
+        ow = self.tw(self.opp)
+        secs = max(1, int(round(e['t0']-t_w)))
+        start = r['t0']-t_w
+        obs = (f"As soon as {self.tw(self.team)} won the ball, {self.name(R)} broke forward{self._side_words(r['to'])}, and "
+               f"{self.name(P)} found them {vc.count(secs)} second{'s' if secs != 1 else ''} after the win.")
+        obs = self._cap(obs)
+        why = (f"That run gave the ball carrier a forward option straight away, so the counter could go before {ow} got back "
+               f"into shape." + (f" {self._cap(vc.count(brk))} {self.tw(self.team)} players were running forward within "
+                                 f"{vc.count(int(TRANSITION_COUNT_S))} seconds of the win." if brk >= 3 else ''))
+        f = e['facts']
+        details = [f"Run: {r['gainM']:.0f} m towards goal in {r['t1']-r['t0']:.1f} s ({r['speedMs']:.1f} m/s), "
+                   + ('already under way as the ball was won.' if start <= .2 else f"starting {start:.1f} s after the ball was won."),
+                   f"Pass: {f.get('metres') or 0:.0f} m" + (f", {f['forwardM']:.0f} m towards goal" if _num(f.get('forwardM')) else '')
+                   + f", played {e['t0']-t_w:.1f} s after the win and received {e['t1']-t_w:.1f} s after it.",
+                   f"Transition: {brk} {self.tw(self.team)} outfield players gained {TRANSITION_COUNT_M:.0f} m or more towards "
+                   f"goal in the {TRANSITION_COUNT_S:.0f} s after the win." if brk else None]
+        P_at, R_at = self.pos(P, e['t0']), self.pos(R, e['t1'])
+        combo = next((n for n in self.nodes if n['kind'] == 'combination' and abs(n['t']-e['t0']) < .05 and R in n['players']), None)
+        if combo is not None:
+            # the V4 combination of this pass is this moment: told once, as the transition, with its drawing and details
+            # (the run and the count before V4's own; its pass line stays V4's)
+            combo.update(kind='transition', title='Quick run in transition', observed=obs, interpretation=why, alternative=None,
+                         pointer='transition_outlet', value=max(combo['value'], .9))
+            if combo.get('attack') is not None:
+                combo['attack']['details'] = [d for d in (details[0], details[2]) if d]+list(combo['attack'].get('details') or [])
+            combo['details'] = [d for d in (combo.get('details') or [])+details if d]
+            combo['facts']['transition'] = {'runner': R, 'passer': P, 'brokeForward': brk, 'run': dict(r)}
+            n = combo
+        else:
+            draw = {'focus': [(R, 'strength'), (P, 'strength')], 'arrowsFrom': [(R, r['t0'])], 'pauseBefore': True,
+                    'passLine': (tuple(P_at), tuple(R_at)) if P_at is not None and R_at is not None else None,
+                    'runMarks': [m for m in (('run start', r['from']), ('received', tuple(R_at) if R_at is not None else None))
+                                 if m[1] is not None]}
+            n = self._node(dict(e, facts=dict(f, transition={'runner': R, 'passer': P, 'brokeForward': brk, 'run': dict(r)})),
+                           'scoring', 'transition', 'Quick run in transition', 'SUCCESSFUL_TACTICAL_ACTION', obs,
+                           interpretation=why, pointer='transition_outlet', value=.9, players=[R, P], t=e['t0'], draw=draw,
+                           details=details)
+        # the runner's run is told here: a lone run of theirs over the same stretch is not told again
+        self.nodes = [m for m in self.nodes if not (m['kind'] == 'move' and m['players'][:1] == [R] and
+                                                    m['t0'] < r['t1'] and m['t1'] > r['t0'])]
+        return {'runner': R, 'passer': P, 'pass': e, 'run': r, 'brokeForward': brk, 'node': n}
+
     # ================================================================ the graph: nodes judged one by one
     def build(self):
         """(nodes, edges, phases): every action, run and response as a node (one per side of an action), in time order,
@@ -1428,6 +2029,8 @@ class Sequence:
             for r in self.runs:
                 if r is not self._shooter_run:
                     self._n_run(r)
+        self.transition = self._transition()           # a counter's transition (the module doc): before its start, which
+        self._counter_told = self._counter_start()     # ... tells the players who broke forward when there is no moment
         for r in self.responses:
             getattr(self, '_r_'+r['kind'], self._n_skip)(r)
         if self.g.kind == 'penalty':
@@ -1492,9 +2095,50 @@ class Sequence:
         return ', '.join(words[:-1])+' and '+words[-1]
 
     # ---- the change of possession that started the chance (both sides)
+    def _n_missed(self, e):
+        """A ball played behind a running team-mate that the scoring team picked up (actions: facts['missed'],
+        passing.behind): the pass lost it, so the passer is the one the moment is about, the team-mate who never had it
+        is only its target; the pressure on the passer as they played it is said when an opponent was tight on them."""
+        w, p = e['actor'], e['opponent']
+        f = e['facts']
+        m = f['missed']
+        r = m['receiver']
+        pair = f"x{e['t']:.2f}"
+        press = self._press_on(p, e['t0'])
+        tight = [k for _, k in press['tight']] if press else []
+        recv = self.name(r) if self._known(r) else 'a team-mate'
+        passer = self._who(p, start=True) if self._known(p) else f"A {self.tw(self.opp)} player"
+        under = f", with {self._names(tight)} tight on them," if tight else ''
+        obs_c = f"{passer}{under} played the ball behind {recv} as they ran, and {self.name(w)} picked it up."
+        self._node(e, 'conceding', 'pass_behind', 'Pass behind the runner', 'TECHNICAL_EXECUTION_ERROR', obs_c,
+                   interpretation="The ball went where the runner had been, not where they were going, so they couldn't take "
+                                  "it in their stride and it ran loose.",
+                   alternative="Play the pass a step in front of the runner, into the space they are running into.",
+                   pointer='pass_in_front', value=.9, players=[p], related=[r, w], pair=pair,
+                   draw={'focus': [(p, 'review'), (w, 'strength')], 'support': [r], 'ballPath': e['t0']-.3,
+                         'relations': [(p, r, 'support', False)]},
+                   details=[f"The ball passed {m['behindM']:.1f} m behind the runner at its closest ({m['closestM']:.1f} m from "
+                            f"them), with them moving at {m['runnerMs']:.1f} m/s.",
+                            f"The ball left the passer at about {f['leaveMs']:.0f} m/s." if f.get('leaveMs') else None])
+        if tight:
+            obs_s = (f"{self._cap(self._names(tight))} {'was' if len(tight) == 1 else 'were'} tight on {self.name(p)} as they "
+                     f"played it, the pass went behind its runner, and {self.name(w)} picked up the loose ball.")
+            self._node(e, 'scoring', 'loose_won', 'Pressed, and the loose ball won', 'SUCCESSFUL_TACTICAL_ACTION', obs_s,
+                       interpretation='With the passer under pressure the pass went astray, and the first player to the '
+                                      'loose ball had it.',
+                       pointer='won_ball', value=.8, players=[w], related=[p]+tight, pair=pair,
+                       draw={'focus': [(w, 'strength')], 'opponents': [p]})
+        else:
+            self._node(e, 'scoring', 'loose_won', 'First to the loose ball', 'SUCCESSFUL_TECHNICAL_ACTION',
+                       f"{self._who(w, start=True)} picked up the ball after {self.tw(self.opp)}'s pass went behind its runner.",
+                       interpretation='Reacted first when the ball came free.', pointer='won_ball', value=.75, players=[w],
+                       related=[p], pair=pair, draw={'focus': [(w, 'strength')], 'opponents': [p]})
+
     def _n_interception(self, e):
         if e['team'] != self.team:
             return self._n_lost_back(e)
+        if e['facts'].get('missed'):
+            return self._n_missed(e)
         w, p = e['actor'], e['opponent']
         f = e['facts']
         target, ran_past = f.get('aimedAt'), f.get('ranPast')
@@ -1566,6 +2210,8 @@ class Sequence:
     def _n_loose(self, e):
         if e['team'] != self.team:
             return self._n_lost_back(e)
+        if e['facts'].get('missed'):
+            return self._n_missed(e)
         w, p = e['actor'], e['opponent']
         f = e['facts']
         pair = f"x{e['t']:.2f}"
@@ -1592,6 +2238,8 @@ class Sequence:
     def _n_won(self, e):
         if e['team'] != self.team:
             return self._n_lost_back(e)
+        if e['facts'].get('missed'):
+            return self._n_missed(e)
         w, p = e['actor'], e['opponent']
         pair = f"x{e['t']:.2f}"
         self._node(e, 'scoring', 'ball_won', 'Ball won', 'SUCCESSFUL_TECHNICAL_ACTION',
@@ -1945,8 +2593,8 @@ class Sequence:
 
     def _r_exposure(self, r):
         f = r['facts']
-        if not f.get('exposed'):
-            return
+        if not f.get('exposed') or getattr(self, '_counter_told', False):
+            return                       # a counter's start says the shape behind the ball itself (_counter_start)
         e = {'t': r['t0'], 't0': r['t0'], 't1': r['t1'], 'tier': 'observed', 'facts': f}
         self._node(e, 'conceding', 'caught_short', 'Caught short when the ball was lost', 'TACTICAL_ORGANIZATION_ERROR',
                    f"When the ball was lost, none of {self.tw(self.opp)}'s players in view were goal-side near the ball.",
@@ -2039,10 +2687,17 @@ class Sequence:
             return 'creation'
         return 'development'
 
+    def phase_label(self, key):
+        """A phase's label; a goal from a counter-attack starts 'How the counter-attack started'."""
+        c = getattr(self.g, 'counter', None)
+        if key == 'creation' and c and c.get('kind') in ct.KINDS:
+            return 'How the counter-attack started' if c['kind'] == 'counter_attack' else 'How the ball was won back'
+        return PHASE_LABELS.get(key, key)
+
     def _phases(self):
         out = []
-        for key, label in (('initial', 'Before the chance'), ('creation', 'How the chance started'),
-                           ('development', 'How the attack developed'), ('decisive', 'The decisive action'), ('finish', 'The finish')):
+        for key in ('initial', 'creation', 'development', 'decisive', 'finish'):
+            label = self.phase_label(key)
             ns = [n for n in self.nodes if n['phase'] == key]
             if not ns:
                 continue
@@ -2119,6 +2774,8 @@ class Sequence:
             chosen.append(g)
         by = sorted(groups, key=lambda g: -g['value'])
         take(next((g for g in by if g['phase'] == 'creation'), None))
+        # a counter's transition (_transition): how the counter got going, straight after how it started
+        take(next((g for g in by if any(m['kind'] == 'transition' for m in g['members'])), None))
         take(next((g for g in by if g['phase'] == 'decisive'), None))
         take(next((g for g in by if any(m['kind'] == 'finish' and m['tier'] != 'ambiguous' and m['category'] != 'UNDETERMINED'
                                          for m in g['members'])), None))
@@ -2158,9 +2815,23 @@ class Sequence:
         # the overview: the chain in a few sentences, by the nodes' clauses (the sections and the moments carry the detail)
         est_c = next((n for n in by_phase['creation'] if n['kind'] == 'lost_estimate'), None)
         est_s = next((n for n in by_phase['creation'] if n['kind'] == 'won_estimate'), None)
-        out = [f"{tw(self.team)} scored at {ck(self.t_strike)}."]
+        cnt = getattr(self.g, 'counter', None)
+        if cnt and cnt.get('kind') in ct.KINDS:
+            # a counter-attack (counter.py) is named first: what the attack was, then how it started
+            out = [f"{tw(self.team)} scored from {ct.describe(cnt, tw(self.team), tw(self.opp))} at {ck(self.t_strike)}, "
+                   f"{max(1, round(cnt['seconds'])):.0f} seconds after winning the ball."]
+        else:
+            out = [f"{tw(self.team)} scored at {ck(self.t_strike)}."]
+        cs = (crea_c or {}).get('facts', {}).get('counterStart') if crea_c is not None else None
         if crea_s is not None and crea_s['kind'] == 'set_piece':
             out.append(f"It came from a set piece taken at {ck(crea_s['t1'])}; what stopped play isn't visible.")
+        elif cs:
+            # a counter's start (_counter_start): the loss it came from, where and how
+            out.append(f"It started at {ck(crea_c['t'])}, when {tw(self.opp)} lost the ball"
+                       + (f" {cs['where']}" if cs.get('where') else '')
+                       + (' with a pass behind its runner' if cs.get('missed') else ' under pressure' if cs.get('pressed') else '')
+                       + (f" after their {ct.SET_PIECE_WORDS[cs['afterSetPiece']]}" if cs.get('afterSetPiece') in ct.SET_PIECE_WORDS else '')
+                       + '.')
         elif crea_c is not None and CATEGORY_POLARITY.get(crea_c['category']) == 'negative':
             out.append(f"It started at {ck(crea_c['t'])}, when {tw(self.opp)} lost the ball: "
                        f"{CLAUSE.get(crea_c['kind'], crea_c['title'].lower())}.")
@@ -2174,7 +2845,17 @@ class Sequence:
                        f"moment itself wasn't visible.")
         else:
             out.append(f"{tw(self.team)} already had the ball when the replay begins.")
-        dev_top = sorted((n for n in by_phase['development'] if n['pausable'] and n['side'] == 'scoring' and n['tier'] != 'ambiguous'),
+        tr = getattr(self, 'transition', None)
+        if cs and tr:
+            # a counter's transition (_transition): how it got going, in one sentence
+            out.append(f"{self._cap(self.name(tr['runner']))} broke forward at once and {self.name(tr['passer'])} found them"
+                       + (f", with {vc.count(tr['brokeForward'])} {tw(self.team)} players running forward within "
+                          f"{vc.count(int(TRANSITION_COUNT_S))} seconds of the win" if tr['brokeForward'] >= 3 else '') + '.')
+        elif cs and (cs.get('brokeForward') or 0) >= 3:
+            out.append(f"{self._cap(vc.count(cs['brokeForward']))} {tw(self.team)} players broke forward within "
+                       f"{vc.count(int(TRANSITION_COUNT_S))} seconds of the win.")
+        dev_top = sorted((n for n in by_phase['development'] if n['pausable'] and n['side'] == 'scoring' and n['tier'] != 'ambiguous'
+                          and not (cs and tr and n is tr['node'])),           # (the transition has its sentence above)
                          key=lambda n: -n['value'])[:3]
         if dev_top:
             by_clause = {}

@@ -208,7 +208,9 @@ def organised_scene():
     s.place(b['LCM'], 30, 105-62, -2.0)                       # a B midfielder tracks the carrier 2 m away (B's coordinates)
     s.move(b['LCM'], 40, 45, 105-86, -2.0)
     s.ball_with(a['LCM'], 30, 45.4)
-    s.ball[s.k(45.4):s.k(48)] = [105.5, 34.0]
+    # the strike: about 29 m/s from the carrier's feet into the goal (a step of the track over MAX_STEP_MS is no strike)
+    s.ball[s.k(45.4)], s.ball[s.k(45.6)] = [94.5, 34.0], [100.4, 34.0]
+    s.ball[s.k(45.8):s.k(48)] = [105.5, 34.0]
     who = s.people[a['LCM']]['id']
     return s, rec2([(10, 30, 'B', None), (30, 46, 'A', who)], [change('B', 'A', 29.8, 30.0, won_by=who)])
 
@@ -274,6 +276,7 @@ class BuildUpTests(unittest.TestCase):
         s.ball[s.k(46.4):s.k(46.8)] = [104.5, 34.0]
         s.ball[s.k(46.8):s.k(47.4)] = [99.0, 34.0]
         s.ball[s.k(47.4):s.k(48)] = [105.5, 34.0]
+        s.ball_state[s.k(46.4):s.k(48)] = 1                         # the rebound seen at the striker's feet (1 m away)
         (g,), data = analyse(s, match_state([(48.0, 'A')]), record)
         b = breakdown(g, data)
         self.assertGreater(g.t_strike, 46.6)                         # the strike that went in, not the first one

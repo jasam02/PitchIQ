@@ -668,6 +668,24 @@ function button(text, cls, onclick, title) {
   return b;
 }
 
+// ---------- while a report is made (index.html: .pq-pitch, .km-art / .cr-art, .km-art-doc) ----------
+function scanArt() {
+  // a small pitch with a beam sweeping across it and the players lighting up as it passes
+  const art = el('div', 'pq-pitch');
+  art.setAttribute('aria-hidden', 'true');
+  art.append(el('b'), el('i'), el('i'), el('i'), el('i'), el('i'));
+  return art;
+}
+function reportArt(cls) {
+  // a report being written from the match: the pitch scan behind a page whose lines write themselves in
+  const art = el('div', cls), page = el('div', 'km-art-doc');
+  art.setAttribute('aria-hidden', 'true');
+  page.append(el('b'), el('i'), el('i'), el('i'), el('i'));
+  art.append(scanArt(), page);
+  return art;
+}
+const elapsedText = (seconds) => { const t = Math.max(0, Math.floor(seconds)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+
 // ---------- display labels ----------
 function labelMap(result) {
   // id -> display of the result as it is now (store.labels_of): an identity a correction excluded or the tracker
@@ -738,43 +756,664 @@ function svgPen(svg) {
                        'stroke-dasharray': s.dash ? s.dash.map(r2).join(' ') : undefined, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'});
   return {
     circle: (x, y, r, s) => add('circle', {cx: r2(x), cy: r2(y), r: r2(r), ...paint(s)}),
-    ellipse: (x, y, rx, ry, s) => add('ellipse', {cx: r2(x), cy: r2(y), rx: r2(rx), ry: r2(ry), ...paint(s)}),
+    ellipse: (x, y, rx, ry, s, a0, a1) => {
+      // a whole ellipse, or the arc from angle a0 to a1 (the canvas's angles: y down), closed along its chord when filled
+      if (!isNum(a0) || !isNum(a1) || Math.abs(a1 - a0) >= 2 * Math.PI - 1e-9) return add('ellipse', {cx: r2(x), cy: r2(y), rx: r2(rx), ry: r2(ry), ...paint(s)});
+      const p0 = [x + rx * Math.cos(a0), y + ry * Math.sin(a0)], p1 = [x + rx * Math.cos(a1), y + ry * Math.sin(a1)], large = Math.abs(a1 - a0) > Math.PI ? 1 : 0;
+      return add('path', {d: `M${r2(p0[0])} ${r2(p0[1])}A${r2(rx)} ${r2(ry)} 0 ${large} 1 ${r2(p1[0])} ${r2(p1[1])}${s.fill && s.fill !== 'none' ? 'Z' : ''}`, ...paint(s)});
+    },
     rect: (x, y, w, h, s) => add('rect', {x: r2(x), y: r2(y), width: r2(w), height: r2(h), ...paint(s)}),
+    round: (x, y, w, h, r, s) => add('rect', {x: r2(x), y: r2(y), width: r2(w), height: r2(h), rx: r2(r), ry: r2(r), ...paint(s)}),
     poly: (pts, s) => pts.length < 2 ? null : add(s.close ? 'polygon' : 'polyline', {points: pts.map(p => `${r2(p[0])},${r2(p[1])}`).join(' '), ...paint(s)}),
     text: (x, y, str, s) => {
       const e = add('text', {x: r2(x), y: r2(y), 'font-size': r2(s.size), 'text-anchor': s.anchor || 'middle', fill: s.fill || TOKENS.text, 'font-weight': s.weight || 600,
+                             'fill-opacity': isNum(s.opacity) && s.opacity < 1 ? r2(s.opacity) : undefined,
                              'font-family': 'Inter, Segoe UI, system-ui, sans-serif', stroke: s.halo, 'stroke-width': s.halo ? r2(s.size * .28) : undefined,
                              'paint-order': s.halo ? 'stroke' : undefined, 'stroke-linejoin': s.halo ? 'round' : undefined});
       e.textContent = str;
       return e;
     },
+    measure: (str, size, weight) => String(str).length * size * ((weight || 600) >= 600 ? .56 : .53),
   };
 }
 function canvasPen(ctx) {
+  // dirty: the bounds of everything drawn (the ground layer cuts only the people near it)
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  const grow = (x0, y0, x1, y1, pad) => { const p = pad || 0; if (x0 - p < box[0]) box[0] = x0 - p; if (y0 - p < box[1]) box[1] = y0 - p; if (x1 + p > box[2]) box[2] = x1 + p; if (y1 + p > box[3]) box[3] = y1 + p; };
+  const fillOf = s => {
+    // a fill that fades in along a line (s.gradient: [from, to, the start's share of the opacity]): a trail's direction
+    const gr = s.gradient;
+    if (!gr || typeof ctx.createLinearGradient !== 'function') return s.fill;
+    const g = ctx.createLinearGradient(gr[0][0], gr[0][1], gr[1][0], gr[1][1]);
+    if (!g || typeof g.addColorStop !== 'function') return s.fill;
+    g.addColorStop(0, rgba(s.fill, gr[2])); g.addColorStop(1, rgba(s.fill, 1));
+    return g;
+  };
   const run = (s, path) => {
     ctx.save();
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.beginPath(); path();
-    if (s.fill && s.fill !== 'none') { ctx.globalAlpha = isNum(s.fillOpacity) ? s.fillOpacity : 1; ctx.fillStyle = s.fill; ctx.fill(); ctx.globalAlpha = 1; }
+    if (s.glow) { ctx.shadowColor = s.glowColour || s.stroke || s.fill; ctx.shadowBlur = s.glow; }
+    if (s.fill && s.fill !== 'none') { ctx.globalAlpha = isNum(s.fillOpacity) ? s.fillOpacity : 1; ctx.fillStyle = fillOf(s); ctx.fill(); ctx.globalAlpha = 1; }
     if (s.stroke && s.stroke !== 'none') { ctx.setLineDash(s.dash || []); ctx.lineWidth = s.width || 1; ctx.strokeStyle = s.stroke; ctx.globalAlpha = isNum(s.strokeOpacity) ? s.strokeOpacity : 1; ctx.stroke(); ctx.globalAlpha = 1; }
     ctx.restore();
   };
+  const pad = s => (s.width || 0) + (s.glow || 0);
   return {
-    circle: (x, y, r, s) => run(s, () => ctx.arc(x, y, r, 0, Math.PI * 2)),
-    ellipse: (x, y, rx, ry, s) => run(s, () => ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2)),
-    rect: (x, y, w, h, s) => run(s, () => ctx.rect(x, y, w, h)),
-    poly: (pts, s) => { if (pts.length < 2) return; run(s, () => { pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); if (s.close) ctx.closePath(); }); },
+    circle: (x, y, r, s) => { grow(x - r, y - r, x + r, y + r, pad(s)); run(s, () => ctx.arc(x, y, r, 0, Math.PI * 2)); },
+    ellipse: (x, y, rx, ry, s, a0, a1) => {
+      grow(x - rx, y - ry, x + rx, y + ry, pad(s));
+      const whole = !isNum(a0) || !isNum(a1);
+      run(s, () => { ctx.ellipse(x, y, rx, ry, 0, whole ? 0 : a0, whole ? Math.PI * 2 : a1); if (!whole && s.fill && s.fill !== 'none') ctx.closePath(); });
+    },
+    rect: (x, y, w, h, s) => { grow(x, y, x + w, y + h, pad(s)); run(s, () => ctx.rect(x, y, w, h)); },
+    round: (x, y, w, h, r, s) => {
+      grow(x, y, x + w, y + h, pad(s));
+      const k = Math.max(0, Math.min(r, w / 2, h / 2));
+      run(s, () => {
+        if (typeof ctx.roundRect === 'function') { ctx.roundRect(x, y, w, h, k); return; }
+        ctx.moveTo(x + k, y); ctx.lineTo(x + w - k, y); ctx.arcTo(x + w, y, x + w, y + k, k); ctx.lineTo(x + w, y + h - k); ctx.arcTo(x + w, y + h, x + w - k, y + h, k);
+        ctx.lineTo(x + k, y + h); ctx.arcTo(x, y + h, x, y + h - k, k); ctx.lineTo(x, y + k); ctx.arcTo(x, y, x + k, y, k); ctx.closePath();
+      });
+    },
+    poly: (pts, s) => {
+      if (pts.length < 2) return;
+      for (const [x, y] of pts) grow(x, y, x, y, pad(s));
+      run(s, () => { pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); if (s.close) ctx.closePath(); });
+    },
     text: (x, y, str, s) => {
+      grow(x - String(str).length * s.size * .6, y - s.size, x + String(str).length * s.size * .6, y + s.size * .3);
       ctx.save();
       ctx.font = `${s.weight || 600} ${Math.round(s.size)}px Inter, Segoe UI, system-ui, sans-serif`;
       ctx.textAlign = s.anchor === 'start' ? 'left' : s.anchor === 'end' ? 'right' : 'center'; ctx.textBaseline = 'alphabetic';
+      if (isNum(s.opacity)) ctx.globalAlpha = clamp01(s.opacity);
       if (s.halo) { ctx.lineWidth = s.size * .28; ctx.strokeStyle = s.halo; ctx.lineJoin = 'round'; ctx.strokeText(str, x, y); }
       ctx.fillStyle = s.fill || TOKENS.text; ctx.fillText(str, x, y);
       ctx.restore();
     },
+    measure: (str, size, weight) => {
+      if (typeof ctx.measureText !== 'function') return String(str).length * size * .56;
+      ctx.save(); ctx.font = `${weight || 600} ${Math.round(size)}px Inter, Segoe UI, system-ui, sans-serif`;
+      const m = ctx.measureText(String(str)); ctx.restore();
+      return m && isNum(m.width) ? m.width : String(str).length * size * .56;
+    },
+    dirty: () => box[2] >= box[0] ? box.slice() : null,
   };
 }
 const arc = (cx, cy, r, a0, a1, n = 24) => Array.from({length: n + 1}, (_, k) => { const a = a0 + (a1 - a0) * k / n; return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; });
+
+// ---------- telestration: the broadcast look of the annotations (Dec 2) ----------
+/* The annotations over the video are drawn the way broadcast analysis draws them (the coach's brief of Dec 2, with a
+   professional telestration frame as its reference):
+   - a player is marked by a thin ring ON the pitch around the feet: a circle of TELE.ringM metres projected through the
+     frame's homography (calibration.H: pitch metres -> source pixels), so it lies in the pitch's perspective. Its size
+     is the geometric mean of the homography's and the detection box's (a person is TELE.personM tall in his box) when
+     they agree within a factor of two; otherwise the box alone sizes an ellipse, so a drifted registration cannot draw a
+     huge or flat ring;
+   - everything painted on the pitch (rings, lines, arrows, areas) is drawn on a ground layer, and every person standing
+     on it is cut out of that layer (cutPeople: a key of the grass inside each person's box, against the grass sampled
+     beside him): the back of a ring passes behind the legs, a line runs under the players it crosses, the ball stays on
+     top. Without the video's pixels (the report's frames, the tests, a video the canvas may not read) the back of a ring
+     is left open where the body stands (the partial ring) and nothing else is cut;
+   - lines are thin ribbons on the pitch: solid where the movement was observed, dashed where it is a suggestion,
+     smoothed through their points, narrowing with distance when the homography is known (TELE.ribbonM metres wide,
+     clamped to a readable width on the picture), ending in a small notched arrowhead of TELE.headM metres; an observed
+     trail fades in from its start, so its direction reads at a glance;
+   - areas are soft transparent shapes with rounded corners: a suggested one dashed with a small tag, an observed space
+     solid; one that covers much of the picture is filled more lightly;
+   - labels are small dark pills beside the player they name ('Player 9' with the team's dot and a tick or '!'), only
+     for the players the moment is about, placed where they cover no other player, the ball or another label, and kept
+     where they stood from frame to frame (o.labelState);
+   - nothing else: distances only when the coach turns them on, the tracking boxes off while a moment plays
+     (annotationStyle().cleanView, index.html).
+   Sizes are pixels of a 1080-line picture (TELE), scaled to the picture and never smaller than TELE.minFont screen
+   pixels of label; the coach's style multiplies them (annotationStyle: opacity, thickness, size, what is shown; kept in
+   this browser). */
+const TELE = {ringM: .85, personM: 1.8, aspect: .3, ring: 2.6, ringSupport: 1.6, ringPlayer: 1.9, line: 2.3, edge: 2.2, edgeAlpha: .32, font: 19,
+              minFont: 11, dash: [13, 9], dashM: [1.4, 1], head: 11, headM: 1.15, ribbonM: .26, minLine: 1.3, maxLine: 6.5, ringFill: .08,
+              glow: 7, tail: .16, anim: .45, followFade: .35, ringN: 44, pills: 3};
+// The coach's annotation style (the page's 'Annotation style' controls): multipliers and what is shown, per browser.
+const STYLE_KEY = 'pitchiq.annotationStyle.v1';
+const STYLE_DEFAULTS = Object.freeze({opacity: 1, thickness: 1, scale: 1, labels: true, measures: false, lines: true, areas: true, support: true,
+                                      cleanView: true, occlusion: true});
+const STYLE_RANGE = {opacity: [.35, 1], thickness: [.5, 2], scale: [.6, 1.6]};
+const STYLE_FLAGS = ['labels', 'measures', 'lines', 'areas', 'support', 'cleanView', 'occlusion'];
+const styleListeners = new Set();
+let styleNow = null;
+function cleanStyle(raw) {
+  const s = Object.assign({}, STYLE_DEFAULTS), r = raw && typeof raw === 'object' ? raw : {};
+  for (const [k, [lo, hi]] of Object.entries(STYLE_RANGE)) if (isNum(r[k])) s[k] = Math.min(hi, Math.max(lo, r[k]));
+  for (const k of STYLE_FLAGS) if (typeof r[k] === 'boolean') s[k] = r[k];
+  return Object.freeze(s);
+}
+function annotationStyle() {
+  if (!styleNow) {
+    let raw = null;
+    try { raw = JSON.parse((global.localStorage && global.localStorage.getItem(STYLE_KEY)) || 'null'); } catch (e) { raw = null; }
+    styleNow = cleanStyle(raw);
+  }
+  return styleNow;
+}
+function setAnnotationStyle(patch) {
+  // patch: the settings to change (null: back to the defaults). Saved in this browser; every listener redraws.
+  styleNow = cleanStyle(patch === null ? null : Object.assign({}, annotationStyle(), patch || {}));
+  try { if (global.localStorage) global.localStorage.setItem(STYLE_KEY, JSON.stringify(styleNow)); } catch (e) { /* private window: this page only */ }
+  for (const f of styleListeners) { try { f(styleNow); } catch (e) { console.error('Annotation style:', e); } }
+  return styleNow;
+}
+function onAnnotationStyle(f) { if (typeof f === 'function') styleListeners.add(f); return () => styleListeners.delete(f); }
+
+const rgba = (hex, a) => { const c = hexRgb(hex) || [255, 255, 255]; return `rgba(${c[0]},${c[1]},${c[2]},${Math.round(Math.max(0, Math.min(1, a)) * 1000) / 1000})`; };
+const clamp01 = v => Math.max(0, Math.min(1, v));
+
+function groundOf(h, sx, sy) {
+  // The frame's homography (pitch metres -> source pixels) as drawn: project(X, Y) -> [x, y, w] (w's sign: the side of
+  // the camera), ground(x, y) -> [X, Y]. null when it cannot be inverted.
+  if (!Array.isArray(h) || h.length !== 9 || !h.every(isNum)) return null;
+  const kx = isNum(sx) && sx > 0 ? sx : 1, ky = isNum(sy) && sy > 0 ? sy : 1;
+  const m = [h[0] * kx, h[1] * kx, h[2] * kx, h[3] * ky, h[4] * ky, h[5] * ky, h[6], h[7], h[8]];
+  const [a, b, c, d, e, f, g, k, l] = m, det = a * (e * l - f * k) - b * (d * l - f * g) + c * (d * k - e * g);
+  if (!isNum(det) || Math.abs(det) < 1e-12) return null;
+  const inv = [(e * l - f * k) / det, (c * k - b * l) / det, (b * f - c * e) / det, (f * g - d * l) / det, (a * l - c * g) / det,
+               (c * d - a * f) / det, (d * k - e * g) / det, (b * g - a * k) / det, (a * e - b * d) / det];
+  const map = (q, x, y) => { const w = q[6] * x + q[7] * y + q[8]; return Math.abs(w) < 1e-12 ? null : [(q[0] * x + q[1] * y + q[2]) / w, (q[3] * x + q[4] * y + q[5]) / w, w]; };
+  return {project: (X, Y) => map(m, X, Y), ground: (x, y) => { const p = map(inv, x, y); return p && isNum(p[0]) && isNum(p[1]) ? [p[0], p[1]] : null; }};
+}
+
+function ringGeometry(foot, box, G, rM, fallbackRx) {
+  // The ring around the feet as drawn: {pts (closed, drawn px), cx, cy (the feet), rx, ry (half its extent), ground
+  // (true: the pitch's perspective through G)}. box: the person's box (drawn px) or null.
+  const want = box && box[3] > 0 ? 2 * rM * box[3] / TELE.personM : null, n = TELE.ringN;
+  if (G) {
+    const c = G.ground(foot[0], foot[1]), w0 = c ? G.project(c[0], c[1]) : null;
+    if (c && w0) {
+      const pts = [];
+      for (let k = 0; k < n; k++) {
+        const a = 2 * Math.PI * k / n, p = G.project(c[0] + rM * Math.cos(a), c[1] + rM * Math.sin(a));
+        if (!p || p[2] * w0[2] <= 0) break;   // part of it behind the camera: not a ring this frame can show
+        pts.push([p[0], p[1]]);
+      }
+      if (pts.length === n) {
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (const [x, y] of pts) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+        const width = x1 - x0, aspect = (y1 - y0) / Math.max(width, 1e-6), ratio = want ? width / want : 1;
+        if (width > 2 && aspect > .06 && aspect < 1.25 && ratio > .5 && ratio < 2) {
+          const k = want ? Math.sqrt(want / width) : 1;
+          return {pts: pts.map(([x, y]) => [foot[0] + (x - foot[0]) * k, foot[1] + (y - foot[1]) * k]), cx: foot[0], cy: foot[1], rx: width * k / 2, ry: (y1 - y0) * k / 2, ground: true};
+        }
+      }
+    }
+  }
+  const rx = Math.max(want ? want / 2 : (isNum(fallbackRx) ? fallbackRx : 16), 4), ry = rx * TELE.aspect;
+  const pts = [];
+  for (let k = 0; k < n; k++) { const a = 2 * Math.PI * k / n; pts.push([foot[0] + rx * Math.cos(a), foot[1] + ry * Math.sin(a)]); }
+  return {pts, cx: foot[0], cy: foot[1], rx, ry, ground: false};
+}
+function scaledRing(g, f) {
+  if (f === 1) return g;
+  return Object.assign({}, g, {pts: g.pts.map(([x, y]) => [g.cx + (x - g.cx) * f, g.cy + (y - g.cy) * f]), rx: g.rx * f, ry: g.ry * f});
+}
+function ringReach(g, dx, dy) {
+  // how far the ring reaches from the feet towards (dx, dy): where a line to or from this player stops
+  const a = Math.atan2(dy, dx), c = Math.cos(a), s = Math.sin(a);
+  return g.rx * g.ry / Math.max(1e-6, Math.hypot(g.ry * c, g.rx * s));
+}
+function ringRuns(g, gap) {
+  // The partial ring (no key): its points as runs, the front ones (at or below the feet) and the back ones beside the
+  // body; the back is left open where |x - feet| < gap. Each run carries back (true: behind the feet).
+  const n = g.pts.length, kind = g.pts.map(([x, y]) => y >= g.cy ? 'f' : Math.abs(x - g.cx) >= gap ? 'b' : null);
+  let start = kind.findIndex((k, i) => k && kind[(i - 1 + n) % n] !== k);
+  if (start < 0) return kind[0] ? [{pts: g.pts.concat([g.pts[0]]), back: kind[0] === 'b'}] : [];
+  const runs = [];
+  for (let s = 0, i = start; s < n; s++, i = (i + 1) % n) {
+    const k = kind[i];
+    if (!k) continue;
+    const last = runs[runs.length - 1], prev = kind[(i - 1 + n) % n];
+    if (last && prev === k && last.open) last.pts.push(g.pts[i]);
+    else {
+      if (last && last.open && prev) last.pts.push(g.pts[i]);   // joined to the next run: no seam between front and back
+      runs.push({pts: [g.pts[i]], back: k === 'b', open: true});
+    }
+    if (kind[(i + 1) % n] !== k) runs[runs.length - 1].open = !!kind[(i + 1) % n];
+  }
+  return runs.filter(r => r.pts.length >= 2);
+}
+function frontHalf(g) {
+  // the ring's front half (at or below the feet), closed along its chord: the part of the disc that is never behind the body
+  const n = g.pts.length, i0 = g.pts.findIndex((p, i) => p[1] >= g.cy && g.pts[(i - 1 + n) % n][1] < g.cy), out = [];
+  if (i0 < 0) return g.pts.filter(p => p[1] >= g.cy);
+  for (let s = 0, i = i0; s < n && g.pts[i][1] >= g.cy; s++, i = (i + 1) % n) out.push(g.pts[i]);
+  return out;
+}
+
+function cleanPts(q) {
+  const out = [];
+  for (const p of q || []) if (Array.isArray(p) && isNum(p[0]) && isNum(p[1]) && (!out.length || Math.hypot(p[0] - out[out.length - 1][0], p[1] - out[out.length - 1][1]) > .5)) out.push([p[0], p[1]]);
+  return out;
+}
+function settle(p) {
+  // two passes of a [1/4, 1/2, 1/4] filter over the inner points: an observed path keeps its course without the
+  // detector's frame-to-frame jitter (the ends stay where they were)
+  let q = p;
+  for (let pass = 0; pass < 2 && q.length >= 3; pass++) q = q.map((pt, i) => i === 0 || i === q.length - 1 ? pt : [.25 * q[i - 1][0] + .5 * pt[0] + .25 * q[i + 1][0], .25 * q[i - 1][1] + .5 * pt[1] + .25 * q[i + 1][1]]);
+  return q;
+}
+function catmull(p, n) {
+  // a Catmull-Rom spline through the points: smooth turns through every point
+  const k = n || 8, out = [p[0]];
+  for (let i = 0; i < p.length - 1; i++) {
+    const p0 = p[Math.max(0, i - 1)], p1 = p[i], p2 = p[i + 1], p3 = p[Math.min(p.length - 1, i + 2)];
+    for (let j = 1; j <= k; j++) {
+      const t = j / k, t2 = t * t, t3 = t2 * t, f = (a, b, c, d) => .5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  return out;
+}
+function bowed(a, b, bulge, avoid) {
+  // a two-point line as a gentle arc (bulge: its height as a share of its length), on the side with more room from the
+  // points to avoid (the players)
+  const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+  if (len < 1e-6) return [a, b];
+  const nx = -dy / len, ny = dx / len, mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, h = bulge * len;
+  const room = s => (avoid || []).reduce((m, p) => Math.min(m, Math.hypot(p[0] - (mx + nx * h * s * .5), p[1] - (my + ny * h * s * .5))), Infinity);
+  const side = room(1) >= room(-1) ? 1 : -1, c = [mx + nx * h * side, my + ny * h * side], out = [];
+  for (let k = 0; k <= 24; k++) { const t = k / 24, u = 1 - t; out.push([u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]]); }
+  return out;
+}
+function resample(p, step) {
+  const out = [p[0]];
+  let carry = 0;
+  for (let i = 1; i < p.length; i++) {
+    const a = p[i - 1], b = p[i], d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    let t = step - carry;
+    while (t < d) { out.push([a[0] + (b[0] - a[0]) * t / d, a[1] + (b[1] - a[1]) * t / d]); t += step; }
+    carry = d - (t - step);
+  }
+  const last = p[p.length - 1], end = out[out.length - 1];
+  if (Math.hypot(last[0] - end[0], last[1] - end[1]) > step * .2) out.push(last); else out[out.length - 1] = last;
+  return out;
+}
+function chaikin(q, iterations) {
+  let p = q;
+  for (let k = 0; k < iterations; k++) {
+    const out = [];
+    for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length]; out.push([.75 * a[0] + .25 * b[0], .75 * a[1] + .25 * b[1]], [.25 * a[0] + .75 * b[0], .25 * a[1] + .75 * b[1]]); }
+    p = out;
+  }
+  return p;
+}
+function polyArea(q) { let s = 0; for (let i = 0; i < q.length; i++) { const a = q[i], b = q[(i + 1) % q.length]; s += a[0] * b[1] - b[0] * a[1]; } return Math.abs(s) / 2; }
+function ribbonPoly(S, half, i0, i1, extra) {
+  // the ribbon of S[i0..i1] (half widths half[i] + extra) as one closed polygon; extra > 0 also caps its ends (a shadow)
+  const L = [], R = [], n = i1 - i0;
+  for (let i = i0; i <= i1; i++) {
+    const a = S[Math.max(i0, i - 1)], b = S[Math.min(i1, i + 1)], dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy) || 1, nx = -dy / d, ny = dx / d, h = half[i] + extra;
+    L.push([S[i][0] + nx * h, S[i][1] + ny * h]); R.push([S[i][0] - nx * h, S[i][1] - ny * h]);
+  }
+  if (!(extra > 0) || n < 1) return L.concat(R.reverse());
+  const t = (p, q) => { const dx = q[0] - p[0], dy = q[1] - p[1], d = Math.hypot(dx, dy) || 1; return [dx / d, dy / d]; };
+  const [sx, sy] = t(S[i0 + 1], S[i0]), [ex, ey] = t(S[i1 - 1], S[i1]);
+  return [[S[i0][0] + sx * extra, S[i0][1] + sy * extra]].concat(L, [[S[i1][0] + ex * extra, S[i1][1] + ey * extra]], R.reverse());
+}
+
+function telePath(pen, q, s, o) {
+  // A line painted on the pitch through the drawn points q. s: {colour, width (TELE px), alpha, dash, head, smooth,
+  // curve (a two-point line's bulge as a share of its length), fade (fades in from its start: a trail)}; o: {u, t
+  // (thickness), a (alpha), G (groundOf), progress (0..1: drawn so far), avoid (points a curve bulges away from)}.
+  // Returns {mid, end} (drawn px) or null.
+  o = Object.assign({u: 1, t: 1, a: 1}, o);
+  let p = cleanPts(q);
+  if (p.length < 2) return null;
+  if (p.length === 2 && s.curve) p = bowed(p[0], p[1], s.curve, o.avoid);
+  else if (p.length >= 3 && s.smooth !== false) p = catmull(settle(p), 6);
+  let S = resample(p, Math.max(1.5, 2.5 * o.u));
+  if (S.length < 2) return null;
+  // a movement too short to show (shorter than about two arrowheads on the picture) is not drawn: a head alone reads as a mark
+  let px = 0;
+  for (let i = 1; i < S.length; i++) px += Math.hypot(S[i][0] - S[i - 1][0], S[i][1] - S[i - 1][1]);
+  if (px < (s.head ? TELE.head * 2.2 : 6) * o.u * o.t) return null;
+  let Gs = null;
+  if (o.G) { Gs = S.map(([x, y]) => o.G.ground(x, y)); if (Gs.some(g => !g)) Gs = null; }
+  let L = [0];
+  for (let i = 1; i < S.length; i++) L.push(L[i - 1] + (Gs ? Math.hypot(Gs[i][0] - Gs[i - 1][0], Gs[i][1] - Gs[i - 1][1]) : Math.hypot(S[i][0] - S[i - 1][0], S[i][1] - S[i - 1][1])));
+  const total = L[L.length - 1];
+  if (!(total > 0)) return null;
+  const prog = isNum(o.progress) ? clamp01(o.progress) : 1;
+  if (prog <= .001) return null;
+  let n = S.length;
+  while (n > 2 && L[n - 2] >= total * prog) n--;
+  S = S.slice(0, n); L = L.slice(0, n); if (Gs) Gs = Gs.slice(0, n);
+  const k = (s.width || TELE.line) / TELE.line, base = (s.width || TELE.line) * o.u * o.t / 2, lo = TELE.minLine * o.u * o.t * k / 2, hi = TELE.maxLine * o.u * o.t * k / 2;
+  let half = S.map((pt, i) => {
+    if (!Gs) return base;
+    const a = Gs[Math.max(0, i - 1)], b = Gs[Math.min(n - 1, i + 1)], tx = b[0] - a[0], ty = b[1] - a[1], tl = Math.hypot(tx, ty) || 1, wM = TELE.ribbonM * k / 2;
+    const e = o.G.project(Gs[i][0] - ty / tl * wM, Gs[i][1] + tx / tl * wM), h = e ? Math.hypot(e[0] - pt[0], e[1] - pt[1]) * o.t : base;
+    return Math.max(lo, Math.min(hi, h));
+  });
+  let head = null;
+  if (s.head) {
+    const tip = S[n - 1], back = Gs ? 1.2 : 9 * o.u;
+    let j = n - 2;
+    while (j > 0 && L[n - 1] - L[j] < back) j--;
+    if (Gs) {
+      const gt = Gs[n - 1], gb = Gs[j], dx = gt[0] - gb[0], dy = gt[1] - gb[1], dl = Math.hypot(dx, dy);
+      if (dl > 1e-6) {
+        const ux = dx / dl, uy = dy / dl, hl = TELE.headM * Math.max(.8, k), hw = hl * .42;
+        const tri = [[gt[0], gt[1]], [gt[0] - ux * hl - uy * hw, gt[1] - uy * hl + ux * hw], [gt[0] - ux * hl * .7, gt[1] - uy * hl * .7], [gt[0] - ux * hl + uy * hw, gt[1] - uy * hl - ux * hw]].map(g => o.G.project(g[0], g[1]));
+        if (tri.every(Boolean)) head = tri.map(t => [t[0], t[1]]);
+      }
+    }
+    if (!head) {
+      const dx = tip[0] - S[j][0], dy = tip[1] - S[j][1], dl = Math.hypot(dx, dy) || 1, ux = dx / dl, uy = dy / dl, hl = TELE.head * o.u * o.t * Math.max(.8, k), hw = hl * .42;
+      head = [[tip[0], tip[1]], [tip[0] - ux * hl - uy * hw, tip[1] - uy * hl + ux * hw], [tip[0] - ux * hl * .7, tip[1] - uy * hl * .7], [tip[0] - ux * hl + uy * hw, tip[1] - uy * hl - ux * hw]];
+    }
+    // its size on the picture: readable, never a blob
+    const mid = [(head[1][0] + head[3][0]) / 2, (head[1][1] + head[3][1]) / 2], len = Math.hypot(tip[0] - mid[0], tip[1] - mid[1]);
+    const want = Math.max(TELE.head * .7 * o.u * o.t, Math.min(TELE.head * 1.5 * o.u * o.t, len));
+    if (len > 1e-6 && Math.abs(want - len) > .25) { const f = want / len; head = head.map(([x, y]) => [tip[0] + (x - tip[0]) * f, tip[1] + (y - tip[1]) * f]); }
+    // the shaft stops inside the head
+    let m = n - 1;
+    while (m > 1 && Math.hypot(S[m][0] - tip[0], S[m][1] - tip[1]) < want * .62) m--;
+    S = S.slice(0, m + 1); L = L.slice(0, m + 1); half = half.slice(0, m + 1); n = m + 1;
+  }
+  const pieces = [];
+  if (s.dash && n >= 2) {
+    const ds = isNum(s.dashScale) && s.dashScale > 0 ? s.dashScale : 1, [on, off] = (Gs ? TELE.dashM.map(v => v * Math.max(.8, k)) : TELE.dash.map(v => v * o.u * o.t)).map(v => v * ds);
+    let from = null;
+    for (let i = 0; i < n; i++) {
+      const lit = (L[i] % (on + off)) < on;
+      if (lit && from === null) from = i;
+      if ((!lit || i === n - 1) && from !== null) { const to = lit ? i : i - 1; if (to > from) pieces.push([from, to]); from = null; }
+    }
+  } else if (n >= 2) pieces.push([0, n - 1]);
+  const alpha = (isNum(s.alpha) ? s.alpha : .92) * o.a, edge = TELE.edge * o.u * o.t / 2, grad = s.fade && n >= 2 ? [S[0], S[n - 1], TELE.tail] : null;
+  for (const [i0, i1] of pieces) {
+    pen.poly(ribbonPoly(S, half, i0, i1, edge), {close: true, fill: '#000000', fillOpacity: TELE.edgeAlpha * o.a * (s.fade ? .75 : 1), gradient: grad});
+    pen.poly(ribbonPoly(S, half, i0, i1, 0), {close: true, fill: s.colour, fillOpacity: alpha, gradient: grad});
+  }
+  if (head) {
+    pen.poly(head, {close: true, stroke: '#000000', strokeOpacity: TELE.edgeAlpha * o.a, width: edge * 2});
+    pen.poly(head, {close: true, fill: s.colour, fillOpacity: alpha});
+  }
+  const all = S.length ? S : p;
+  return {mid: all[Math.floor(all.length / 2)], end: head ? head[0] : all[all.length - 1]};
+}
+
+function teleRing(pen, g, c, o) {
+  // A player's ring on the pitch. o: {u, t, a, kind ('focus' | 'support' | 'player'), keyed (the layer is cut by the
+  // people: the whole ring; else the back is open where the body stands), gap (half the body's width, drawn px)}.
+  const width = (o.kind === 'focus' ? TELE.ring : o.kind === 'support' ? TELE.ringSupport : TELE.ringPlayer) * o.u * o.t;
+  const strokeA = (o.kind === 'support' ? .72 : o.kind === 'player' ? .85 : .96) * o.a, fillA = (o.kind === 'focus' ? TELE.ringFill : o.kind === 'player' ? .06 : 0) * o.a;
+  const edge = {stroke: '#000000', strokeOpacity: TELE.edgeAlpha * o.a, width: width + TELE.edge * o.u * o.t};
+  const main = {stroke: c, strokeOpacity: strokeA, width, glow: o.kind === 'focus' ? TELE.glow * o.u : 0, glowColour: rgba(c, .5 * o.a)};
+  if (g.ground) {
+    if (o.keyed) {
+      if (fillA > 0) pen.poly(g.pts, {close: true, fill: c, fillOpacity: fillA});
+      pen.poly(g.pts, {close: true, ...edge}); pen.poly(g.pts, {close: true, ...main});
+      return;
+    }
+    if (fillA > 0) { const f = frontHalf(g); if (f.length >= 3) pen.poly(f, {close: true, fill: c, fillOpacity: fillA}); }
+    for (const run of ringRuns(g, o.gap || 0)) {
+      const d = run.back ? .62 : 1;
+      pen.poly(run.pts, {...edge, strokeOpacity: edge.strokeOpacity * d}); pen.poly(run.pts, {...main, strokeOpacity: strokeA * d});
+    }
+    return;
+  }
+  if (o.keyed) {
+    if (fillA > 0) pen.ellipse(g.cx, g.cy, g.rx, g.ry, {fill: c, fillOpacity: fillA});
+    pen.ellipse(g.cx, g.cy, g.rx, g.ry, edge); pen.ellipse(g.cx, g.cy, g.rx, g.ry, main);
+    return;
+  }
+  // an ellipse: the front (0..pi, below the feet) whole, the back open where the body stands
+  const d = Math.acos(Math.max(0, Math.min(.98, (o.gap || 0) / g.rx)));
+  if (fillA > 0) pen.ellipse(g.cx, g.cy, g.rx, g.ry, {fill: c, fillOpacity: fillA}, 0, Math.PI);
+  for (const [a0, a1, k] of [[0, Math.PI, 1], [Math.PI, Math.PI + d, .62], [2 * Math.PI - d, 2 * Math.PI, .62]]) {
+    pen.ellipse(g.cx, g.cy, g.rx, g.ry, {...edge, strokeOpacity: edge.strokeOpacity * k}, a0, a1);
+    pen.ellipse(g.cx, g.cy, g.rx, g.ry, {...main, strokeOpacity: strokeA * k}, a0, a1);
+  }
+}
+
+function teleArea(pen, q, c, kind, o) {
+  // A highlighted area on the pitch: kind 'suggested' (dashed edge: a recommendation), 'observed' (solid), 'exposed'
+  // (solid, a little stronger), 'coach' (the coach's own: a thin white solid edge, no fill). Rounded corners; a shape
+  // that covers much of the picture (o.frameArea) is filled more lightly. Returns the smoothed shape.
+  const sm = q.length >= 4 ? chaikin(q, 2) : q, share = o.frameArea ? polyArea(sm) / o.frameArea : 0, light = share > .06 ? .5 : share > .03 ? .75 : 1;
+  const w = (kind === 'suggested' ? 1.7 : 1.4) * o.u * o.t;
+  if (kind !== 'coach') pen.poly(sm, {close: true, fill: c, fillOpacity: (kind === 'exposed' ? .15 : kind === 'suggested' ? .1 : .11) * light * o.a});
+  pen.poly(sm, {close: true, stroke: '#000000', strokeOpacity: .22 * o.a, width: w + 1.6 * o.u * o.t});
+  pen.poly(sm, {close: true, stroke: c, strokeOpacity: (kind === 'suggested' ? .92 : kind === 'coach' ? .85 : .75) * o.a, width: w,
+                dash: kind === 'suggested' ? [8 * o.u * o.t, 6 * o.u * o.t] : null});
+  return sm;
+}
+
+// ---------- labels: small pills beside the player (or the area) they name, away from everything else ----------
+function pillSize(pen, item, F) {
+  const tw = typeof pen.measure === 'function' ? pen.measure(item.text, F, 600) : String(item.text).length * F * .56;
+  return [tw + F * 1.05 + (item.dot ? F * .62 : 0) + (item.glyph ? F * .78 : 0), F * 1.62];
+}
+function drawPill(pen, r, item, F, a) {
+  const [x, y, w, h] = r;
+  pen.round(x, y, w, h, h * .32, {fill: '#0b1218', fillOpacity: .8 * a, stroke: '#ffffff', strokeOpacity: .14 * a, width: Math.max(.8, F * .06)});
+  let cx = x + F * .52;
+  const base = y + h / 2 + F * .36;
+  if (item.dot) { pen.circle(cx + F * .2, y + h / 2, F * .21, {fill: item.dot, fillOpacity: a}); cx += F * .62; }
+  if (item.glyph) { pen.text(cx, base, item.glyph, {size: F * .95, fill: item.glyphColour || TOKENS.text, weight: 800, anchor: 'start', opacity: a}); cx += F * .78; }
+  pen.text(cx, base, item.text, {size: F, fill: item.colour || TOKENS.text, weight: 600, anchor: 'start', opacity: a});
+}
+const overlapArea = (a, b) => Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
+function placeLabels(items, o) {
+  // items: [{key, size: [w, h], box: [x, y, w, h] (the player's box, or the area's bounds)}]; o: {obstacles: [[x, y, w,
+  // h, weight]...], bounds: [x0, y0, x1, y1], state (Map key -> the spot chosen last frame), gap}. Each item gets rect:
+  // the candidate spot (above, beside the head, beside the body, higher, below) that covers the least of the
+  // obstacles and the labels placed before it; the spot of the last frame is kept unless another is clearly better.
+  const placed = [], g = o.gap;
+  for (const it of items) {
+    const [bx, by, bw, bh] = it.box, [W, H] = it.size, cx = bx + bw / 2, cy = by + bh / 2, d = g * 1.4 + H * .3;
+    const cands = it.point ? [[cx + d, cy - H - d * .3], [cx + d, cy + d * .3], [cx - W - d, cy - H - d * .3], [cx - W - d, cy + d * .3], [cx - W / 2, cy - H - d],
+                              [cx - W / 2, cy + d], [cx + d * 1.4, cy - H / 2], [cx - W - d * 1.4, cy - H / 2]] : [[cx - W / 2, by - g - H], [bx + bw + g * .6, by - H * .4], [bx - W - g * .6, by - H * .4], [bx + bw + g, by + bh * .32 - H / 2],
+                   [bx - W - g, by + bh * .32 - H / 2], [cx - W / 2, by - g * 2.4 - H * 2], [cx - W / 2, by + bh + g * 2.4]];
+    const scores = cands.map(([x, y], k) => {
+      const r = [x, y, W, H];
+      let s = k * W * H * .03;
+      for (const ob of o.obstacles) s += overlapArea(r, ob) * (isNum(ob[4]) ? ob[4] : 1);
+      for (const p of placed) s += overlapArea(r, p) * 4;
+      if (x < o.bounds[0] || y < o.bounds[1] || x + W > o.bounds[2] || y + H > o.bounds[3]) s += W * H * 20;
+      return s;
+    });
+    let best = 0;
+    scores.forEach((s, k) => { if (s < scores[best]) best = k; });
+    const prev = o.state ? o.state.get(it.key) : undefined;
+    if (Number.isInteger(prev) && prev >= 0 && prev < cands.length && scores[prev] <= scores[best] + W * H * .15) best = prev;
+    if (o.state) o.state.set(it.key, best);
+    it.rect = [cands[best][0], cands[best][1], W, H];
+    placed.push(it.rect);
+  }
+  return items;
+}
+
+// ---------- occlusion: the people standing on the ground layer are cut out of it ----------
+/* A key of the grass, not a segmentation model: inside each person's box (a little wider, a little lower), a pixel is
+   grass when it is about as green as the grass sampled beside the person (greenness (g - max(r, b)) / (r + g + b) at
+   least KEY.share of the grass's median), and every other pixel (kit, skin, socks, boots, the ball, a white line under
+   the feet) belongs to the person and is cut from the ground layer, one pixel wider so no green fringe shows. Where the
+   grass beside a person is not green enough to key (KEY.greenMin: artificial light, a washed-out picture) a band down
+   the middle of his box is cut instead (the partial ring of that player). One read of the video per drawn frame,
+   around the people near what was drawn; the cut of a paused frame is kept while the key frame's drawing animates. */
+const KEY = {padX: .12, padBottom: .07, share: .45, greenMin: .02, floor: .012, minSamples: 12, maxPixels: 9e5, near: 28, band: .38};
+const keyState = {read: null, mask: null, readable: new Map(), frame: null, cut: null};
+function keyCanvas(slot, w, h) {
+  const doc = global.document;
+  if (!doc || typeof doc.createElement !== 'function') return null;
+  let c = keyState[slot];
+  if (!c) { c = doc.createElement('canvas'); keyState[slot] = c; }
+  if (typeof c.getContext !== 'function') return null;
+  if (c.width !== w) c.width = w;
+  if (c.height !== h) c.height = h;
+  const ctx = c.getContext('2d', {willReadFrequently: true});
+  return ctx && typeof ctx.getImageData === 'function' && typeof ctx.drawImage === 'function' ? {c, ctx} : null;
+}
+function videoReadable(video) {
+  // a video the canvas may read (same origin): asked once per source; a refusal turns the key off for that source
+  if (!video || !(video.videoWidth > 0) || !(video.readyState >= 2)) return false;
+  const src = String(video.currentSrc || video.src || '');
+  if (keyState.readable.has(src)) return keyState.readable.get(src);
+  const k = keyCanvas('read', 2, 2);
+  let ok = false;
+  if (k) { try { k.ctx.drawImage(video, 0, 0, 2, 2); k.ctx.getImageData(0, 0, 1, 1); ok = true; } catch (e) { ok = false; } }
+  keyState.readable.set(src, ok);
+  return ok;
+}
+function framePixels(video, width, height, boxes) {
+  // The picture's pixels around everyone in it (boxes: drawn px), copied ONCE per drawn frame and kept while the same
+  // frame is redrawn (the key frame's drawing animates over a paused picture): {sig, x0, y0, x1, y1 (drawn px), sx, sy
+  // (copied px per drawn px), W, H, data} or null. A copy of a video frame to the CPU costs about 2.5 ms whatever its
+  // size (measured in Chromium, Dec 2: 40x30 px 2.6 ms, 960x540 2.8 ms, the whole 1920x1080 7.3 ms), so the feet and the
+  // cut of a frame share one copy (three separate copies took 10-14 ms a frame).
+  if (!videoReadable(video)) return null;
+  const sig = `${video.currentSrc || video.src || ''}|${video.currentTime}|${width}x${height}`, f = keyState.frame;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const b of boxes || []) {
+    if (!Array.isArray(b) || !(b[2] > 0) || !(b[3] > 0)) continue;
+    const px = b[2] * KEY.padX + 3;
+    x0 = Math.min(x0, b[0] - px); y0 = Math.min(y0, b[1] - b[3] * .05); x1 = Math.max(x1, b[0] + b[2] + px); y1 = Math.max(y1, b[1] + b[3] * 1.1 + 3);
+  }
+  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(width, Math.ceil(x1)); y1 = Math.min(height, Math.ceil(y1));
+  if (!(x1 > x0 && y1 > y0)) return f && f.sig === sig ? f : null;
+  if (f && f.sig === sig) {
+    if (f.x0 <= x0 && f.y0 <= y0 && f.x1 >= x1 && f.y1 >= y1) return f;          // this frame's copy covers it
+    x0 = Math.min(x0, f.x0); y0 = Math.min(y0, f.y0); x1 = Math.max(x1, f.x1); y1 = Math.max(y1, f.y1);   // one copy of both
+  }
+  const kx = video.videoWidth / width, ky = video.videoHeight / height, sw = (x1 - x0) * kx, sh = (y1 - y0) * ky, k = Math.min(1, Math.sqrt(KEY.maxPixels / Math.max(1, sw * sh)));
+  const W = Math.max(1, Math.round(sw * k)), H = Math.max(1, Math.round(sh * k)), read = keyCanvas('read', W, H);
+  if (!read) return null;
+  let data;
+  try { read.ctx.clearRect(0, 0, W, H); read.ctx.drawImage(video, x0 * kx, y0 * ky, sw, sh, 0, 0, W, H); data = read.ctx.getImageData(0, 0, W, H).data; }
+  catch (e) { keyState.readable.set(String(video.currentSrc || video.src || ''), false); return null; }
+  return keyState.frame = {sig, x0, y0, x1, y1, sx: W / (x1 - x0), sy: H / (y1 - y0), W, H, data};
+}
+function personMask(data, W, rx0, ry0, rx1, ry1, ix0, ix1, iy1, out, ow, ox, oy) {
+  // The person's pixels inside the region [rx0, rx1) x [ry0, ry1) of the copy (row width W): 255 in the alpha of out (a
+  // mask ow pixels wide whose (0, 0) is the copy's (ox, oy)). ix0..ix1: the box's own columns, iy1: its bottom row; the
+  // grass is sampled outside those columns in the lower part of the region and below the feet. Returns false when the
+  // grass there is not green enough to key.
+  const green = i => { const r = data[i], g = data[i + 1], b = data[i + 2]; return (g - Math.max(r, b)) / (r + g + b + 1); };
+  const samples = [], h = ry1 - ry0, lowTop = ry0 + Math.floor(h * .45), step = Math.max(1, Math.floor(Math.sqrt((rx1 - rx0) * (ry1 - lowTop) / 300)));
+  for (let y = lowTop; y < ry1; y += step) for (let x = rx0; x < rx1; x += step) {
+    if (x >= ix0 && x < ix1 && y < iy1) continue;
+    const i = (y * W + x) * 4, r = data[i], g = data[i + 1], b = data[i + 2];
+    if (g >= r && g >= b) samples.push(green(i));
+  }
+  if (samples.length < KEY.minSamples) return false;
+  samples.sort((a, b) => a - b);
+  const med = samples[samples.length >> 1];
+  if (med < KEY.greenMin) return false;
+  const thr = Math.max(KEY.floor, med * KEY.share), w = rx1 - rx0, mark = new Uint8Array(w * h), mw = isNum(ow) ? ow : W, mx = ox || 0, my = oy || 0;
+  for (let y = ry0; y < ry1; y++) for (let x = rx0; x < rx1; x++) if (green((y * W + x) * 4) < thr) mark[(y - ry0) * w + (x - rx0)] = 1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    // one pixel wider: the anti-aliased edge of the body is the body's
+    let on = 0;
+    for (let dy = -1; dy <= 1 && !on; dy++) for (let dx = -1; dx <= 1 && !on; dx++) { const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < h && xx >= 0 && xx < w && mark[yy * w + xx]) on = 1; }
+    if (on) out[((y + ry0 - my) * mw + (x + rx0 - mx)) * 4 + 3] = 255;
+  }
+  return true;
+}
+function cutPeople(g, frame, people, width, height, dirty) {
+  // Cut every person near what was drawn (dirty: [x0, y0, x1, y1], drawn px) out of the ground layer g, from the frame's
+  // copy (framePixels). people: boxes [x, y, w, h] in drawn px. Returns false when there is no copy (nothing was cut).
+  if (!frame || !dirty || !(dirty[2] > dirty[0])) return false;
+  const near = people.filter(b => b && b[2] > 2 && b[3] > 4 && b[0] < dirty[2] + KEY.near && b[0] + b[2] > dirty[0] - KEY.near && b[1] < dirty[3] + KEY.near && b[1] + b[3] > dirty[1] - KEY.near);
+  if (!near.length) return true;
+  const X = v => Math.max(0, Math.min(frame.W, Math.round((v - frame.x0) * frame.sx))), Y = v => Math.max(0, Math.min(frame.H, Math.round((v - frame.y0) * frame.sy)));
+  const regions = near.map(b => { const px = b[2] * KEY.padX; return [X(b[0] - px), Y(b[1] - b[3] * .03), X(b[0] + b[2] + px), Y(b[1] + b[3] * (1 + KEY.padBottom)), b]; })
+    .filter(r => r[2] - r[0] >= 2 && r[3] - r[1] >= 3);
+  if (!regions.length) return true;
+  // the mask covers only these regions' bounds (copy px)
+  let mx0 = Infinity, my0 = Infinity, mx1 = -Infinity, my1 = -Infinity;
+  for (const r of regions) { mx0 = Math.min(mx0, r[0]); my0 = Math.min(my0, r[1]); mx1 = Math.max(mx1, r[2]); my1 = Math.max(my1, r[3]); }
+  const sig = `${frame.sig}|${regions.map(r => r.slice(0, 4).join(',')).join(';')}`;
+  let cut = keyState.cut;
+  if (!cut || cut.sig !== sig) {
+    const mw = mx1 - mx0, mh = my1 - my0, mask = keyCanvas('mask', mw, mh);
+    if (!mask) return false;
+    const out = mask.ctx.createImageData(mw, mh);
+    for (const r of regions) {
+      const b = r[4];
+      if (!personMask(frame.data, frame.W, r[0], r[1], r[2], r[3], X(b[0]), X(b[0] + b[2]), Y(b[1] + b[3]), out.data, mw, mx0, my0)) {
+        // not keyable here: a band down the middle of the box (the body), so the back of the ring stays open there
+        const bx0 = X(b[0] + b[2] * (.5 - KEY.band / 2)) - mx0, bx1 = X(b[0] + b[2] * (.5 + KEY.band / 2)) - mx0, by0 = Y(b[1]) - my0, by1 = Y(b[1] + b[3] * .97) - my0;
+        for (let y = Math.max(0, by0); y < Math.min(mh, by1); y++) for (let x = Math.max(0, bx0); x < Math.min(mw, bx1); x++) out.data[(y * mw + x) * 4 + 3] = 255;
+      }
+    }
+    mask.ctx.putImageData(out, 0, 0);
+    cut = keyState.cut = {sig, canvas: mask.c, w: mw, h: mh};
+  }
+  g.save();
+  g.globalCompositeOperation = 'destination-out';
+  g.imageSmoothingEnabled = true;
+  g.drawImage(cut.canvas, 0, 0, cut.w, cut.h, frame.x0 + mx0 / frame.sx, frame.y0 + my0 / frame.sy, cut.w / frame.sx, cut.h / frame.sy);
+  g.restore();
+  return true;
+}
+function footOf(frame, key, box, state) {
+  // Where the person's feet meet the grass (drawn px y), or null: the lowest row of the bottom of his box (a little below
+  // it too) with a few person pixels across its middle, by the grass key above, in the frame's copy (framePixels). A
+  // detection box often ends below the feet (motion blur, a shadow, a coarse box: up to 13% of its height measured on the
+  // Veo match), and a ring centred there floats under the player. The offset is eased over the frames (state: Map
+  // 'foot:'+key -> {sig, rel}) and kept while the same frame is redrawn, so the ring neither creeps nor jitters.
+  if (!frame || !box || !(box[3] >= 12) || !(box[2] >= 4)) return null;
+  const bottom = box[1] + box[3], sk = state instanceof Map ? 'foot:' + key : null, prev = sk ? state.get(sk) : null;
+  if (prev && prev.sig === frame.sig) return bottom + prev.rel * box[3];
+  const cx0 = Math.round((box[0] + box[2] * .15 - frame.x0) * frame.sx), cx1 = Math.round((box[0] + box[2] * .85 - frame.x0) * frame.sx);
+  const cy0 = Math.round((box[1] + box[3] * .7 - frame.y0) * frame.sy), cy1 = Math.round((box[1] + box[3] * 1.06 - frame.y0) * frame.sy);
+  if (cx0 < 0 || cy0 < 0 || cx1 > frame.W || cy1 > frame.H || cx1 - cx0 < 2 || cy1 - cy0 < 3) return null;
+  const d = frame.data, W = frame.W, green = i => (d[i + 1] - Math.max(d[i], d[i + 2])) / (d[i] + d[i + 1] + d[i + 2] + 1), vals = [];
+  for (let y = cy0; y < cy1; y++) for (let x = cx0; x < cx1; x++) { const i = (y * W + x) * 4; if (d[i + 1] >= d[i] && d[i + 1] >= d[i + 2]) vals.push(green(i)); }
+  if (vals.length < 10) return null;
+  vals.sort((a, b) => a - b);
+  const grass = vals[Math.floor(vals.length * .6)];
+  if (grass < KEY.greenMin) return null;
+  const thr = Math.max(KEY.floor, grass * KEY.share), need = Math.max(2, Math.round((cx1 - cx0) * .08));
+  let row = -1;
+  for (let y = cy1 - 1; y >= cy0 && row < 0; y--) { let n = 0; for (let x = cx0; x < cx1; x++) if (green((y * W + x) * 4) < thr) n++; if (n >= need) row = y; }
+  if (row < 0) return null;
+  let rel = Math.max(-.2, Math.min(.06, (frame.y0 + (row + 1) / frame.sy - bottom) / box[3]));
+  if (prev && isNum(prev.rel)) rel = prev.rel * .6 + rel * .4;
+  if (sk) state.set(sk, {sig: frame.sig, rel});
+  return bottom + rel * box[3];
+}
+function deferredPen(pen) {
+  // a pen whose drawing waits for flush(): what stands in front of the ground layer is drawn after the layer is laid down
+  const calls = [], d = {flush() { for (const [k, a] of calls.splice(0)) pen[k](...a); }};
+  for (const k of Object.keys(pen)) if (typeof pen[k] === 'function' && k !== 'measure' && k !== 'dirty') d[k] = (...a) => { calls.push([k, a]); };
+  d.measure = pen.measure;
+  return d;
+}
+let groundCanvas = null;
+function groundLayer(ctx, width, height, op) {
+  // The pens of one drawing over the video: the ground layer (a canvas of its own, cut by the people standing on it,
+  // then laid on the video's canvas) and the front (labels, the ball: drawn after it), with the frame's one copy of the
+  // picture (frame: the feet and the cut read it). Without a video to key, or without a canvas to draw it on (the tests,
+  // the report's frames), both pens are the video's canvas and the rings are partial.
+  const direct = {pen: canvasPen(ctx), front: null, keyed: false, frame: null, finish() {}};
+  const st = op.style || annotationStyle(), video = op.video, doc = global.document;
+  if (!video || !st.occlusion || !Array.isArray(op.occluders) || !doc || typeof doc.createElement !== 'function') return direct;
+  const frame = framePixels(video, width, height, op.occluders.concat(op.extra || []));
+  if (!frame) return direct;
+  if (!groundCanvas) groundCanvas = doc.createElement('canvas');
+  if (typeof groundCanvas.getContext !== 'function') return direct;
+  if (groundCanvas.width !== width) groundCanvas.width = width;
+  if (groundCanvas.height !== height) groundCanvas.height = height;
+  const g = groundCanvas.getContext('2d');
+  if (!g || typeof g.clearRect !== 'function' || typeof g.drawImage !== 'function') return direct;
+  g.clearRect(0, 0, width, height);
+  const pen = canvasPen(g), front = deferredPen(canvasPen(ctx));
+  return {pen, front, keyed: true, frame, finish() {
+    cutPeople(g, frame, op.occluders, width, height, pen.dirty());
+    ctx.drawImage(groundCanvas, 0, 0);
+    front.flush();
+  }};
+}
 
 function alongAxis(points) {
   // Points in the order of their main direction: a unit's line runs across its players, not in id order.
@@ -800,22 +1439,7 @@ const BALL_TIERS = {ball: ['world', 'diagram'], ballPath: ['world', 'diagram']};
 const GOAL_TIERS = {passLine: ['world', 'diagram'], runMark: ['world', 'diagram'], defLine: ['world', 'pinned', 'diagram']};
 const BALL_LIGHT = '#f4f7f4';
 const centroid = q => q.length ? [q.reduce((a, p) => a + p[0], 0) / q.length, q.reduce((a, p) => a + p[1], 0) / q.length] : null;
-function hatch(q, spacing) {
-  // Diagonal hatch lines (45 deg) inside a polygon as segments: each line x - y = c is cut at the polygon's edges and the
-  // inside pieces are kept (even-odd), so the SVG and the canvas pen draw the same hatch without clipping paths.
-  if (!(spacing > 0) || q.length < 3) return [];
-  const d = q.map(([x, y]) => x - y), lo = Math.min(...d), hi = Math.max(...d), out = [];
-  for (let c = lo + spacing / 2; c < hi && out.length < 400; c += spacing) {
-    const xs = [];
-    for (let i = 0; i < q.length; i++) {
-      const [x0, y0] = q[i], [x1, y1] = q[(i + 1) % q.length], f0 = x0 - y0 - c, f1 = x1 - y1 - c;
-      if ((f0 < 0) !== (f1 < 0)) { const t = f0 / (f0 - f1); xs.push([x0 + (x1 - x0) * t, y0 + (y1 - y0) * t]); }
-    }
-    xs.sort((a, b) => a[0] - b[0]);
-    for (let k = 0; k + 1 < xs.length; k += 2) out.push([xs[k], xs[k + 1]]);
-  }
-  return out;
-}
+const capital = s => { const t = String(s || ''); return t ? t[0].toUpperCase() + t.slice(1) : t; };
 
 function paint(pen, spec, o) {
   // spec: a DiagramSpec (o.mode 'pitch', normalized pitch coordinates) or a VideoOverlaySpec (o.mode 'video', source
@@ -824,9 +1448,17 @@ function paint(pen, spec, o) {
   // box -> px), players (draw the markers; the board draws its own), palette (annotationPalette), captions (false: the
   // page shows the caption as a chip instead), frame ([x0, y0, x1, y1] px: where a caption may stand), adjustments
   // ([{polygon, label}]: the coach's own areas, drawn as a thin solid outline beside PitchIQ's)}.
+  // Over the video (the telestration above): u (TELE units), G (groundOf: the frame's homography as drawn), keyed (the
+  // ground layer is cut by the people standing on it: whole rings; else the back of a ring stays open where the body
+  // stands), front (the pen of what stands in front of the ground layer: labels, the ball), people ([[x, y, w, h]...]
+  // drawn px: everyone in the frame, whom the labels avoid), ballBox, labelState (Map: where each label stood last
+  // frame), progress (0..1: the key frame's drawing grows in), fade (0..1: the window's edges), style (annotationStyle).
   // Elements a tier may not carry are skipped (TIER_ELEMENTS), and at most ELEMENT_BUDGET of each new type are drawn.
   const els = spec && Array.isArray(spec.elements) ? spec.elements.filter(e => e && typeof e.type === 'string') : [];
   const video = o.mode === 'video', P = (x, y) => o.toPx(x, y), labels = o.labels || new Map(), label = id => { const t = labels.get(id) || id; return UNNAMED_LABEL.test(t) ? '' : t; };
+  const st = o.style || annotationStyle(), A = st.opacity * (isNum(o.fade) ? clamp01(o.fade) : 1), ts = st.thickness, ss = st.scale;
+  const prog = isNum(o.progress) ? clamp01(o.progress) : 1, grown = 1 - Math.pow(1 - prog, 3);
+  const front = o.front || pen, T = {u: isNum(o.u) && o.u > 0 ? o.u : 1, t: ts, a: A, G: o.G || null};
   const own = new Map(), teams = new Map(), boxes = new Map();
   for (const e of els) if (e.type === 'player' && isNum(e.x) && isNum(e.y)) { own.set(e.id, [e.x, e.y]); teams.set(e.id, e.team); }
   for (const e of els) {
@@ -840,11 +1472,11 @@ function paint(pen, spec, o) {
   const pt = p => Array.isArray(p) && isNum(p[0]) && isNum(p[1]) ? P(p[0], p[1]) : null;
   const halo = {stroke: TOKENS.halo};
   const pal = o.palette || annotationPalette(colour('A'), colour('B'));
-  // A goal review's colour language (semanticPalette): elements with 'semantic', and a goal replay's followed rings
-  // (o.semantic: their tone 'strength' is good, 'review' an error); o.tone 'caution' turns an error amber.
+  // The colour language of the rings (semanticPalette): a strength good (teal), anything to improve an error (red; amber
+  // when the goal replay's tone is 'caution'), whatever the element says of itself ('semantic') first.
   let semPal = null;
   const sem = () => semPal || (semPal = o.semanticPalette || semanticPalette(colour('A'), colour('B')));
-  const semOf = e => typeof e.semantic === 'string' ? e.semantic : o.semantic && e.type === 'focus' ? (e.tone === 'strength' ? 'good' : 'error') : null;
+  const semOf = e => typeof e.semantic === 'string' ? e.semantic : e.type === 'focus' ? (e.tone === 'strength' ? 'good' : 'error') : null;
   const semRing = s => s === 'good' ? {colour: sem().good, glyph: '\u2713', fallback: sem().goodFallback}
     : s === 'error' ? (o.tone === 'caution' ? {colour: sem().caution, glyph: '!', fallback: sem().cautionFallback} : {colour: sem().error, glyph: '!', fallback: sem().errorFallback})
     : s === 'caution' ? {colour: sem().caution, glyph: '!', fallback: sem().cautionFallback}
@@ -857,62 +1489,218 @@ function paint(pen, spec, o) {
   const allowed = type => { const t = TIER_ELEMENTS[type] || BALL_TIERS[type] || GOAL_TIERS[type]; return !t || (gate ? t.includes(gate) : !V2_TYPES.has(type) || t.includes('image')); };
   const v2spec = els.some(e => e.type === 'focus' || e.type === 'support'), used = {};
   const haloDash = pal.reviewFallback ? [o.line * 1.6, o.line * 1.2] : null;
+  const placed = e => at(e.id) || (isNum(e.x) && isNum(e.y) ? [e.x, e.y] : null);
   const marker = (id, x, y, faint) => {
     // A player's marker on a diagram (the 'player' element's look): the people a v2 annotation is about carry it.
     pen.circle(x, y, o.radius, {fill: colour(teamOf(id)), fillOpacity: faint ? .5 : undefined, stroke: TOKENS.halo, width: o.line * .5});
-    pen.text(x, y - o.radius * 1.85 - o.font * .2, label(id), {size: o.font * .75, halo: TOKENS.halo});
+    pen.text(x, y - o.radius * 1.85 - o.font * .2, label(id), {size: o.font * .68, halo: TOKENS.halo});
   };
-  const placed = e => at(e.id) || (isNum(e.x) && isNum(e.y) ? [e.x, e.y] : null);
+
+  // ---------- over the video: rings, ribbons, soft areas, pills (the telestration above) ----------
+  const rings = new Map(), queue = [];
+  const RANK = {focus: 3, support: 2, player: 1};
+  if (video) {
+    // the ring of each person drawn (the strongest element naming him: a focus over a support over a player), worked out
+    // first: lines stop at the rings' edges and the labels keep clear of them
+    const kinds = new Map(), counts = {};
+    for (const e of els) {
+      if (!RANK[e.type] || typeof e.id !== 'string' || !allowed(e.type) || (e.type === 'support' && !st.support)) continue;
+      if (ELEMENT_BUDGET[e.type]) { counts[e.type] = (counts[e.type] || 0) + 1; if (counts[e.type] > ELEMENT_BUDGET[e.type]) continue; }
+      const prev = kinds.get(e.id);
+      if (!prev || RANK[e.type] > RANK[prev.type]) kinds.set(e.id, e);
+    }
+    for (const [id, e] of kinds) {
+      const p = placed(e);
+      if (!p) continue;
+      const box = boxOf(e), main = e.type === 'focus' && !e.secondary, rM = TELE.ringM * ss * (main ? 1 : .86), foot = P(p[0], p[1]);
+      // the ring centred where the feet meet the grass (footOf), not where a loose box ends
+      const fy = typeof o.feet === 'function' && box ? o.feet(id, box) : null;
+      if (isNum(fy)) foot[1] = fy;
+      rings.set(id, {g: scaledRing(ringGeometry(foot, box, T.G, rM, 16 * T.u * ss), .78 + .22 * grown), box, e});
+    }
+  }
+  const gapOf = r => r.box ? Math.max(r.box[2] * .42, r.g.rx * .28) : r.g.rx * .34;
+  const avoid = [];
+  if (video) { for (const b of o.people || []) avoid.push([b[0] + b[2] / 2, b[1] + b[3]]); for (const [, r] of rings) avoid.push([r.g.cx, r.g.cy]); }
+  const lineOpts = () => ({u: T.u, t: T.t, a: A, G: T.G, progress: prog, avoid});
+  const areaOpts = () => ({u: T.u, t: T.t, a: A * (.35 + .65 * grown), frameArea: o.bounds ? (o.bounds[2] - o.bounds[0]) * (o.bounds[3] - o.bounds[1]) : null});
+  const inside = (r, p, k) => { const dx = (p[0] - r.g.cx) / Math.max(1e-6, r.g.rx), dy = (p[1] - r.g.cy) / Math.max(1e-6, r.g.ry); return dx * dx + dy * dy < k * k; };
+  const edgeOf = (r, a, b) => {
+    // a's point moved out to the edge of the ring r, towards b (a line between two players starts and ends at their rings)
+    const dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy);
+    if (d < 1e-6) return a;
+    const reach = ringReach(r.g, dx, dy) * 1.1;
+    return reach >= d * .45 ? a : [r.g.cx + dx / d * reach, r.g.cy + dy / d * reach];
+  };
+  const trimNear = (a, b, id) => {
+    const r = (id && rings.get(id)) || [...rings.values()].find(x => inside(x, a, 1.25));
+    return r ? edgeOf(r, a, b) : a;
+  };
+  const exitRing = (q, id) => {
+    // an observed path that ends at a player: it stops where it reaches his ring (the arrowhead is not under his feet)
+    const r = rings.get(id);
+    if (!r || q.length < 2 || !inside(r, q[q.length - 1], 1.15)) return q;
+    let k = q.length - 1;
+    while (k > 0 && inside(r, q[k], 1.15)) k--;
+    if (k === 0) return q;
+    const out = q.slice(0, k + 1), edge = edgeOf(r, [r.g.cx, r.g.cy], q[k]), dx = edge[0] - r.g.cx, dy = edge[1] - r.g.cy, d = Math.hypot(dx, dy) || 1;
+    out.push([edge[0] + dx / d * 4 * T.u, edge[1] + dy / d * 4 * T.u]);   // a little short of the ring: the arrowhead stays its own
+    return Math.hypot(out[out.length - 1][0] - out[0][0], out[out.length - 1][1] - out[0][1]) > 6 * T.u ? out : q;
+  };
+  const ringColour = id => { const r = rings.get(id); if (!r || r.e.type !== 'focus') return null; const s = semRing(semOf(r.e)); return s ? s.colour : null; };
+  // the pills: the reviewed player's placed first (prio 0), a second reviewed player (1), the other people named (2),
+  // then the tags (3)
+  const queueLabel = (id, r, extra, prio) => {
+    const name = label(id);
+    if (!name) return;
+    const box = r.box || [r.g.cx - r.g.rx * .6, r.g.cy - r.g.rx * 2.4, r.g.rx * 1.2, r.g.rx * 2.4];
+    queue.push({key: id, box, prio: isNum(prio) ? prio : 2, item: Object.assign({text: capital(readableLabel(name, true)), dot: colour(teamOf(id))}, extra || {})});
+  };
+  const tagAt = (key, text, p, c, small) => { if (p && text) queue.push({key, box: [p[0] - 2, p[1] - 2, 4, 4], prio: 3, point: true, small: !!small, item: {text: String(text), colour: c}}); };
+  const tagArea = (key, text, q, c) => {
+    if (!text || !q.length) return;
+    const xs = q.map(p => p[0]), ys = q.map(p => p[1]), x0 = Math.min(...xs), y0 = Math.min(...ys);
+    queue.push({key, box: [x0, y0, Math.max(...xs) - x0, Math.max(...ys) - y0], prio: 3, area: true, item: {text: capital(text), colour: c}});
+  };
+  const tele = e => {
+    const t = e.type;
+    if (RANK[t]) {
+      const r = rings.get(e.id);
+      if (!r || r.e !== e) return;
+      if (gate === 'image') {
+        // the image tier (no registration good enough for the pitch): the box outlined thinly, nothing on the ground
+        if (!r.box) return;
+        const s = t === 'focus' ? semRing(semOf(e)) : null, c = t === 'focus' ? (s ? s.colour : pal.review) : t === 'player' ? colour(e.team || teamOf(e.id)) : '#ffffff', pad = 2 * T.u, b = r.box;
+        const w = (t === 'focus' ? 1.8 : 1.2) * T.u * T.t, a = A * (t === 'focus' ? .95 : .7);
+        pen.rect(b[0] - pad, b[1] - pad, b[2] + 2 * pad, b[3] + 2 * pad, {stroke: '#000000', strokeOpacity: .3 * A, width: w + 2 * T.u * T.t});
+        pen.rect(b[0] - pad, b[1] - pad, b[2] + 2 * pad, b[3] + 2 * pad, {stroke: c, strokeOpacity: a, width: w});
+        if (t === 'focus' && e.label !== false && st.labels) queueLabel(e.id, r, {glyph: s ? s.glyph : null, glyphColour: c}, e.secondary ? 1 : 0);
+        else if (t === 'player' && e.emphasis && st.labels) queueLabel(e.id, r, null);
+        return;
+      }
+      const ring = {u: T.u, t: T.t, a: A * (.3 + .7 * grown), keyed: !!o.keyed, gap: gapOf(r)};
+      if (t === 'focus') {
+        const s = semRing(semOf(e)), c = s ? s.colour : pal.review;
+        teleRing(pen, r.g, c, {...ring, kind: e.secondary ? 'player' : 'focus'});
+        if (e.label !== false && st.labels) queueLabel(e.id, r, {glyph: s ? s.glyph : null, glyphColour: c}, e.secondary ? 1 : 0);
+      } else if (t === 'support') teleRing(pen, r.g, '#ffffff', {...ring, kind: 'support'});
+      else {
+        const observed = !e.kind || e.kind === 'O';
+        teleRing(pen, r.g, colour(e.team || teamOf(e.id)), {...ring, a: ring.a * (observed ? 1 : .6), kind: 'player'});
+        if (e.emphasis && st.labels) queueLabel(e.id, r, null);
+      }
+    } else if (t === 'relation') {
+      if (!st.lines) return;
+      const a = endpoint(e.a, e.pa), b = endpoint(e.b, e.pb);
+      if (!a || !b) return;
+      const lane = e.semantic === 'lane', press = e.semantic === 'pressure';
+      const s = lane ? {colour: sem().lane, width: 1.9, alpha: .92} : press ? {colour: sem().caution, width: 1.8, alpha: .88} : {colour: '#ffffff', width: 1.5, alpha: .55};
+      const done = telePath(pen, [trimNear(a, b, e.a), trimNear(b, a, e.b)], {...s, dash: e.ok === false, dashScale: .55, smooth: false}, lineOpts());
+      if (done && e.text && st.measures) tagAt('m:' + e.a + '|' + e.b, plainLabels(e.text, labels), done.mid, TOKENS.text, true);
+    } else if (t === 'arrow' && Array.isArray(e.points)) {
+      if (!st.lines) return;
+      const q = exitRing(e.points.map(pt).filter(Boolean), e.id);
+      if (q.length >= 2) telePath(pen, q, {colour: ringColour(e.id) || colour(teamOf(e.id)), width: 2.4, alpha: .95, head: true, fade: true}, lineOpts());
+    } else if (t === 'ballPath' && Array.isArray(e.points)) {
+      if (!st.lines) return;
+      const q = e.points.map(pt).filter(Boolean);
+      if (q.length >= 2) telePath(pen, q, {colour: BALL_LIGHT, width: 1.6, alpha: .82, fade: true}, lineOpts());
+    } else if (t === 'passLine') {
+      if (!st.lines) return;
+      const a = pt(e.from), b = pt(e.to);
+      if (!a || !b) return;
+      const option = !!e.suggested;
+      const done = telePath(pen, [trimNear(a, b), trimNear(b, a)], {colour: option ? pal.zone : sem().lane, width: 2.1, alpha: .95, dash: option, head: true, curve: option ? .1 : .05}, lineOpts());
+      if (done && option && e.label && st.labels) tagAt('p:' + e.from + e.to, e.label === 'option' ? 'Pass option' : capital(e.label), done.mid, pal.zone, true);
+    } else if (t === 'moveArrow') {
+      if (!st.lines) return;
+      const a = pt(e.from), b = pt(e.to);
+      if (a && b) telePath(pen, [trimNear(a, b), b], {colour: pal.zone, width: 2.3, alpha: .95, dash: true, head: true, curve: .12}, lineOpts());
+    } else if (t === 'defLine' && Array.isArray(e.points)) {
+      if (!st.lines) return;
+      const q = e.points.map(pt).filter(Boolean);
+      if (q.length >= 2) telePath(pen, q, {colour: TOKENS.text, width: 1.5, alpha: .62, dash: true, smooth: q.length > 2}, lineOpts());
+    } else if (t === 'unit' && Array.isArray(e.ids)) {
+      if (!st.lines) return;
+      const q = alongAxis(e.ids.map(at).filter(Boolean)).map(p => P(p[0], p[1]));
+      if (q.length >= 2) telePath(pen, q, {colour: colour(teamOf(e.ids[0])), width: 1.8, alpha: .85, smooth: q.length > 2}, lineOpts());
+    } else if (t === 'measure' || t === 'bracket') {
+      // a measurement the finding is about (v1/v2 reports): a thin line with its ends marked and its value
+      const a = pt(e.a), b = pt(e.b);
+      if (!a || !b) return;
+      telePath(pen, [a, b], {colour: TOKENS.text, width: 1.4, alpha: .85, smooth: false}, lineOpts());
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / len, ny = (b[0] - a[0]) / len, tick = 5 * T.u * ss;
+      for (const p of [a, b]) pen.poly([[p[0] - nx * tick, p[1] - ny * tick], [p[0] + nx * tick, p[1] + ny * tick]], {stroke: TOKENS.text, strokeOpacity: .85 * A, width: 1.4 * T.u * T.t});
+      if (e.text) tagAt('m:' + e.text, plainLabels(e.text, labels), [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], TOKENS.text, true);
+    } else if ((t === 'channel' || t === 'zone') && Array.isArray(e.polygon)) {
+      if (!st.areas) return;
+      const q = e.polygon.map(pt).filter(Boolean);
+      if (q.length < 3) return;
+      if (t === 'zone') { teleArea(pen, q, tone(e.style), 'observed', areaOpts()); return; }
+      const c = e.semantic === 'space' ? sem().good : e.semantic === 'exposed' ? sem().caution : pal.review;
+      teleArea(pen, q, c, e.semantic === 'exposed' ? 'exposed' : 'observed', areaOpts());
+    } else if (t === 'suggestedZone' && Array.isArray(e.polygon)) {
+      if (!st.areas) return;
+      const q = e.polygon.map(pt).filter(Boolean);
+      if (q.length >= 3 && e.kind === 'point') {
+        // a suggested spot: a small dashed ring on the pitch
+        const c0 = centroid(q), g = ringGeometry(c0, null, T.G, 1.3 * ss, 14 * T.u * ss), dash = [6 * T.u * ts, 5 * T.u * ts];
+        pen.poly(g.pts, {close: true, fill: pal.zone, fillOpacity: .1 * A, stroke: '#000000', strokeOpacity: .25 * A, width: 3.2 * T.u * ts});
+        pen.poly(g.pts, {close: true, stroke: pal.zone, strokeOpacity: .92 * A, width: 1.7 * T.u * ts, dash});
+        if (st.labels) tagArea('z:' + (e.alternative || 'point'), e.label || 'suggested position', g.pts, pal.zone);
+      } else if (q.length >= 3) {
+        const sm = teleArea(pen, q, pal.zone, 'suggested', areaOpts());
+        if (st.labels) tagArea('z:' + (e.alternative || 'zone'), e.label || 'suggested area', sm, pal.zone);
+      }
+      for (const adj of o.adjustments || []) {
+        if (!adj || (adj.alternative && adj.alternative !== e.alternative)) continue;
+        const qa = (Array.isArray(adj.polygon) ? adj.polygon : []).map(pt).filter(Boolean);
+        if (qa.length < 3) continue;
+        const sm = teleArea(pen, qa, '#ffffff', 'coach', areaOpts());
+        if (st.labels) tagArea('c:' + (adj.label || ''), adj.label || 'coach’s area', sm, '#ffffff');
+      }
+    } else if (t === 'runMark' && isNum(e.x) && isNum(e.y)) {
+      if (!st.lines) return;
+      const [x, y] = P(e.x, e.y), r = 3.2 * T.u * ss;
+      pen.circle(x, y, r + 1.3 * T.u, {fill: '#000000', fillOpacity: .35 * A});
+      pen.circle(x, y, r, {fill: sem().good, fillOpacity: .95 * A});
+      if (e.label && st.labels && st.measures) tagAt('r:' + Math.round(x) + ',' + Math.round(y), capital(e.label), [x, y], TOKENS.text, true);
+    } else if (t === 'ball' && isNum(e.x) && isNum(e.y)) {
+      // the ball: a thin light ring around it, in front of everything (never a disc over the ball)
+      const [x, y] = P(e.x, e.y), r = 7 * T.u * ss;
+      front.circle(x, y, r, {stroke: '#000000', strokeOpacity: .4 * A, width: 3 * T.u * ts});
+      front.circle(x, y, r, {stroke: BALL_LIGHT, strokeOpacity: .95 * A, width: 1.5 * T.u * ts});
+    } else if (t === 'caption' && typeof e.text === 'string' && e.text) {
+      caption(e);
+    } else if (t === 'label' && pt(e.at) && e.text) {
+      const [x, y] = pt(e.at);
+      front.text(x, y, plainLabels(e.text, labels), {size: TELE.font * T.u * ss * .85, halo: TOKENS.halo, fill: TOKENS.text, opacity: A});
+    }
+  };
+
+  // ---------- the top-down drawings (the board, the report's diagrams) ----------
   const focus = e => {
-    // The player being reviewed (or praised): the review colour around the feet (world, pinned), around the box
-    // (image), or as a ring around the marker (diagram, board). A white fallback outline gets a dashed dark halo.
+    // The player being reviewed (or praised): a thin ring in the moment's colour around the marker, softly filled, with
+    // its glyph (a tick for good, '!' for an error). A colour too close to a team colour gets a white inner line.
     const p = placed(e);
     if (!p) return;
-    // a goal review's ring (semRing): good teal or error red-amber / amber, a glyph by the label, a white inner line
-    // when the colour is a fallback (too close to a team colour)
-    const ring = semRing(semOf(e)), dash = ring ? null : haloDash, name = (ring ? ring.glyph + ' ' : '') + label(e.id);
-    const [x, y] = P(p[0], p[1]), c = ring ? ring.colour : pal.review, w = e.secondary ? .7 : 1, inner = {stroke: '#ffffff', strokeOpacity: .85, width: o.line * .55};
-    if (video) {
-      const box = boxOf(e);
-      if (gate === 'image' && box) {
-        const pad = o.line * 2, r = [box[0] - pad, box[1] - pad, box[2] + 2 * pad, box[3] + 2 * pad];
-        pen.rect(r[0], r[1], r[2], r[3], {stroke: pal.halo, width: o.line * 3.2 * w, dash});
-        pen.rect(r[0], r[1], r[2], r[3], {stroke: c, width: o.line * 1.6 * w});
-        if (ring && ring.fallback) pen.rect(r[0] + o.line * 1.4, r[1] + o.line * 1.4, r[2] - o.line * 2.8, r[3] - o.line * 2.8, inner);
-        if (e.label !== false) pen.text(r[0] + r[2] / 2, r[1] - o.font * .45, name, {size: o.font, fill: c, halo: TOKENS.halo});
-      } else {
-        const rx = box ? Math.max(box[2] * .85, o.radius * .7) : o.radius * 1.1, ry = rx * .34;
-        pen.ellipse(x, y, rx, ry, {stroke: pal.halo, width: o.line * 3.4 * w, dash});
-        pen.ellipse(x, y, rx, ry, {stroke: c, width: o.line * 1.8 * w});
-        if (ring && ring.fallback) pen.ellipse(x, y, rx * .8, ry * .66, inner);
-        if (e.label !== false) pen.text(x, (box ? box[1] : y - o.radius * 3.4) - o.font * .45, name, {size: o.font, fill: c, halo: TOKENS.halo});
-      }
-      return;
-    }
+    const ring = semRing(semOf(e)), dash = ring ? null : haloDash;
+    const [x, y] = P(p[0], p[1]), c = ring ? ring.colour : pal.review, w = (e.secondary ? .7 : 1) * ts, inner = {stroke: '#ffffff', strokeOpacity: .85 * A, width: o.line * .45 * ts};
     if (o.players) marker(e.id, x, y, false);
-    const r = o.radius * (o.players ? 1.6 : 1.95);
-    pen.circle(x, y, r, {stroke: pal.halo, width: o.line * 2.2 * w, dash});
-    pen.circle(x, y, r, {stroke: c, width: o.line * 1.1 * w});
-    if (ring && ring.fallback) pen.circle(x, y, r * .78, {...inner, width: o.line * .45});
-    if (ring) pen.text(x + r * .8, y - r * .8, ring.glyph, {size: o.font * .72, fill: c, halo: TOKENS.halo, anchor: 'start'});
+    const r = o.radius * (o.players ? 1.6 : 1.95) * ss;
+    pen.circle(x, y, r, {fill: c, fillOpacity: .14 * A, stroke: pal.halo, strokeOpacity: .7 * A, width: o.line * 1.5 * w, dash});
+    pen.circle(x, y, r, {stroke: c, strokeOpacity: A, width: o.line * .8 * w});
+    if (ring && ring.fallback) pen.circle(x, y, r * .78, {...inner, width: o.line * .4 * ts});
+    if (ring) pen.text(x + r * .8, y - r * .8, ring.glyph, {size: o.font * .62, fill: c, halo: TOKENS.halo, anchor: 'start', opacity: A});
   };
   const support = e => {
     // A teammate or opponent the annotation relies on: a subtle white mark, never the review colour.
+    if (!st.support) return;
     const p = placed(e);
     if (!p) return;
     const [x, y] = P(p[0], p[1]);
-    if (video) {
-      const box = boxOf(e);
-      if (gate === 'image' && box) pen.rect(box[0] - o.line, box[1] - o.line, box[2] + 2 * o.line, box[3] + 2 * o.line, {stroke: '#ffffff', strokeOpacity: .7, width: o.line * .9});
-      else {
-        const rx = box ? Math.max(box[2] * .75, o.radius * .6) : o.radius, ry = rx * .32;
-        pen.ellipse(x, y, rx, ry, {stroke: pal.halo, width: o.line * 2});
-        pen.ellipse(x, y, rx, ry, {stroke: '#ffffff', strokeOpacity: .8, width: o.line * .9, dash: [o.line * 2, o.line * 1.4]});
-      }
-      return;
-    }
     if (o.players) marker(e.id, x, y, false);
-    pen.circle(x, y, o.radius * 1.45, {stroke: '#ffffff', strokeOpacity: .75, width: o.line * .55, dash: [o.line * 1.4, o.line * 1.1]});
+    pen.circle(x, y, o.radius * 1.45 * ss, {stroke: '#ffffff', strokeOpacity: .7 * A, width: o.line * .45 * ts, dash: [o.line * 1.4, o.line * 1.1]});
   };
   const endpoint = (id, p) => {
     if (Array.isArray(p) && isNum(p[0]) && isNum(p[1])) return P(p[0], p[1]);
@@ -922,26 +1710,31 @@ function paint(pen, spec, o) {
     return q ? P(q[0], q[1]) : null;
   };
   const relation = e => {
-    // A relationship that mattered (cover, gap, channel, pressure, behind the ball): a subtle white line, dashed when
-    // the relation was missing, with its short value.
+    // A relationship that mattered (cover, gap, channel, pressure, behind the ball): a thin light line, dashed when the
+    // relation was missing, with its short value.
+    if (!st.lines) return;
     const a = endpoint(e.a, e.pa), b = endpoint(e.b, e.pb);
     if (!a || !b) return;
     // a goal review's passing lane: a thin highlighted line; its nearest opponent: a thin amber line
     const lane = e.semantic === 'lane', press = e.semantic === 'pressure', gap = e.ok === false ? [o.line * 2.2, o.line * 1.8] : null;
-    pen.poly([a, b], {stroke: pal.halo, strokeOpacity: .5, width: o.line * (lane || press ? 1.6 : 1.8)});
-    pen.poly([a, b], lane ? {stroke: sem().lane, strokeOpacity: .95, width: o.line * .75, dash: gap} : press ? {stroke: sem().caution, strokeOpacity: .85, width: o.line * .75, dash: gap}
-      : {stroke: pal.relation, strokeOpacity: pal.relationOpacity, width: o.line * .9, dash: gap});
+    pen.poly([a, b], {stroke: pal.halo, strokeOpacity: .35 * A, width: o.line * 1.3 * ts});
+    pen.poly([a, b], lane ? {stroke: sem().lane, strokeOpacity: .95 * A, width: o.line * .6 * ts, dash: gap} : press ? {stroke: sem().caution, strokeOpacity: .85 * A, width: o.line * .6 * ts, dash: gap}
+      : {stroke: pal.relation, strokeOpacity: pal.relationOpacity * A, width: o.line * .7 * ts, dash: gap});
     if (e.text) {
       const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / len * o.font * .9, ny = (b[0] - a[0]) / len * o.font * .9, mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
-      const shown = plainLabels(e.text, labels), [x, y] = freeSpot([[mx + nx, my + ny + o.font * .25, 'middle'], [mx - nx, my - ny + o.font * .25, 'middle']], shown, o.font * .72);
-      pen.text(x, y, shown, {size: o.font * .72, fill: TOKENS.text, halo: TOKENS.halo});
+      const shown = plainLabels(e.text, labels), [x, y] = freeSpot([[mx + nx, my + ny + o.font * .25, 'middle'], [mx - nx, my - ny + o.font * .25, 'middle']], shown, o.font * .66);
+      pen.text(x, y, shown, {size: o.font * .66, fill: TOKENS.text, halo: TOKENS.halo, opacity: A});
     }
   };
   const arrowLine = (q, c, dashed) => {
-    const [x1, y1] = q[q.length - 1], [x0, y0] = q[q.length - 2], ang = Math.atan2(y1 - y0, x1 - x0), h = o.font * .75;
-    pen.poly(q, {...halo, width: o.line * 2.6});
-    pen.poly(q, {stroke: c, width: o.line * 1.3, dash: dashed ? [o.line * 2.4, o.line * 1.8] : null});
-    pen.poly([[x1, y1], [x1 - h * Math.cos(ang - .45), y1 - h * Math.sin(ang - .45)], [x1 - h * Math.cos(ang + .45), y1 - h * Math.sin(ang + .45)]], {close: true, fill: c, stroke: TOKENS.halo, width: o.line * .5});
+    // a thin line with a small notched head (the board's and the diagrams' movement and passes)
+    if (!st.lines) return;
+    const [x1, y1] = q[q.length - 1], [x0, y0] = q[q.length - 2], ang = Math.atan2(y1 - y0, x1 - x0), h = o.font * .55 * ss, ux = Math.cos(ang), uy = Math.sin(ang), hw = h * .46;
+    const head = [[x1, y1], [x1 - ux * h - uy * hw, y1 - uy * h + ux * hw], [x1 - ux * h * .7, y1 - uy * h * .7], [x1 - ux * h + uy * hw, y1 - uy * h - ux * hw]];
+    const shaft = q.slice(0, -1).concat([[x1 - ux * h * .6, y1 - uy * h * .6]]);
+    pen.poly(shaft, {...halo, strokeOpacity: .5 * A, width: o.line * 1.8 * ts});
+    pen.poly(shaft, {stroke: c, strokeOpacity: A, width: o.line * .95 * ts, dash: dashed ? [o.line * 2.4, o.line * 1.8] : null});
+    pen.poly(head, {close: true, fill: c, fillOpacity: A, stroke: TOKENS.halo, strokeOpacity: .6 * A, width: o.line * .4});
   };
   // Labels of areas and relations stand where they hide the fewest players: of a few candidate spots, the one farthest
   // from every drawn marker and earlier label (in the preview of the example report the area's label above the area sat on
@@ -967,43 +1760,44 @@ function paint(pen, spec, o) {
     return best;
   };
   const zoneLabel = (text, q, c) => {
-    if (!text) return;
+    if (!text || !st.labels) return;
     const xs = q.map(p => p[0]), ys = q.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    const size = o.font * .66, shown = plainLabels(text, labels);
+    const size = o.font * .6, shown = plainLabels(text, labels);
     const [x, y, anchor] = freeSpot([[cx, y0 - size * .6, 'middle'], [cx, y1 + size * 1.25, 'middle'], [x0 - size * .5, cy + size * .35, 'end'], [x1 + size * .5, cy + size * .35, 'start']], shown, size);
-    pen.text(x, y, shown, {size, fill: c, halo: TOKENS.halo, anchor});
+    pen.text(x, y, shown, {size, fill: c, halo: TOKENS.halo, anchor, opacity: A});
   };
   const area = (polygon, kind, c, heavy, text, solid) => {
-    // A suggested area (DESIGN 5.3): a dotted outline over a dark halo with a light hatch; a 'point' is a small dashed
-    // circle, never a dot. The coach's own area (solid) is a thin solid outline.
+    // A suggested area (DESIGN 5.3): a soft transparent shape with a dashed edge and its label; a 'point' is a small
+    // dashed circle, never a dot. The coach's own area (solid) is a thin solid outline.
+    if (!st.areas) return;
     const q = (Array.isArray(polygon) ? polygon : []).map(pt).filter(Boolean);
     if (q.length < 3) return;
     const [cx, cy] = centroid(q);
     if (solid) {
-      pen.poly(q, {close: true, stroke: pal.halo, width: o.line * 1.6});
-      pen.poly(q, {close: true, stroke: c, width: o.line * .7});
+      pen.poly(q, {close: true, stroke: pal.halo, strokeOpacity: .6 * A, width: o.line * 1.3 * ts});
+      pen.poly(q, {close: true, stroke: c, strokeOpacity: A, width: o.line * .6 * ts});
       zoneLabel(text, q, c);
       return;
     }
     if (kind === 'point') {
       const r = Math.max(o.radius * .8, ...q.map(p => Math.hypot(p[0] - cx, p[1] - cy)));
-      pen.circle(cx, cy, r, {stroke: pal.halo, width: o.line * 2.2 * heavy});
-      pen.circle(cx, cy, r, {stroke: c, width: o.line * 1.1, dash: [o.line * 1.8, o.line * 1.4]});
+      pen.circle(cx, cy, r, {fill: c, fillOpacity: .1 * A, stroke: pal.halo, strokeOpacity: .55 * A, width: o.line * 1.6 * heavy * ts});
+      pen.circle(cx, cy, r, {stroke: c, strokeOpacity: A, width: o.line * .8 * ts, dash: [o.line * 1.8, o.line * 1.4]});
       zoneLabel(text, [[cx - r, cy - r], [cx + r, cy + r]], c);
       return;
     }
-    for (const seg of hatch(q, o.line * 5)) pen.poly(seg, {stroke: c, strokeOpacity: .45, width: o.line * .55});
-    pen.poly(q, {close: true, stroke: pal.halo, width: o.line * 2.2 * heavy});
-    pen.poly(q, {close: true, fill: c, fillOpacity: .1, stroke: c, width: o.line * 1.1, dash: [o.line * .35, o.line * 1.35]});
-    zoneLabel(text, q, c);
+    const sm = q.length >= 4 ? chaikin(q, 2) : q;
+    pen.poly(sm, {close: true, fill: c, fillOpacity: .1 * A, stroke: pal.halo, strokeOpacity: .5 * A, width: o.line * 1.5 * heavy * ts});
+    pen.poly(sm, {close: true, stroke: c, strokeOpacity: .95 * A, width: o.line * .8 * ts, dash: [o.line * 1.6, o.line * 1.2]});
+    zoneLabel(text, sm, c);
   };
   const caption = e => {
     // The short caption inside the drawing (top-down diagrams and the evidence screenshot); a strength gets a check.
     const box = o.frame;
     if (!box || o.captions === false) return;
     const strong = els.some(x => x.type === 'focus' && x.tone === 'strength'), text = (strong ? '\u2713 ' : '') + plainLabels(e.text, labels);
-    const right = /right$/.test(e.anchor || ''), bottom = /^bottom/.test(e.anchor || ''), size = o.font * .8, pad = o.font * .6;
-    pen.text(right ? box[2] - pad : box[0] + pad, bottom ? box[3] - pad : box[1] + pad + size, text, {size, fill: TOKENS.text, halo: TOKENS.halo, anchor: right ? 'end' : 'start'});
+    const right = /right$/.test(e.anchor || ''), bottom = /^bottom/.test(e.anchor || ''), size = (video ? TELE.font * T.u * ss : o.font * .8), pad = size * .7;
+    front.text(right ? box[2] - pad : box[0] + pad, bottom ? box[3] - pad : box[1] + pad + size, text, {size, fill: TOKENS.text, halo: TOKENS.halo, anchor: right ? 'end' : 'start'});
   };
   const bracket = e => {
     // A team width or length as a bracket beside the team (soccer/coaching/render.py _bracket, the PDF's drawing): end
@@ -1031,7 +1825,7 @@ function paint(pen, spec, o) {
       if (side([cx, cy], nx, ny) > 0) { nx = -nx; ny = -ny; }   // outward: away from the team's centre
     }
     const tick = o.font * .45;
-    for (const s of [{...halo, width: o.line * 2.4}, {stroke: TOKENS.text, width: o.line}]) {
+    for (const s of [{...halo, strokeOpacity: .7 * A, width: o.line * 1.9 * ts}, {stroke: TOKENS.text, strokeOpacity: A, width: o.line * .8 * ts}]) {
       pen.poly([a, b], s);
       for (const p of [a, b]) pen.poly([p, [p[0] - nx * tick, p[1] - ny * tick]], s);
     }
@@ -1041,63 +1835,60 @@ function paint(pen, spec, o) {
       const near = ids.map(id => pt(at(id))).filter(Boolean).sort((q, r) => Math.abs(side(q, ux, uy) - side(p, ux, uy)) - Math.abs(side(r, ux, uy) - side(p, ux, uy)))[0];
       if (!near) continue;
       const from = [p[0] - nx * tick, p[1] - ny * tick], reach = (from[0] - near[0]) * nx + (from[1] - near[1]) * ny - o.radius * 1.4;
-      if (reach > o.line) pen.poly([from, [from[0] - nx * reach, from[1] - ny * reach]], {stroke: TOKENS.muted, width: o.line * .6, dash: [o.line * 1.6, o.line * 1.3]});
+      if (reach > o.line) pen.poly([from, [from[0] - nx * reach, from[1] - ny * reach]], {stroke: TOKENS.muted, strokeOpacity: A, width: o.line * .5 * ts, dash: [o.line * 1.6, o.line * 1.3]});
     }
     if (e.text) {
-      const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, across = Math.abs(nx) > .7, txt = plainLabels(e.text, labels), size = o.font * .85;
-      if (across) pen.text(mx + nx * o.font * .6, my + size * .35, txt, {size, halo: TOKENS.halo, anchor: nx > 0 ? 'start' : 'end'});
-      else pen.text(mx, my + (ny > 0 ? size * 1.15 : -size * .45), txt, {size, halo: TOKENS.halo});
+      const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, across = Math.abs(nx) > .7, txt = plainLabels(e.text, labels), size = o.font * .78;
+      if (across) pen.text(mx + nx * o.font * .6, my + size * .35, txt, {size, halo: TOKENS.halo, anchor: nx > 0 ? 'start' : 'end', opacity: A});
+      else pen.text(mx, my + (ny > 0 ? size * 1.15 : -size * .45), txt, {size, halo: TOKENS.halo, opacity: A});
     }
   };
   for (const type of ORDER) for (const e of els) {
     if (e.type !== type || !allowed(type)) continue;
     if (ELEMENT_BUDGET[type]) { used[type] = (used[type] || 0) + 1; if (used[type] > ELEMENT_BUDGET[type]) continue; }
-    if (type === 'band' && !video && isNum(e.from) && isNum(e.to)) {
+    if (video) { tele(e); continue; }
+    if (type === 'band' && isNum(e.from) && isNum(e.to)) {
+      if (!st.areas) continue;
       const c = tone(e.style), q = e.axis === 'y' ? [[0, e.from], [1, e.from], [1, e.to], [0, e.to]] : [[e.from, 0], [e.to, 0], [e.to, 1], [e.from, 1]];
-      pen.poly(q.map(p => P(p[0], p[1])), {close: true, fill: c, fillOpacity: .16, stroke: c, width: o.line * .7, dash: [o.line * 3, o.line * 2.5]});
+      pen.poly(q.map(p => P(p[0], p[1])), {close: true, fill: c, fillOpacity: .12 * A, stroke: c, strokeOpacity: .8 * A, width: o.line * .6 * ts, dash: [o.line * 3, o.line * 2.5]});
     } else if (type === 'zone' && Array.isArray(e.polygon)) {
+      if (!st.areas) continue;
       const q = e.polygon.map(pt).filter(Boolean), c = tone(e.style);
-      if (q.length >= 3) pen.poly(q, {close: true, fill: c, fillOpacity: .2, stroke: c, width: o.line * .8, dash: [o.line * 2.5, o.line * 2]});
+      if (q.length >= 3) pen.poly(q, {close: true, fill: c, fillOpacity: .14 * A, stroke: c, strokeOpacity: .8 * A, width: o.line * .7 * ts, dash: [o.line * 2.5, o.line * 2]});
     } else if (type === 'unit' && Array.isArray(e.ids)) {
+      if (!st.lines) continue;
       const q = alongAxis(e.ids.map(at).filter(Boolean)).map(p => P(p[0], p[1]));
-      if (q.length >= 2) { pen.poly(q, {...halo, width: o.line * 2.6}); pen.poly(q, {stroke: colour(teamOf(e.ids[0])), width: o.line * 1.4}); }
+      if (q.length >= 2) { pen.poly(q, {...halo, strokeOpacity: .55 * A, width: o.line * 1.9 * ts}); pen.poly(q, {stroke: colour(teamOf(e.ids[0])), strokeOpacity: A, width: o.line * 1.05 * ts}); }
     } else if ((type === 'measure' && e.bracket) || type === 'bracket') {
-      if (!video) bracket(e);
-      else {      // on the video a bracket sits where its ends say (render.py's video overlay): the line and its value
-        const a = pt(e.a), b = pt(e.b);
-        if (!a || !b) continue;
-        for (const s of [{...halo, width: o.line * 2.4}, {stroke: TOKENS.text, width: o.line}]) pen.poly([a, b], s);
-        if (e.text) pen.text((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - o.font * .3, plainLabels(e.text, labels), {size: o.font * .85, halo: TOKENS.halo});
-      }
+      bracket(e);
     } else if (type === 'measure') {
       const a = pt(e.a), b = pt(e.b);
       if (!a || !b) continue;
       const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / len, ny = (b[0] - a[0]) / len, tick = o.font * .45;
-      for (const s of [{...halo, width: o.line * 2.4}, {stroke: TOKENS.text, width: o.line}]) {
+      for (const s of [{...halo, strokeOpacity: .7 * A, width: o.line * 1.9 * ts}, {stroke: TOKENS.text, strokeOpacity: A, width: o.line * .8 * ts}]) {
         pen.poly([a, b], s);
         for (const p of [a, b]) pen.poly([[p[0] - nx * tick, p[1] - ny * tick], [p[0] + nx * tick, p[1] + ny * tick]], s);
       }
-      if (e.text) pen.text((a[0] + b[0]) / 2 + nx * o.font * .9, (a[1] + b[1]) / 2 + ny * o.font * .9 + o.font * .35, plainLabels(e.text, labels), {size: o.font * .85, halo: TOKENS.halo});
+      if (e.text) pen.text((a[0] + b[0]) / 2 + nx * o.font * .9, (a[1] + b[1]) / 2 + ny * o.font * .9 + o.font * .35, plainLabels(e.text, labels), {size: o.font * .78, halo: TOKENS.halo, opacity: A});
     } else if (type === 'arrow' && Array.isArray(e.points)) {
       const q = e.points.map(pt).filter(Boolean);
       if (q.length < 2) continue;
-      const c = colour(teamOf(e.id)), [x1, y1] = q[q.length - 1], [x0, y0] = q[q.length - 2], ang = Math.atan2(y1 - y0, x1 - x0), h = o.font * .75;
-      pen.poly(q, {...halo, width: o.line * 2.6}); pen.poly(q, {stroke: c, width: o.line * 1.3});
-      pen.poly([[x1, y1], [x1 - h * Math.cos(ang - .45), y1 - h * Math.sin(ang - .45)], [x1 - h * Math.cos(ang + .45), y1 - h * Math.sin(ang + .45)]], {close: true, fill: c, stroke: TOKENS.halo, width: o.line * .5});
+      arrowLine(q, colour(teamOf(e.id)), false);
     } else if (type === 'suggested' && isNum(e.x) && isNum(e.y)) {
-      const [x, y] = P(e.x, e.y), r = video ? o.radius * 1.2 : o.radius * 1.35;
-      pen.circle(x, y, r, {stroke: TOKENS.slate, width: o.line, dash: [o.line * 2, o.line * 1.6]});
-      pen.text(x, y - r - o.font * .35, e.label || 'COACHING ILLUSTRATION', {size: o.font * .62, fill: TOKENS.slate, halo: TOKENS.halo});
+      const [x, y] = P(e.x, e.y), r = o.radius * 1.35 * ss;
+      pen.circle(x, y, r, {stroke: TOKENS.slate, strokeOpacity: A, width: o.line * .8 * ts, dash: [o.line * 2, o.line * 1.6]});
+      if (st.labels) pen.text(x, y - r - o.font * .35, e.label || 'COACHING ILLUSTRATION', {size: o.font * .56, fill: TOKENS.slate, halo: TOKENS.halo, opacity: A});
     } else if (type === 'channel' && Array.isArray(e.polygon)) {
       // The area the finding is about (a vacated channel, a gap, the far side): the review colour, faint. A goal review's
       // exposed defensive space: a translucent amber region with a thin solid edge (seen, not suggested).
+      if (!st.areas) continue;
       const q = e.polygon.map(pt).filter(Boolean);
-      if (q.length >= 3 && e.semantic === 'space') pen.poly(q, {close: true, fill: sem().good, fillOpacity: .16, stroke: sem().good, strokeOpacity: .7, width: o.line * .7});
-      else if (q.length >= 3 && e.semantic === 'exposed') pen.poly(q, {close: true, fill: sem().caution, fillOpacity: .2, stroke: sem().caution, strokeOpacity: .8, width: o.line * .7});
-      else if (q.length >= 3) pen.poly(q, {close: true, fill: pal.review, fillOpacity: .12, stroke: pal.review, strokeOpacity: .75, width: o.line * .8, dash: [o.line * 2.5, o.line * 2]});
+      if (q.length >= 3 && e.semantic === 'space') pen.poly(q, {close: true, fill: sem().good, fillOpacity: .12 * A, stroke: sem().good, strokeOpacity: .65 * A, width: o.line * .55 * ts});
+      else if (q.length >= 3 && e.semantic === 'exposed') pen.poly(q, {close: true, fill: sem().caution, fillOpacity: .15 * A, stroke: sem().caution, strokeOpacity: .75 * A, width: o.line * .55 * ts});
+      else if (q.length >= 3) pen.poly(q, {close: true, fill: pal.review, fillOpacity: .1 * A, stroke: pal.review, strokeOpacity: .7 * A, width: o.line * .6 * ts, dash: [o.line * 2.5, o.line * 2]});
     } else if (type === 'suggestedZone' && Array.isArray(e.polygon)) {
       area(e.polygon, e.kind, pal.zone, pal.zoneFallback ? 1.6 : 1, e.label);
-      for (const adj of o.adjustments || []) if (adj && (!adj.alternative || adj.alternative === e.alternative)) area(adj.polygon, 'zone', '#ffffff', 1, adj.label || 'coach\u2019s area', true);
+      for (const adj of o.adjustments || []) if (adj && (!adj.alternative || adj.alternative === e.alternative)) area(adj.polygon, 'zone', '#ffffff', 1, adj.label || 'coach’s area', true);
     } else if (type === 'relation') {
       relation(e);
     } else if (type === 'moveArrow') {
@@ -1109,17 +1900,19 @@ function paint(pen, spec, o) {
       const a = pt(e.from), b = pt(e.to);
       if (a && b) {
         arrowLine([a, b], e.suggested ? pal.zone : sem().lane, !!e.suggested);
-        if (e.suggested && e.label) pen.text((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - o.font * .55, String(e.label), {size: o.font * .7, halo: TOKENS.halo, fill: TOKENS.text});
+        if (e.suggested && e.label && st.labels && st.lines) pen.text((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - o.font * .55, String(e.label), {size: o.font * .62, halo: TOKENS.halo, fill: TOKENS.text, opacity: A});
       }
     } else if (type === 'defLine' && Array.isArray(e.points)) {
       // the defensive line at the moment: a thin light polyline through the defenders (never assumed straight)
+      if (!st.lines) continue;
       const q = e.points.map(pt).filter(Boolean);
-      if (q.length >= 2) { pen.poly(q, {...halo, strokeOpacity: .6, width: o.line * 1.8}); pen.poly(q, {stroke: TOKENS.text, strokeOpacity: .75, width: o.line * .8, dash: [o.line * 2, o.line * 1.4]}); }
+      if (q.length >= 2) { pen.poly(q, {...halo, strokeOpacity: .45 * A, width: o.line * 1.5 * ts}); pen.poly(q, {stroke: TOKENS.text, strokeOpacity: .7 * A, width: o.line * .6 * ts, dash: [o.line * 2, o.line * 1.4]}); }
     } else if (type === 'runMark' && isNum(e.x) && isNum(e.y)) {
       // a run's start, where the runner was at the pass, the reception: small marks on the observed path
+      if (!st.lines) continue;
       const [x, y] = P(e.x, e.y);
-      pen.circle(x, y, o.radius * .32, {fill: sem().good, stroke: TOKENS.halo, width: o.line * .6});
-      if (e.label) pen.text(x, y - o.radius * .6 - o.font * .2, String(e.label), {size: o.font * .62, halo: TOKENS.halo, fill: TOKENS.text});
+      pen.circle(x, y, o.radius * .28 * ss, {fill: sem().good, fillOpacity: A, stroke: TOKENS.halo, width: o.line * .5});
+      if (e.label && st.labels) pen.text(x, y - o.radius * .55 - o.font * .2, String(e.label), {size: o.font * .56, halo: TOKENS.halo, fill: TOKENS.text, opacity: A});
     } else if (type === 'support') {
       support(e);
     } else if (type === 'focus') {
@@ -1128,32 +1921,56 @@ function paint(pen, spec, o) {
       caption(e);
     } else if (type === 'player' && isNum(e.x) && isNum(e.y)) {
       const p = at(e.id) || [e.x, e.y], [x, y] = P(p[0], p[1]), c = colour(e.team || teamOf(e.id)), observed = !e.kind || e.kind === 'O';
-      if (video) {
-        const box = boxOf(e), rx = box ? Math.max(box[2] * .75, o.radius * .6) : o.radius, ry = rx * .32;
-        pen.ellipse(x, y, rx, ry, {...halo, width: o.line * 2.2});
-        pen.ellipse(x, y, rx, ry, {stroke: c, width: o.line * (e.emphasis ? 1.4 : .9), dash: observed ? null : [o.line * 2, o.line * 1.6]});
-        if (e.emphasis) pen.text(x, (box ? box[1] : y - o.radius * 3.4) - o.font * .4, label(e.id), {size: o.font, fill: TOKENS.text, halo: TOKENS.halo});
-      } else if (o.players) {
+      if (o.players) {
         // In a v2 diagram the people the annotation is not about are drawn faint (DESIGN 5.5).
         pen.circle(x, y, o.radius, observed ? {fill: c, fillOpacity: v2spec && !e.emphasis ? .5 : undefined, stroke: TOKENS.halo, width: o.line * .5} : {stroke: c, width: o.line * .6, dash: [o.line * 1.5, o.line * 1.2]});
-        if (e.emphasis) pen.circle(x, y, o.radius * 1.65, {stroke: TOKENS.text, width: o.line * .7});
-        pen.text(x, y - o.radius * (e.emphasis ? 1.75 : 1.25) - o.font * .2, label(e.id), {size: o.font * .75, halo: TOKENS.halo});
+        if (e.emphasis) pen.circle(x, y, o.radius * 1.65, {stroke: TOKENS.text, strokeOpacity: .85 * A, width: o.line * .55 * ts});
+        pen.text(x, y - o.radius * (e.emphasis ? 1.75 : 1.25) - o.font * .2, label(e.id), {size: o.font * .68, halo: TOKENS.halo});
       } else if (e.emphasis) {
-        pen.circle(x, y, o.radius * 1.9, {stroke: TOKENS.text, width: o.line * .8});
+        pen.circle(x, y, o.radius * 1.9, {stroke: TOKENS.text, strokeOpacity: .85 * A, width: o.line * .6 * ts});
       }
     } else if (type === 'ballPath' && Array.isArray(e.points)) {
       // the ball's observed path: a thin solid light line over a faint dark halo
+      if (!st.lines) continue;
       const q = e.points.map(pt).filter(Boolean);
       if (q.length < 2) continue;
-      pen.poly(q, {stroke: TOKENS.halo, strokeOpacity: .55, width: o.line * 1.6});
-      pen.poly(q, {stroke: BALL_LIGHT, strokeOpacity: .9, width: o.line * .65});
+      pen.poly(q, {stroke: TOKENS.halo, strokeOpacity: .55 * A, width: o.line * 1.6 * ts});
+      pen.poly(q, {stroke: BALL_LIGHT, strokeOpacity: .9 * A, width: o.line * .65 * ts});
     } else if (type === 'ball' && isNum(e.x) && isNum(e.y)) {
       // the ball: a small light disc with a dark halo, above the players
       const [x, y] = P(e.x, e.y);
       pen.circle(x, y, o.radius * .45, {fill: BALL_LIGHT, stroke: TOKENS.halo, width: o.line * 1.1});
     } else if (type === 'label' && pt(e.at) && e.text) {
       const [x, y] = pt(e.at);
-      pen.text(x, y, plainLabels(e.text, labels), {size: o.font * .8, halo: TOKENS.halo, fill: TOKENS.text});
+      pen.text(x, y, plainLabels(e.text, labels), {size: o.font * .72, halo: TOKENS.halo, fill: TOKENS.text, opacity: A});
+    }
+  }
+
+  // ---------- the pills (over the video): placed last, clear of the people, the ball, the rings and each other ----------
+  if (video && queue.length) {
+    const F = TELE.font * T.u * ss, obstacles = [];
+    for (const b of o.people || []) obstacles.push([b[0], b[1], b[2], b[3], 1]);
+    for (const [, b] of boxes) { const q = boxPx(b); obstacles.push([q[0], q[1], q[2], q[3], 1]); }
+    for (const [, r] of rings) obstacles.push([r.g.cx - r.g.rx, r.g.cy - r.g.ry, 2 * r.g.rx, 2 * r.g.ry, .6]);
+    if (o.ballBox) { const b = o.ballBox, pad = Math.max(b[2], b[3]) + 5 * T.u; obstacles.push([b[0] - pad, b[1] - pad, b[2] + 2 * pad, b[3] + 2 * pad, 3]); }
+    for (const q of queue) q.size = pillSize(front, q.item, q.small ? F * .78 : F);
+    // at most TELE.pills names: the reviewed player, a second reviewed player, then the other people named nearest to
+    // them; the tags after
+    const named = queue.filter(q => (q.prio || 0) === 0), foot = q => [q.box[0] + q.box[2] / 2, q.box[1] + q.box[3]];
+    const near = q => named.length ? Math.min(...named.map(n => Math.hypot(foot(n)[0] - foot(q)[0], foot(n)[1] - foot(q)[1]))) : 0;
+    const others = queue.filter(q => q.prio === 1 || q.prio === 2).sort((a, b) => (a.prio - b.prio) || (near(a) - near(b))).slice(0, Math.max(0, TELE.pills - named.length));
+    queue.splice(0, queue.length, ...named.slice(0, TELE.pills), ...others, ...queue.filter(q => q.prio >= 3));
+    placeLabels(queue, {obstacles, bounds: o.bounds || [0, 0, 1e9, 1e9], state: o.labelState instanceof Map ? o.labelState : null, gap: 6 * T.u * ss});
+    const la = A * clamp01((prog - .3) / .7);
+    for (const q of queue) {
+      // a pill that had to stand away from its player keeps a thin leader to his head (or to the point it names)
+      const [x, y, w, h] = q.rect, b = q.box, ax = b[0] + b[2] / 2, ay = q.point ? b[1] + b[3] / 2 : b[1];
+      const px = Math.max(x, Math.min(x + w, ax)), py = Math.max(y, Math.min(y + h, ay));
+      if (!q.area && Math.hypot(px - ax, py - ay) > 22 * T.u * ss) {
+        front.poly([[px, py], [ax, ay]], {stroke: '#000000', strokeOpacity: .35 * la, width: 2.6 * T.u * ts});
+        front.poly([[px, py], [ax, ay]], {stroke: '#ffffff', strokeOpacity: .7 * la, width: 1.1 * T.u * ts});
+      }
+      drawPill(front, q.rect, q.item, q.small ? F * .78 : F, la);
     }
   }
 }
@@ -1201,7 +2018,7 @@ function svgDiagram(spec, colours, labels, opts) {
   pitchLines(pen, L, W, M);
   paint(pen, spec, {mode: 'pitch', toPx: (x, y) => [M + x * L, M + y * W], line: .35, font: 3.1, radius: 1.6, colours, labels: ls, players: true,
                     palette: op.palette, adjustments: op.adjustments, frame: strip ? [M, -strip - .9, M + L, M] : [M, M, M + L, M + W],
-                    bounds: [0, -strip, L + 2 * M, W + 2 * M]});
+                    bounds: [0, -strip, L + 2 * M, W + 2 * M], style: op.style});
   if (spec.attack === 'left' || spec.attack === 'right') {
     const y = W + 2 * M + 1.8, right = spec.attack === 'right';
     pen.text(L / 2 + M, y, `Team ${spec.team || ''} attacks ${right ? '→' : '←'}`.replace('  ', ' '), {size: 2.6, fill: TOKENS.muted, weight: 500});
@@ -1211,12 +2028,17 @@ function svgDiagram(spec, colours, labels, opts) {
 
 function svgOverlay(spec, colours, labels, opts) {
   // A VideoOverlaySpec over the screenshot: the SVG has the source video's pixel size, stretched over the image. opts:
-  // {palette, scale (lines, labels and markers this much heavier: a small thumbnail)}.
-  const W = spec.width, H = spec.height, ls = labels || new Map(), op = opts || {}, u = W / 640 * (isNum(op.scale) && op.scale > 0 ? op.scale : 1);
+  // {palette, scale (lines, labels and markers this much heavier: a small thumbnail)}. The report shows the frame about
+  // 960 px wide, so its TELE unit is the picture's width over 960 (no homography and no pixels to key here: the rings
+  // are ellipses sized by the boxes, open behind the body).
+  const W = spec.width, H = spec.height, ls = labels || new Map(), op = opts || {}, thumb = isNum(op.scale) && op.scale > 1, u = W / 960 * (isNum(op.scale) && op.scale > 0 ? op.scale : 1);
   const svg = svgRoot(`0 0 ${W} ${H}`, 'cr-overlay', 'Overlay'), pen = svgPen(svg);
   svg.setAttribute('preserveAspectRatio', 'none');
-  paint(pen, spec, {mode: 'video', toPx: (x, y) => [x, y], line: 1.6 * u, font: 13 * u, radius: 11 * u, colours, labels: ls, players: true,
-                    palette: op.palette, frame: [0, 0, W, H], bounds: [0, 0, W, H]});
+  // a thumbnail (scale > 1: about 150 px wide on the page) keeps its rings and lines and drops the pills, which no size
+  // could make readable there
+  const style = op.style || (thumb ? Object.assign({}, annotationStyle(), {labels: false}) : undefined);
+  paint(pen, spec, {mode: 'video', toPx: (x, y) => [x, y], line: 1.6 * u, font: TELE.font * u, radius: 16 * u, u, colours, labels: ls, players: true,
+                    palette: op.palette, frame: [0, 0, W, H], bounds: [0, 0, W, H], style});
   return svg;
 }
 
@@ -1238,13 +2060,48 @@ function drawBoard(ctx, g, spec, colours, state, labels, opts) {
   if (!spec || !Array.isArray(spec.elements)) return;
   const op = opts || {};
   paint(canvasPen(ctx), spec, {mode: 'pitch', toPx: g.toPx, ...boardScale(g), colours, labels: labels || new Map(), positions: boardPositions(state), players: false,
-                               palette: op.palette, adjustments: op.adjustments, captions: false, bounds: [0, 0, g.width, g.height], tone: op.tone, semantic: op.semantic});
+                               palette: op.palette, adjustments: op.adjustments, captions: false, bounds: [0, 0, g.width, g.height], tone: op.tone, semantic: op.semantic,
+                               style: op.style, fade: op.fade});
+}
+// The TELE unit of a picture drawn height pixels high, shown at display screen pixels per drawn pixel: a 1080-line
+// picture is 1, and a label never shrinks below TELE.minFont screen pixels.
+const teleUnit = (height, display) => Math.max((isNum(height) && height > 0 ? height : 1080) / 1080, isNum(display) && display > 0 ? TELE.minFont / (TELE.font * display) : 0);
+function boxesPx(list, W, H) {
+  // normalized boxes (a Map's values or an array) as drawn boxes
+  const out = [];
+  for (const b of list instanceof Map ? list.values() : Array.isArray(list) ? list : []) if (Array.isArray(b) && b.length === 4 && b.every(isNum)) out.push([b[0] * W, b[1] * H, b[2] * W, b[3] * H]);
+  return out;
+}
+function videoGround(op, W, H) {
+  // the frame's homography for a canvas W x H: op.H maps pitch metres to the source's pixels (op.source: [w, h], the
+  // source's size; by default the canvas is the source's size)
+  const src = Array.isArray(op.source) && op.source.length === 2 && op.source.every(v => isNum(v) && v > 0) ? op.source : [W, H];
+  return groundOf(op.H, W / src[0], H / src[1]);
 }
 function drawVideo(ctx, spec, width, height, colours, labels, opts) {
+  // A key frame's whole annotation over the video canvas (width x height drawn px). opts (all optional; the page gives
+  // them, the tests and the static demo may not): palette, tone, semantic (a goal replay's colour language); H, source
+  // (the frame's homography and the source's size: rings and lines in the pitch's perspective); video (the element:
+  // its pixels key the people out of the ground layer); people (normalized boxes of everyone in the frame: the cut,
+  // the labels' obstacles); live (Map id -> normalized box: the followed people's smoothed boxes, which the rings
+  // follow); ball (the frame's ball box, normalized); display (screen px per drawn px); labelState (Map, kept by the
+  // caller); progress (0..1: the drawing grows in); fade; style.
   if (!validOverlay(spec)) return;
-  const s = width / spec.width, sy = height / spec.height, u = spec.width / 640 * s, op = opts || {};
-  paint(canvasPen(ctx), spec, {mode: 'video', toPx: (x, y) => [x * s, y * sy], box: b => [b[0] * s, b[1] * sy, b[2] * s, b[3] * sy], line: 1.6 * u, font: 13 * u, radius: 11 * u,
-                               colours, labels: labels || new Map(), players: true, palette: op.palette, captions: false, bounds: [0, 0, width, height], tone: op.tone, semantic: op.semantic});
+  const s = width / spec.width, sy = height / spec.height, op = opts || {}, st = op.style || annotationStyle(), u = teleUnit(height, op.display);
+  const positions = new Map(), boxes = new Map();
+  if (op.live instanceof Map) for (const [id, b] of op.live) {
+    if (!Array.isArray(b) || b.length !== 4 || !b.every(isNum)) continue;
+    const px = [b[0] * width / s, b[1] * height / sy, b[2] * width / s, b[3] * height / sy];
+    boxes.set(id, px); positions.set(id, [px[0] + px[2] / 2, px[1] + px[3]]);
+  }
+  const people = boxesPx(op.people, width, height), ball = boxesPx(op.ball ? [op.ball] : [], width, height)[0] || null;
+  const layer = groundLayer(ctx, width, height, {video: op.video, style: st, occluders: ball ? people.concat([ball]) : people});
+  paint(layer.pen, spec, {mode: 'video', toPx: (x, y) => [x * s, y * sy], box: b => [b[0] * s, b[1] * sy, b[2] * s, b[3] * sy], line: 1.6 * u, font: TELE.font * u, radius: 16 * u, u,
+                          colours, labels: labels || new Map(), players: true, palette: op.palette, captions: false, bounds: [0, 0, width, height], tone: op.tone, semantic: op.semantic,
+                          positions: positions.size ? positions : null, boxes: boxes.size ? boxes : null, people, ballBox: ball, G: videoGround(op, width, height), keyed: layer.keyed,
+                          front: layer.front, labelState: op.labelState, progress: op.progress, fade: op.fade, style: st,
+                          feet: layer.frame ? (id, box) => footOf(layer.frame, id, box, op.labelState) : null});
+  layer.finish();
 }
 
 // ---------- the annotation while a moment replays (DESIGN 5.6) ----------
@@ -1276,24 +2133,71 @@ function followSpec(follow) {
                    (f.focus || []).map(x => ({type: 'focus', id: x.id, tone: x.tone, secondary: x.secondary, label: true, semantic: x.semantic})));
 }
 function drawFollow(ctx, follow, o) {
-  // o.mode 'video': o.people (Map id -> the frame's normalized box), o.width, o.height, o.tier;
+  // o.mode 'video': o.people (Map id -> the frame's normalized box of each person followed: smoothPeople's), o.width,
+  // o.height, o.tier, and as drawVideo: o.all (everyone in the frame), o.H, o.source, o.video, o.ball, o.display,
+  // o.labelState, o.fade, o.style;
   // o.mode 'board': o.g (board geometry), o.state (the board's drawn markers). Plus colours, labels, palette.
   if (!follow) return;
   const elements = followSpec(follow);
   if (!elements.length) return;
   if (o.mode === 'board') {
     paint(canvasPen(ctx), {elements}, {mode: 'pitch', toPx: o.g.toPx, ...boardScale(o.g), colours: o.colours, labels: o.labels || new Map(),
-                                       positions: boardPositions(o.state), players: false, palette: o.palette, captions: false, tone: o.tone, semantic: o.semantic});
+                                       positions: boardPositions(o.state), players: false, palette: o.palette, captions: false, tone: o.tone, semantic: o.semantic,
+                                       style: o.style, fade: o.fade});
     return;
   }
-  const W = o.width, H = o.height, u = W / 640, positions = new Map(), boxes = new Map();
+  const W = o.width, H = o.height, st = o.style || annotationStyle(), u = teleUnit(H, o.display), positions = new Map(), boxes = new Map();
   for (const [id, b] of o.people || []) {
     if (!Array.isArray(b) || b.length !== 4 || !b.every(isNum)) continue;
     const px = [b[0] * W, b[1] * H, b[2] * W, b[3] * H];
     boxes.set(id, px); positions.set(id, [px[0] + px[2] / 2, px[1] + px[3]]);
   }
-  paint(canvasPen(ctx), {elements, tier: o.tier}, {mode: 'video', toPx: (x, y) => [x, y], line: 1.6 * u, font: 13 * u, radius: 11 * u, colours: o.colours,
-                                                 labels: o.labels || new Map(), positions, boxes, players: true, palette: o.palette, captions: false, tone: o.tone, semantic: o.semantic});
+  const all = boxesPx(o.all || o.people, W, H), ball = boxesPx(o.ball ? [o.ball] : [], W, H)[0] || null;
+  // while following, the drawing stays among the people followed: the copy of the picture and the cut are made around
+  // them only (a smaller copy every frame of the playback), the labels still keep clear of everyone
+  let near = all;
+  if (boxes.size) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const b of boxes.values()) { x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[0] + b[2]); y1 = Math.max(y1, b[1] + b[3]); }
+    const m = Math.max(40, (y1 - y0) * .5);
+    near = all.filter(b => b[0] < x1 + m && b[0] + b[2] > x0 - m && b[1] < y1 + m && b[1] + b[3] > y0 - m);
+  }
+  const layer = groundLayer(ctx, W, H, {video: o.video, style: st, occluders: ball ? near.concat([ball]) : near, extra: [...boxes.values()]});
+  paint(layer.pen, {elements, tier: o.tier}, {mode: 'video', toPx: (x, y) => [x, y], line: 1.6 * u, font: TELE.font * u, radius: 16 * u, u, colours: o.colours,
+                                               labels: o.labels || new Map(), positions, boxes, players: true, palette: o.palette, captions: false, tone: o.tone, semantic: o.semantic,
+                                               bounds: [0, 0, W, H], people: all, ballBox: ball, G: videoGround(o, W, H), keyed: layer.keyed, front: layer.front,
+                                               labelState: o.labelState, fade: o.fade, style: st,
+                                               feet: layer.frame ? (id, box) => footOf(layer.frame, id, box, o.labelState) : null});
+  layer.finish();
+}
+function smoothPeople(frames, i, ids, half) {
+  // id -> the box (normalized) of each person named, at frame i, averaged over the frames i-half..i+half that show him
+  // (triangular weights: frame i weighs most): a ring follows a player without the detector's frame-to-frame jitter. A
+  // person missing at frame i but seen on both sides of it is placed between them (no flicker through one dropped
+  // detection); one not there yet, or not any more, is left out.
+  const out = new Map();
+  if (!Array.isArray(frames) || !Number.isInteger(i) || i < 0 || i >= frames.length) return out;
+  const want = new Set((ids || []).filter(x => typeof x === 'string'));
+  if (!want.size) return out;
+  const h = Number.isInteger(half) && half >= 0 ? half : 3, acc = new Map();
+  for (let d = -h; d <= h; d++) {
+    const f = frames[i + d];
+    if (!f || !Array.isArray(f.people)) continue;
+    const w = h + 1 - Math.abs(d);
+    for (const p of f.people) {
+      if (!p || !want.has(p.id) || !Array.isArray(p.box) || p.box.length !== 4 || !p.box.every(isNum)) continue;
+      let a = acc.get(p.id);
+      if (!a) acc.set(p.id, a = {w: 0, cx: 0, by: 0, bw: 0, bh: 0, before: false, after: false, here: false});
+      a.w += w; a.cx += w * (p.box[0] + p.box[2] / 2); a.by += w * (p.box[1] + p.box[3]); a.bw += w * p.box[2]; a.bh += w * p.box[3];
+      if (d < 0) a.before = true; else if (d > 0) a.after = true; else a.here = true;
+    }
+  }
+  for (const [id, a] of acc) {
+    if (!a.here && !(a.before && a.after)) continue;
+    const cx = a.cx / a.w, by = a.by / a.w, bw = a.bw / a.w, bh = a.bh / a.w;
+    out.set(id, [cx - bw / 2, by - bh, bw, bh]);
+  }
+  return out;
 }
 
 function metricText(name, value, unit, estimated) {
@@ -1707,7 +2611,13 @@ const kmClock = t => { const s = Math.max(0, Math.floor(Number(t) || 0)); return
 const KM_RESTART = {CORNER_KICK: 'corner kick', FREE_KICK: 'free kick', THROW_IN: 'throw-in', GOAL_KICK: 'goal kick', KICK_OFF: 'kick-off', PENALTY_KICK: 'penalty kick', UNKNOWN_RESTART: 'restart'};
 const KM_SURE_TONE = {measured: 'ok', clear: 'ok', estimated: 'est', 'fairly sure': 'est', plausible: 'est', uncertain: 'low'};
 function kmGoalKind(g) {
-  // 'open play', 'a set piece (corner kick)', 'a penalty', 'a penalty or direct free kick', 'a kick-off'; '' when not known
+  // 'open play', 'a counter-attack' (soccer/moments/counter.py: after defending a corner, ...), 'a high turnover' (the ball
+  // won back near the opponents' goal), 'a set piece (corner kick)', 'a penalty', 'a penalty or direct free kick', 'a
+  // kick-off'; '' when not known
+  if (g.kind === 'counter_attack' || g.kind === 'high_turnover') {
+    const c = g.counter && typeof g.counter === 'object' ? g.counter : {}, sp = KM_RESTART[c.afterSetPiece];
+    return (g.kind === 'counter_attack' ? 'a counter-attack' : 'a high turnover') + (sp ? ` after defending a ${sp}` : '');
+  }
   const r = g.restart && typeof g.restart === 'object' ? KM_RESTART[g.restart.type] : null;
   return g.kind === 'open_play' ? 'open play' : g.kind === 'set_piece' ? `a set piece${r ? ` (${r})` : ''}` : g.kind === 'penalty' ? 'a penalty'
     : g.kind === 'direct_set_piece' ? 'a penalty or direct free kick' : g.kind === 'kick_off' ? 'a kick-off' : '';
@@ -2499,8 +3409,8 @@ class CoachingView {
     if (!r && this.mode === 'v2') { this.emptyV2(a); return; }
     if (isV2(r)) { this.renderV2(r); return; }
     if (!r) {
-      if (!a || this.loading) main.append(this.empty('Loading the coaching report…'));
-      else if (a.state === 'building') main.append(this.empty('Building the report: the observations are measured from this run’s tracking and compared with the professional reference. This takes a few seconds.'));
+      if (!a || this.loading) main.append(this.empty('Loading the coaching report…', true));
+      else if (a.state === 'building') main.append(this.building('The observations are measured from this run’s tracking and compared with the professional reference. This takes a few seconds.'));
       else if (a.state === 'error') main.append(this.empty(a.error || 'The report could not be built.'));
       else {
         // The range as the server took it (clamped to the analysed segment), else as typed.
@@ -2525,7 +3435,20 @@ class CoachingView {
     for (const [id, card] of this.cards) card.classList.toggle('selected', id === this.selected);
   }
 
-  empty(text) { const box = el('div', 'cr-sec cr-empty'); box.dataset.section = 'empty'; box.append(el('p', null, text)); return box; }
+  empty(text, loading) {
+    // loading: the report is being read (a spinner before the words; index.html .cr-empty p.cr-loading)
+    const box = el('div', 'cr-sec cr-empty'); box.dataset.section = 'empty'; box.append(el('p', loading ? 'cr-loading' : null, text)); return box;
+  }
+  building(text) {
+    // The report while it is built: a report being written from the match, what is done and a sweep (the empty state's
+    // place and section key, so what replaces it is the same).
+    const box = el('div', 'cr-sec cr-empty cr-building'), words = el('div', 'cr-building-text'), sweep = el('span', 'pq-indet');
+    box.dataset.section = 'empty'; box.setAttribute('role', 'status');
+    sweep.setAttribute('aria-hidden', 'true');
+    words.append(el('b', null, 'Building the coaching report'), el('p', null, text), sweep);
+    box.append(reportArt('cr-art'), words);
+    return box;
+  }
 
   overview(r) {
     const s = this.section('overview', 'Overview'), ov = r.overview || {}, range = r.range || {};
@@ -3348,8 +4271,8 @@ class CoachingView {
 
   emptyV2(a) {
     const main = this.main, o = this.options(), d = this.setupBlock(o.team);
-    if (!a || this.loading) { main.append(this.empty('Loading the coaching report…')); return; }
-    if (a.state === 'building') { main.append(this.empty('Building the report: the situations are measured from this run’s tracking (no new tracking). This takes a few seconds.')); return; }
+    if (!a || this.loading) { main.append(this.empty('Loading the coaching report…', true)); return; }
+    if (a.state === 'building') { main.append(this.building('The situations are measured from this run’s tracking (no new tracking). This takes a few seconds.')); return; }
     if (a.state === 'error') { main.append(this.empty(a.error || 'The report could not be built.')); return; }
     const given = a.options && typeof a.options === 'object' && 't0' in a.options ? a.options : o, whole = given.t0 === null || given.t0 === undefined;
     const box = this.empty(`No coaching report yet for Team ${o.team} (${whole ? 'whole analysed segment' : `${clock(given.t0)}–${clock(given.t1)}`}; ${this.setupSummary(d)}).`);
@@ -4296,11 +5219,47 @@ class CoachingView {
     const row = el('div', 'km-build'), b = button('Generate key moments', 'primary', () => this.kmGenerateClick()), status = el('span', 'km-status'), bar = el('progress');
     b.dataset.km = 'generate'; status.dataset.km = 'status'; status.setAttribute('role', 'status');
     bar.max = 1; bar.value = 0; bar.hidden = true; bar.setAttribute('aria-label', 'Build progress');
+    // while it builds (index.html .km-build[data-state=building]) the row is a card: a report being written from the
+    // match, what it is doing, the time so far, the bar and the steps the server names (report.STAGES)
+    const head = el('div', 'km-build-head'), title = el('b', null, 'Building the coaching report'), time = el('span', 'km-elapsed'), steps = el('ol', 'km-steps');
+    time.title = 'Time since the build started';
+    steps.hidden = true; steps.setAttribute('aria-label', 'Build steps');
+    head.append(title, time);
     // no 'Previous report (team-shape checks)' here any more: the v2 engine cannot read a full match's person ids
     // ('A-P002') and showed a raw schema error (audit UIX-08); a Segment run keeps its v2 report
-    row.append(b, status, bar, el('span', 'cr-spacer'));
-    this.mBuildEl = {row, button: b, status, bar};
+    row.append(reportArt('km-art'), head, b, status, bar, el('span', 'cr-spacer'), steps);
+    this.mBuildEl = {row, button: b, status, bar, title, time, steps, stepsKey: null, since: null, ticker: null};
     return row;
+  }
+  kmSteps(e, p) {
+    // The build's steps as the server names them, in order: done, the one running, to come. {list, at}: at is the
+    // running step (1-based), 0 before the first.
+    const list = p && Array.isArray(p.steps) ? p.steps.filter(x => typeof x === 'string' && x) : [];
+    const at = list.length && p && Number.isInteger(p.step) ? Math.max(0, Math.min(p.step, list.length)) : 0;
+    e.steps.hidden = !list.length;
+    const key = JSON.stringify([list, at]);
+    if (key !== e.stepsKey) {
+      e.stepsKey = key;
+      e.steps.replaceChildren(...list.map((name, k) => {
+        const li = el('li', k + 1 < at ? 'done' : k + 1 === at ? 'now' : 'todo');
+        li.append(el('i'), el('span', null, capFirst(name)));
+        if (k + 1 === at) li.setAttribute('aria-current', 'step');
+        return li;
+      }));
+    }
+    return {list, at};
+  }
+  kmClock(e, on, elapsed) {
+    // The time the build has run, ticking every second while the card is up: from the server's 'elapsed' (so a reload
+    // keeps it), else from when this page first saw it. Without setInterval (the page tests) it is written once.
+    if (!on) { if (e.ticker) clearInterval(e.ticker); e.ticker = null; e.since = null; if (e.time.textContent) e.time.textContent = ''; return; }
+    const now = Date.now(), told = Number.isFinite(elapsed) ? now - elapsed * 1000 : null;
+    if (e.since === null || (told !== null && Math.abs(told - e.since) > 1500)) e.since = told !== null ? told : now;
+    const paint = () => { const t = elapsedText((Date.now() - e.since) / 1000); if (e.time.textContent !== t) e.time.textContent = t; };
+    paint();
+    if (!e.ticker && typeof setInterval === 'function') {
+      e.ticker = setInterval(() => { if (this.mBuildEl !== e || e.since === null || e.row.isConnected === false) { clearInterval(e.ticker); e.ticker = null; return; } paint(); }, 1000);
+    }
   }
   kmProgressText(p) {
     if (!p || typeof p !== 'object') return 'Building the key moments\u2026';
@@ -4320,14 +5279,24 @@ class CoachingView {
     else if (st === 'error' || (a && a.error)) { error = true; text = (a && a.error) || 'The key moments could not be built.'; }
     else text = 'Not built yet for this team and level. The first build of a match reads the whole match (about a minute); later ones take a few seconds.';
     e.row.dataset.state = st;
+    const tt = st === 'queued' ? 'Waiting to build the coaching report' : 'Building the coaching report';
+    if (e.title.textContent !== tt) e.title.textContent = tt;
     if (e.button.textContent !== label) e.button.textContent = label;
     e.button.disabled = off; e.button.className = primary ? 'primary' : 'quiet';
     e.button.title = st === 'ready' ? 'Ask again: the report is rebuilt when the roster corrections or the coaching level changed' : 'Build the key moments of this match for this team (no new tracking)';
     if (e.status.textContent !== text) e.status.textContent = text;
     e.status.className = 'km-status' + (error ? ' error' : '');
-    const p = a && a.progress, n = st === 'building' && p && Number.isInteger(p.done) && Number.isInteger(p.of) && p.of > 0;
-    e.bar.hidden = !n;
-    if (n) { e.bar.max = p.of; e.bar.value = Math.min(p.done, p.of); }
+    // The bar: the steps done (and, while the match is read, the share of its segments read); the segments read alone
+    // when the server names no steps; a sweep while nothing is known yet (starting, waiting for another build).
+    const p = st === 'building' && a && a.progress && typeof a.progress === 'object' ? a.progress : null;
+    const {list, at} = this.kmSteps(e, p), read = !!p && Number.isInteger(p.done) && Number.isInteger(p.of) && p.of > 0;
+    e.bar.hidden = st !== 'building' && st !== 'queued';
+    if (st === 'building' && list.length && at > 0) {
+      const per = read && at === 1 ? p.of : 1;
+      e.bar.max = list.length * per; e.bar.value = (at - 1) * per + (read && at === 1 ? Math.min(p.done, p.of) : 0);
+    } else if (st === 'building' && read) { e.bar.max = p.of; e.bar.value = Math.min(p.done, p.of); }
+    else if (!e.bar.hidden) e.bar.removeAttribute('value');
+    this.kmClock(e, st === 'building' || st === 'queued', p ? p.elapsed : null);
   }
 
   // ---------- goals: how each goal came about (soccer/moments/goals.py), right after the summary ----------
@@ -5206,7 +6175,7 @@ class CoachingView {
     const words = gr.state === 'SEEKING' ? (gr.host.waiting(gr.host.now()) ? 'Loading the match data for this part\u2026' : 'Seeking\u2026')
       : gr.state === 'READY' ? (gr.refused ? 'The browser did not start playback: press Play.' : 'Paused.')
       : gr.state === 'PLAYING' ? `Playing${gr.autoPause ? '' : ' without pauses'}${next ? ` \u00b7 next key moment ${next.clock}` : ' \u00b7 on to the goal'}.` : '';
-    const s = el('p', 'gr-state', words);
+    const s = el('p', gr.state === 'SEEKING' ? 'gr-state is-loading' : 'gr-state', words);   // a spinner while it seeks or loads
     s.dataset.gr = 'state'; s.setAttribute('role', 'status'); s.setAttribute('aria-live', 'polite');
     box.append(s);
     if (gr.label) {
@@ -6292,7 +7261,8 @@ class CoachingView {
   }
 }
 
-global.Coaching = {create: (options) => new CoachingView(options), drawBoard, drawVideo, drawFollow, followOf, svgDiagram, svgOverlay, labelMap, plainLabels, readableLabel, clock,
+global.Coaching = {create: (options) => new CoachingView(options), drawBoard, drawVideo, drawFollow, followOf, smoothPeople, svgDiagram, svgOverlay, labelMap, plainLabels, readableLabel, clock,
+                   annotationStyle, setAnnotationStyle, onAnnotationStyle, STYLE_DEFAULTS, TELE, groundOf, ringGeometry, ringRuns, placeLabels, personMask, footOf, telePath, teleUnit,
                    annotationPalette, ciede2000, labOf, contrastRatio, TIER_ELEMENTS, ELEMENT_BUDGET, CATALOGUE, formatDefault, typicalLevel, relativeSlots, cleanBlock,
                    cleanSpans, placeSpan, spanRecord, MEASURE_UI, GoalReplay, goalPlan, semanticPalette, GR_CATEGORIES, GR_SECONDS_KEY};
 })(window);

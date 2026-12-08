@@ -6,7 +6,8 @@
    far it was analysed:
      analyzed (a full match assembled)   SEE ANALYSIS: the studio with that full match open
      segments only                       SEE ANALYSIS (the studio, its latest Segment result) and ANALYZE FULL MATCH
-     analysing                           the progress, SEE PROGRESS (the studio's full-match panel)
+     analysing                           a green ring filling up over the frame with the percentage in its middle (the
+                                         studio's full-match progress), SEE PROGRESS (the studio's full-match panel)
      paused, stopped or failed           CONTINUE ANALYSIS (the studio's full-match panel: Resume or start over)
      not analysed                        ANALYZE FULL MATCH and ANALYZE IN SEGMENTS
    ANALYZE FULL MATCH asks the setup first (the footage, the age group, the playing level, the match format and the
@@ -19,6 +20,8 @@
 
 const POLL_BUSY_MS = 4000;     // while a match is analysed: its progress
 const POLL_MS = 30000;         // otherwise: new runs and uploads
+const SVG = 'http://www.w3.org/2000/svg';
+const RING_R = 44, RING_C = 2 * Math.PI * RING_R;   // the progress ring's radius and length, in its 100 x 100 box
 const byId = (id) => document.getElementById(id);
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -62,9 +65,16 @@ function dayText(iso) {
   return d.toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'});
 }
 const titleCase = (s) => String(s || '').toLowerCase().replace(/(^|[\s/-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
+function svg(tag, attrs) {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, String(v));
+  return e;
+}
+const reduced = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
 // ---------- state ----------
-const st = {data: null, timer: 0, catalogue: null, setupFor: null, acting: false, intent: null};
+const st = {data: null, timer: 0, catalogue: null, setupFor: null, acting: false, intent: null,
+            rings: new Map()};   // match key -> the progress its ring showed last (each poll draws the cards again)
 
 function wanted() {
   if (document.documentElement.dataset.demo) return false;      // the view-only demo opens its match directly
@@ -113,6 +123,10 @@ function card(m) {
   thumb.append(img);
   const len = lengthText(m.video && m.video.duration);
   if (len) thumb.append(mk('span', 'hm-dur', len));
+  if (a.state === 'running' || (a.state === 'stopped' && isNum(a.progress))) {
+    thumb.classList.add('is-busy');
+    thumb.append(ring(m, a));
+  }
   const body = mk('div', 'hm-body');
   const status = mk('span', 'hm-status ' + s.cls);
   status.append(mk('i'), document.createTextNode(s.text));
@@ -121,13 +135,6 @@ function card(m) {
   const facts = [dayText(m.added) ? `Uploaded ${dayText(m.added)}` : null,
                  m.video && m.video.height ? `${m.video.height}p` : null, sizeText(m.sizeMB)].filter(Boolean);
   body.append(status, title, mk('p', 'hm-meta', facts.join(' \u00b7 ')), mk('p', 'hm-detail', s.detail));
-  if ((a.state === 'running' || a.state === 'stopped') && isNum(a.progress)) {
-    const bar = mk('div', 'hm-bar'), p = mk('progress');
-    p.max = 1; p.value = a.progress;
-    p.setAttribute('aria-label', `${m.name}: full match progress`);
-    bar.append(p, mk('b', null, `${Math.round(a.progress * 100)}%`));
-    body.append(bar);
-  }
   const buttons = mk('div', 'hm-buttons'), full = a.full || {};
   const add = (label, fn, primary) => { const b = btn(label, () => go(m, fn), primary ? 'primary' : null); b.disabled = busyElsewhere; buttons.append(b); return b; };
   if (a.state === 'full') add('See analysis', {kind: 'match', id: full.id}, true);
@@ -141,6 +148,50 @@ function card(m) {
   if (busyElsewhere) body.append(mk('p', 'hm-note', 'Another video is being analysed: open it when that has finished.'));
   el.append(thumb, body);
   return el;
+}
+
+function ring(m, a) {
+  // The progress of a full-match analysis over the card's frame: a green ring that fills up, the percentage in its
+  // middle and a light running round while it is analysed (amber and still when paused or failed). The cards are drawn
+  // again at every poll: the ring starts at the value it showed last and glides to the new one (index.html .hm-ring).
+  const running = a.state === 'running', known = isNum(a.progress), p = known ? Math.max(0, Math.min(1, a.progress)) : 0;
+  const was = st.rings.has(m.key) ? st.rings.get(m.key) : 0, full = a.full || {};
+  const box = mk('div', 'hm-ring' + (running ? '' : ' is-stopped'));
+  box.setAttribute('role', 'progressbar');
+  box.setAttribute('aria-label', `${m.name}: full match analysis`);
+  box.setAttribute('aria-valuemin', '0'); box.setAttribute('aria-valuemax', '100');
+  box.setAttribute('aria-valuenow', String(Math.round(p * 100)));
+  if (a.stage) box.title = `${a.stage}: ${Math.round(p * 100)}%`;
+  const art = svg('svg', {viewBox: '0 0 100 100', 'aria-hidden': 'true', focusable: 'false'});
+  const arc = svg('circle', {class: 'val', cx: 50, cy: 50, r: RING_R, 'stroke-dasharray': RING_C.toFixed(2)});
+  arc.style.strokeDashoffset = String(RING_C * (1 - was));
+  art.append(svg('circle', {class: 'trk', cx: 50, cy: 50, r: RING_R}), arc);
+  if (running) {
+    const orbit = svg('g', {class: 'orbit'});
+    orbit.append(svg('circle', {cx: 50, cy: 50, r: RING_R, 'stroke-dasharray': `9 ${(RING_C - 9).toFixed(2)}`}));
+    art.append(orbit);
+  }
+  const words = mk('div', 'hm-ring-txt'), num = mk('b'), digits = document.createTextNode(String(Math.round(was * 100)));
+  num.append(digits, mk('small', null, '%'));
+  words.append(num, mk('span', null, running ? (known ? 'Analyzing' : 'Starting') : full.state === 'failed' ? 'Failed' : 'Paused'));
+  box.append(art, words);
+  st.rings.set(m.key, p);
+  if (Math.abs(p - was) < 1e-4) return box;
+  const go = () => {
+    arc.style.strokeDashoffset = String(RING_C * (1 - p));
+    if (reduced()) { digits.textContent = String(Math.round(p * 100)); return; }
+    // the percentage counts along with the ring (the same 1 s ease as its CSS transition)
+    const t0 = performance.now(), ms = 1000;
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+      digits.textContent = String(Math.round((was + (p - was) * e) * 100));
+      if (k < 1 && box.isConnected) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  };
+  // two frames on: the card is in the page with the old value, so the change is a transition
+  requestAnimationFrame(() => requestAnimationFrame(go));
+  return box;
 }
 
 async function load() {

@@ -9,9 +9,15 @@ the player on it).
 Per goal (analyse()):
     THE END of the attack. The state's goal time is when the ball was last seen in the goal mouth, often seconds after
     it crossed the line (in the net, picked out), so the ball track gives the last STRIKE towards goal before it: the
-    ball moving FINAL_MS or faster towards the goal line, within FINAL_WITHIN_M of it, in the FINAL_LOOK_S before the
-    state's time; the goal time is estimated from the strike's last fast step. Nothing after the strike is analysed.
-    Without a strike the state's time stands.
+    ball moving FINAL_MS or faster (MAX_STEP_MS at most: faster is a jump of the track) towards the goal line from in
+    front of it, within FINAL_WITHIN_M of it, in the FINAL_LOOK_S before the state's time, that LEFT A PLAYER of the
+    scoring team: one within STRIKE_NEAR_M of the ball, seen (ballState 1) at the last sighting STRIKE_SEEN_S or less
+    before the fast ball - the strike is that sighting, the ball at the shooter's feet. The goal time is estimated from
+    the strike's last fast step. Nothing after the strike is analysed. Without a strike the state's time stands, and
+    nothing is measured 'at the strike'; the nearest defender 'when it was struck' only when the kick itself was seen
+    (the sighting STRIKE_KICK_S or less before the fast ball). (Before 2026-12-03 the strike was the last fast move of any kind: on the
+    amateur match the ball moving about in the net after two goals, so 'struck from close range with nobody near' was
+    said of a shot from the edge of the box with a defender alongside, and of one from about 10 m.)
     PENALTIES: the layout of law 14 held PEN_LAYOUT_S or more at the goal the team attacks (one person on the goal line
     inside the goal, one within TAKER_M of the penalty mark, every other placed person, OTHERS_MIN or more, outside the
     penalty area and 9.15 m or more from the mark, PEN_SLACK_M allowed for position error), or the ball still on that
@@ -56,6 +62,7 @@ import math
 
 import numpy as np
 
+from . import counter as ct
 from . import voice as vc
 
 LOOKBACK_S = 60.0         # the start of the attack (a restart, a gain of the ball, ...) is looked for this far back
@@ -80,6 +87,11 @@ FINAL_MS = 12.0           # the ball moving this fast or faster towards the goal
 FINAL_WITHIN_M = 35.0     # ... from this close to it or closer: a strike towards goal
 FINAL_LOOK_S = 6.0        # the strike is looked for this long before the state's goal time
 FINAL_AFTER_S = 2.0       # the estimated goal time is at most this long after the strike's last fast step
+MAX_STEP_MS = 60.0        # a step faster than this is a jump of the ball track (another object), never the ball struck
+STRIKE_NEAR_M = 2.5       # a player of the scoring team this close to the ball when it left them: the shooter ...
+STRIKE_SEEN_S = .8        # ... at a sighting of the ball (tracked, not bridged) this long or less before the fast ball
+STRIKE_CLOSE_S = .4       # the nearest defender 'when it was struck': the nearest over this long up to the strike ...
+STRIKE_KICK_S = .25       # ... measured only when the kick itself was seen: the strike's sighting this close to the fast ball
 PEN_LAYOUT_S = 1.0        # the penalty layout held this long or longer (CAN-ISL: its two penalties 5.2 and 1.2 s, any
                           # other moment of the match 0.8 s or less)
 TAKER_M = 5.0             # the taker within this of the penalty mark
@@ -103,6 +115,11 @@ FEW_GOAL_SIDE = 5         # this many outfield players or fewer between the ball
 GOAL_SIDE_FROM_M = 30.0   # ... counted only with the ball this far or more from that goal (near it nobody can be goal-side)
 GOAL_SIDE_SEEN = 8        # ... and this many of the team's outfield players in view (the camera does not show everyone)
 LAST_SEEN_S = 120.0       # a goal whose making was not seen: the scoring team's last possession this far back is named
+# the first words of a counter-attack goal's finding (counter.py), (scoring team, conceding team): a high turnover was
+# won high up the pitch, and lost close to the losing team's own goal
+COUNTER_LEAD = {'counter_attack': ('Scored from a counter-attack', 'Conceded from a counter-attack'),
+                'high_turnover': ('Scored after winning the ball back high up the pitch',
+                                  'Conceded after losing the ball close to their own goal')}
 RESTART_WORDS = {'KICK_OFF': 'kick-off', 'CORNER_KICK': 'corner', 'GOAL_KICK': 'goal kick', 'THROW_IN': 'throw-in',
                  'FREE_KICK': 'free kick', 'PENALTY_KICK': 'penalty', 'UNKNOWN_RESTART': 'restart'}
 STOPS = ('OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'NON_MATCH_FOOTAGE')
@@ -446,13 +463,17 @@ class Goal:
         self.kind = 'unknown'
         self.start, self.start_kind, self.restart, self.gain, self.foul = None, None, None, None, None
         self.t_strike, self.t_in = None, self.t     # the strike towards goal (ball track) and the estimated goal time
+        self.strike_seen = False                      # the kick itself seen (STRIKE_KICK_S)
         self.quality = None
+        self.counter = None                         # counter.classify's record when the goal came from a counter-attack
+        self.interruptions = []                     # brief spells of the other team inside the counter (seen through)
         if self.team is None:
             self.notes.append('Which team scored is not known, so the goal is not analysed.')
             return
         self._strike()
         self._locate(rec2, timeline, events)
         self._measure(eps_all, rec2)
+        self._counter(rec2)
 
     @property
     def t_end(self):
@@ -461,31 +482,62 @@ class Goal:
 
     # ---------------- the end of the attack
     def _strike(self):
-        """The ball's last fast move towards the goal the team attacks before the state's goal time, and the goal time
-        estimated from it (see the module doc)."""
+        """The strike towards the goal the team attacks before the state's goal time - the last fast run of the ball
+        towards goal that left a player of the scoring team - and the goal time estimated from it (see the module doc).
+        Without such a run the goal time is estimated from the ball's last fast run towards goal and no strike is said."""
         d, ctx = self.data, self.engine.ctx[self.team]
         L = float(d.length)
         lo, hi = d.sample_at(self.t-FINAL_LOOK_S), d.sample_at(self.t+.5)
         ss = [s for s in range(lo, hi+1) if np.isfinite(d.ball[s, 0]) and d.calibrated[s] and ctx.dir[s] != 0]
-        first = last = run = None
+        runs, run = [], None                         # [first sample, (last sample, its depth, speed)]
         for a, b in zip(ss, ss[1:]):
             dt = float(d.t[b]-d.t[a])
             fast = False
             if 0 < dt <= .45:
                 da, db = (float(ctx.depth(float(d.ball[s, 0]), s)) for s in (a, b))
                 v = (db-da)/dt
-                fast = v >= FINAL_MS and L-da <= FINAL_WITHIN_M
+                # from in front of the goal line: a ball moving about in the net is no strike
+                fast = FINAL_MS <= v <= MAX_STEP_MS and 0.0 < L-da <= FINAL_WITHIN_M
             if fast:
-                run = a if run is None else run
-                first, last = run, (b, db, v)
+                if run is None:
+                    run = [a, None]
+                    runs.append(run)
+                run[1] = (b, db, v)
             else:
                 run = None
-        if first is None:
+        if not runs:
             return
-        b, db, v = last
-        tb = float(d.t[b])
-        self.t_strike = float(d.t[first])
-        self.t_in = min(tb+max(0.0, L-db)/v, tb+FINAL_AFTER_S)
+
+        def goal_time(last):
+            b, db, v = last
+            tb = float(d.t[b])
+            return min(tb+max(0.0, L-db)/v, tb+FINAL_AFTER_S)
+        for first, last in reversed(runs):
+            s_hit = self._shooter_at(first)
+            if s_hit is not None:
+                self.t_strike = float(d.t[s_hit])
+                self.strike_seen = float(d.t[first])-self.t_strike <= STRIKE_KICK_S
+                self.t_in = goal_time(last)
+                return
+        self.t_in = goal_time(runs[-1][1])
+
+    def _shooter_at(self, first):
+        """The strike's sample for a fast run of the ball towards goal that began at sample `first`: the last sighting of
+        the ball (tracked and placed) at or before it, STRIKE_SEEN_S or less earlier, with a player of the scoring team
+        within STRIKE_NEAR_M of it; None when no such sighting (the ball off nobody seen of the team, or not seen)."""
+        d = self.data
+        code = 1 if self.team == 'A' else 2
+        t_first = float(d.t[first])
+        for s in range(first, -1, -1):
+            if t_first-float(d.t[s]) > STRIKE_SEEN_S:
+                break
+            if int(d.ballState[s]) != 1 or not d.calibrated[s] or not np.all(np.isfinite(d.ball[s])):
+                continue
+            r = d.rows(s)
+            mine = d.team_of[d.pid[r]] == code
+            if mine.any() and float(np.min(np.hypot(d.x[r][mine]-d.ball[s, 0], d.y[r][mine]-d.ball[s, 1]))) <= STRIKE_NEAR_M:
+                return s
+        return None
 
     # ---------------- where the decisive attack began
     def _locate(self, rec2, timeline, events):
@@ -523,6 +575,124 @@ class Goal:
                 self.kind = 'direct_set_piece'
                 self.restart['stopSeconds'] = round(stop, 1)
                 self.foul = self._foul(rec2, self.restart['t'])
+        self._through_interruptions(rec2)
+
+    # ---------------- a counter-attack (counter.py)
+    def _ball_depth(self, t, within, before=False):
+        """The median depth (metres from the scoring team's own goal line, in its attacking direction) of the tracked ball
+        within `within` seconds of t (only before it when `before`); None when it was not seen."""
+        d, ctx = self.data, self.engine.ctx[self.team]
+        lo, hi = d.sample_at(t-within), d.sample_at(t if before else t+within)
+        vals = [float(ctx.depth(float(d.ball[s, 0]), s)) for s in range(lo, hi+1)
+                if np.isfinite(d.ball[s, 0]) and d.calibrated[s] and ctx.dir[s] != 0]
+        return float(np.median(vals)) if vals else None
+
+    def _stopped_between(self, a, b):
+        """Did the match state stop play anywhere between a and b?"""
+        return any(r.get('state') in STOPS and float(r['t0']) < b and float(r['t1']) > a for r in self.timeline or [])
+
+    def _through_interruptions(self, rec2):
+        """An open-play attack that began with a regain: when the conceding team had the ball just before it for no more
+        than counter.BRIEF_S, without taking it out of the scoring team's attacking half, and the scoring team had it before
+        that (no stoppage between), the attack began at the scoring team's earlier gain: the start moves back to it (its
+        possession v2 change), the brief spell kept in self.interruptions. A coach tells a counter whose ball was lost for a
+        moment and won straight back as one attack; up to three such spells are seen through."""
+        if self.kind != 'open_play' or self.start_kind not in ('turnover', 'loss') or self.start is None:
+            return
+        p = _possession(rec2)
+        if p is None:
+            return
+        cols, _ = p
+        st, t0, t1 = cols['state'], cols['t0'], cols['t1']
+        own, other = (0, 1) if self.team == 'A' else (1, 0)
+        L = float(self.data.length)
+        won = float(self.gain['wonAt']) if self.gain and _num(self.gain.get('wonAt')) else float(self.start)
+        for _ in range(3):
+            idx = np.flatnonzero((st == other) & (t1 <= won+.2) & (t1 >= won-TURNOVER_GAP_S))
+            if not len(idx):
+                return
+            j = int(idx[-1])
+            lo = float(t0[j])
+            k = j-1
+            while k >= 0 and (int(st[k]) == other or (int(st[k]) in NAMED_GAPS and float(t1[k]-t0[k]) <= JOIN_GAP_S)):
+                if int(st[k]) == other:
+                    lo = float(t0[k])
+                k -= 1
+            if won-lo > ct.BRIEF_S or not np.any((st == own) & (t1 <= lo+.2) & (t1 >= lo-TURNOVER_GAP_S)):
+                return
+            depth = self._ball_depth((lo+won)/2, max(.5, (won-lo)/2))
+            if depth is None or depth < L/2:
+                return                     # the ball left the scoring team's attacking half: their attack had ended
+            earlier = [c for c in (rec2 or {}).get('changes') or [] if c.get('to') == self.team and c.get('supported', True)
+                       and _num(c.get('wonAt')) and won-ct.COUNTER_MAX_S-ct.BRIEF_S <= float(c['wonAt']) < lo-.1]
+            if not earlier:
+                return
+            c = max(earlier, key=lambda c: float(c['wonAt']))
+            w = float(c['wonAt'])
+            if self._stopped_between(w, won):
+                return
+            self.interruptions.append({'t0': round(lo, 2), 't1': round(won, 2)})
+            lost = float(c['lostAt']) if _num(c.get('lostAt')) else w
+            self.gain, self.start, self.start_kind = c, (lost if 0 <= w-lost <= TURNOVER_GAP_S else w), 'turnover'
+            won = w
+
+    def _conceding_just_before(self, rec2, t):
+        """Did possession v2 have the conceding team on the ball in the TURNOVER_GAP_S before t (the ball was won from
+        them, not from a restart)?"""
+        p = _possession(rec2)
+        if p is None:
+            return False
+        cols, _ = p
+        other = 1 if self.team == 'A' else 0
+        return bool(np.any((cols['state'] == other) & (cols['t1'] <= t+.2) & (cols['t1'] >= t-TURNOVER_GAP_S)))
+
+    def _counter(self, rec2):
+        """Was the goal scored from a counter-attack (counter.classify)? Open play only, from a regain: the turnover
+        possession v2 saw (or the end of the conceding team's possession, or the start of the scoring team's with the
+        conceding team on the ball just before it). The goal's kind becomes 'counter_attack' (won outside the final
+        third) or 'high_turnover' (inside it); facts['counter'] keeps the check either way (the technical details say
+        why an attack was not a counter)."""
+        if self.kind != 'open_play' or self.start_kind not in ('turnover', 'loss', 'possession') or self.start is None:
+            return
+        if not self.quality or self.quality.get('placed', 0) < MIN_QUALITY:
+            return
+        if self.start_kind == 'possession' and not self._conceding_just_before(rec2, float(self.start)):
+            return
+        won = float(self.gain['wonAt']) if self.start_kind == 'turnover' and self.gain and _num(self.gain.get('wonAt')) \
+            else float(self.start)
+        end = self.t_end
+        z = self.facts.get('startZone') or {}
+        depth_won = self._ball_depth(won, 1.0)
+        if depth_won is None and _num(z.get('depthM')):
+            depth_won = float(z['depthM'])
+        depth_end = self._ball_depth(end, 1.5, before=True)
+        depths = [self._ball_depth(float(t), ct.STEP_S/2) for t in np.arange(won+ct.STEP_S, end-.25, ct.STEP_S)]
+        # how far the attack got: the furthest of the 1 s medians when it is beyond the end's (the shot's place, read
+        # robustly: the ball's track can jump in the last second before the goal; Veo match 78:26 had the ball 11 m
+        # from goal, then 'back' at 33 m for a second, then in the net, and the end's median said 13 m of progress where
+        # the ball had gone 29 m in five seconds); the directness is read up to that point
+        seen = [(d, i) for i, d in enumerate(depths) if d is not None]
+        if seen:
+            far, i_far = max(seen)
+            if depth_end is None or far > depth_end:
+                depth_end, depths = min(far, float(self.data.length)), depths[:i_far]
+        stop_end, rev = _restart_before(self.timeline, self.events, won, ct.SET_PIECE_DEFEND_S)
+        rev = rev or {}
+        after_sp = rev.get('type') if rev.get('team') == self.conceding and rev.get('type') in ct.SET_PIECES else None
+        own_restart = rev.get('team') == self.team and stop_end is not None and won-stop_end <= TURNOVER_GAP_S
+        c = ct.classify(won, end, depth_won, depth_end, depths, float(self.data.length), after_sp, own_restart)
+        c['wonAt'] = round(won, 2)
+        if self.start_kind == 'turnover' and self.gain:
+            g = self.gain
+            c.update(lostAt=g.get('lostAt'), lostBy=g.get('lostByLabel') or g.get('lostBy'), lostById=g.get('lostBy'),
+                     wonBy=g.get('wonByLabel') or g.get('wonBy'), wonById=g.get('wonBy'), confidence=g.get('confidence'))
+        if after_sp and stop_end is not None:
+            c['setPieceAt'] = round(stop_end, 2)
+        if self.interruptions:
+            c['interruptions'] = list(self.interruptions)
+        self.facts['counter'] = c
+        if c['kind']:
+            self.kind, self.counter = c['kind'], c
 
     def start_before(self, end, t_goal=None):
         """(start, start kind, gain record or None, end of the stop before or None, its restart event or None, extended)
@@ -805,7 +975,13 @@ class Goal:
         if box:
             self.facts['box'] = box
         if self.t_strike is not None:
-            self.facts['strike'].update(self._at_strike(sshot))
+            at = self._at_strike(sshot)
+            if not self.strike_seen:
+                # the ball last seen at the shooter's feet some time before it flew: where it was struck from stands, who
+                # was near it when it left them does not (a defender may have closed in meanwhile)
+                at.pop('nearestDefenderM', None)
+            self.facts['strike'].update(at)
+            self.facts['strike']['kickSeen'] = bool(self.strike_seen)
         # goal-side defenders when the attack started and RECOVER_S later
         g0 = self._goal_side(s0)
         g5 = self._goal_side(min(s1, d.sample_at(self.start+RECOVER_S)))
@@ -896,6 +1072,20 @@ class Goal:
                 order.append({'id': person['id'], 'label': person.get('label'), 'pid': pid})
             last = {'id': person['id'], 'label': person.get('label'), 'pid': pid, 't': float(min(cols['t1'][i], self.t_end))}
         if order:
+            # the team's players the ball was SEEN at the feet of in the build-up (actions.py control spells of two samples
+            # or more) that the possession estimate did not name: 'the only player on it' is never said when a team-mate
+            # was seen with the ball (amateur 69:25: another player's 20 m run with the ball to the shot)
+            try:
+                spells = self.engine.actions.controls
+            except Exception:   # noqa: BLE001 - a match without positions: the estimate's names stand
+                spells = []
+            for c in spells:
+                if c.team != self.team or len(c.samples) < 2 or c.t1 < self.start or c.t0 > self.t_end:
+                    continue
+                person = self.data.people[c.pid]
+                if person['id'] not in seen:
+                    seen.add(person['id'])
+                    order.append({'id': person['id'], 'label': person.get('display') or None, 'pid': int(c.pid)})
             self.facts['onBall'] = order
         if last:
             self.facts['lastOnBall'] = last
@@ -924,8 +1114,9 @@ class Goal:
         return {'attackers': inside(rows_a), 'defenders': inside(rows_d), 't': round(float(d.t[s]), 1)}
 
     def _at_strike(self, s):
-        """The ball's place, the nearest outfield defender to it and the keeper's distance from the goal line at the
-        strike (sample s)."""
+        """The ball's place, the nearest outfield defender to it (the nearest over the STRIKE_CLOSE_S up to the strike:
+        one position off by a metre never makes 'nobody closed it down') and the keeper's distance from the goal line at
+        the strike (sample s)."""
         d = self.data
         out = {}
         if not (d.calibrated[s] and np.isfinite(d.ball[s, 0])):
@@ -935,7 +1126,13 @@ class Goal:
         out.update(self._ball_place(s))
         rows, _ = self._rows(s, self.conceding)
         if len(rows) >= MIN_OUTFIELD:
-            out['nearestDefenderM'] = round(float(np.min(np.hypot(d.x[rows]-d.ball[s, 0], d.y[rows]-d.ball[s, 1]))), 1)
+            near = [float(np.min(np.hypot(d.x[rows]-d.ball[s, 0], d.y[rows]-d.ball[s, 1])))]
+            for k in range(max(0, d.sample_at(float(d.t[s])-STRIKE_CLOSE_S)), s):
+                if d.calibrated[k] and np.all(np.isfinite(d.ball[k])):
+                    rk, _ = self._rows(k, self.conceding)
+                    if len(rk):
+                        near.append(float(np.min(np.hypot(d.x[rk]-d.ball[k, 0], d.y[rk]-d.ball[k, 1]))))
+            out['nearestDefenderM'] = round(min(near), 1)
         k = self.engine.ctx[self.conceding].keeper(s)
         if k >= 0:
             out['keeperOffLineM'] = round(float(L-ctx_a.depth(float(d.x[k]), s)), 1)
@@ -1087,8 +1284,23 @@ class Goal:
             where = f" {place_words(z['third'], z['channel'])}" if z else ''
             thirds = {'own third': 'its own third', 'middle third': 'the middle third', 'attacking third': 'the attacking third'}
             zone = f" in {thirds[z['third']]} ({z['channel']}), about {z['fromGoalM']:.0f} m from goal" if z else ''
-            scored.append((f'Won the ball{where} and scored {secs(secs_, about=True)} later.', start_t, 'possession estimate',
-                           'estimated', f"Won the ball{zone}; the goal {secs_:.0f} s later (possession estimate)."))
+            c = self.counter
+            if c:
+                # a counter-attack (counter.py): the attack named for what it was, the regain and its speed told
+                sp = c.get('afterSetPiece')
+                after = f" after defending {on}'s {ct.SET_PIECE_WORDS[sp]}" if sp in ct.SET_PIECE_WORDS else ''
+                lead = COUNTER_LEAD[c['kind']][0]
+                pace = f"and scored {secs(secs_, about=True)} later, before {on} could get back into shape" \
+                    if c['kind'] == 'counter_attack' else f"and scored {secs(secs_, about=True)} later"
+                scored.append((f"{lead}: won the ball{where}{after} {pace}.", start_t, 'possession estimate', 'estimated',
+                               f"{vc.cap(ct.WORDS[c['kind']])}: won{zone}; the ball went {c['progressM']:.0f} m towards goal in "
+                               f"{c['seconds']:.0f} s"
+                               + (f", {c['directness']*100:.0f}% of its movement forward" if _num(c.get('directness')) else '')
+                               + (f"; {len(c['interruptions'])} brief spell of {on} on the ball won straight back"
+                                  if c.get('interruptions') else '') + ' (possession estimate, ball tracking).'))
+            else:
+                scored.append((f'Won the ball{where} and scored {secs(secs_, about=True)} later.', start_t, 'possession estimate',
+                               'estimated', f"Won the ball{zone}; the goal {secs_:.0f} s later (possession estimate)."))
             lost_where, lost_zone = '', ''
             if z:
                 # the same place in the conceding team's own direction: its third and its left or right
@@ -1098,21 +1310,40 @@ class Goal:
                 lost_zone = f" in {own} ({channel}), about {z['fromGoalM']:.0f} m from its own goal"
             r = self._ref(names, g.get('lostById'), g.get('lostBy'), g['lostAt'] if _num(g.get('lostAt')) else g.get('wonAt'))
             lost_by = f"; {EST}, {mentions(names, self.data, start_t)(r)} had it last" if informative(r) else ''
-            conceded.append((f'Lost the ball{lost_where} {secs(secs_, about=True)} before the goal{lost_by}.',
-                             g['lostAt'] if _num(g.get('lostAt')) else g['wonAt'], 'possession estimate', 'estimated',
-                             f"Lost the ball{lost_zone} {secs_:.0f} s before the goal (possession estimate)."))
+            if c:
+                sp = c.get('afterSetPiece')
+                after = f", just after their own {ct.SET_PIECE_WORDS[sp]}" if sp in ct.SET_PIECE_WORDS else ''
+                lead = COUNTER_LEAD[c['kind']][1]
+                conceded.append((f"{lead}: lost the ball{lost_where}{after}{lost_by}, and {tn} scored "
+                                 f"{secs(secs_, about=True)} later.",
+                                 g['lostAt'] if _num(g.get('lostAt')) else g['wonAt'], 'possession estimate', 'estimated',
+                                 f"Lost the ball{lost_zone}; {tn} scored {c['seconds']:.0f} s after winning it (possession estimate)."))
+            else:
+                conceded.append((f'Lost the ball{lost_where} {secs(secs_, about=True)} before the goal{lost_by}.',
+                                 g['lostAt'] if _num(g.get('lostAt')) else g['wonAt'], 'possession estimate', 'estimated',
+                                 f"Lost the ball{lost_zone} {secs_:.0f} s before the goal (possession estimate)."))
         elif self.start_kind == 'loss':
             det = f"{on}'s last possession ended at {clock(start_t)}, {secs_:.0f} s before the goal (possession estimate)."
-            scored.append((f'{tn} scored {secs(secs_, about=True)} after {on} lost control of the ball, {EST}; how {tn} won it is '
-                           f'not clear from the tracking.', start_t, 'possession estimate', 'estimated', det))
+            if self.counter:
+                scored.append((f"{COUNTER_LEAD[self.counter['kind']][0]}: {tn} scored {secs(secs_, about=True)} "
+                               f"after {on} lost control of the ball, {EST}; how {tn} won it is not clear from the tracking.",
+                               start_t, 'possession estimate', 'estimated', det))
+            else:
+                scored.append((f'{tn} scored {secs(secs_, about=True)} after {on} lost control of the ball, {EST}; how {tn} won it is '
+                               f'not clear from the tracking.', start_t, 'possession estimate', 'estimated', det))
             conceded.append((f'Lost control of the ball {secs(secs_, about=True)} before the goal: the last time PitchIQ saw {on} '
                              f'with it.', start_t, 'possession estimate', 'estimated', det))
         elif self.start_kind == 'possession':
             longer = ' They had it for longer still: the review starts there.' if self.extended else ''
             det = (f"{tn} in possession for the {secs_:.0f} s before the goal (possession estimate)"
                    + ('; the possession began earlier' if self.extended else '') + '.')
-            scored.append((f'Had the ball for {secs(secs_)} before the goal, {EST}; how {tn} won it is not clear from the '
-                           f'tracking.{longer}', start_t, 'possession estimate', 'estimated', det))
+            if self.counter:
+                scored.append((f"{COUNTER_LEAD[self.counter['kind']][0]}: won the ball from {on} and scored "
+                               f"{secs(secs_, about=True)} later, {EST}; how it was won is not clear from the "
+                               f"tracking.", start_t, 'possession estimate', 'estimated', det))
+            else:
+                scored.append((f'Had the ball for {secs(secs_)} before the goal, {EST}; how {tn} won it is not clear from the '
+                               f'tracking.{longer}', start_t, 'possession estimate', 'estimated', det))
             conceded.append((f'{tn} had the ball for {secs(secs_)} before the goal, {EST}.', start_t, 'possession estimate',
                              'estimated', det))
         elif self.start_kind == 'restart' and self.restart:
@@ -1146,8 +1377,11 @@ class Goal:
                     line = (f"{vc.cap(EST)}, {m(refs[0])} was the only {tn} player on it in the build-up." if named else
                             f"{vc.cap(EST)}, only one {tn} player was on it in the build-up.")
                 else:
-                    line = (f"{vc.cap(EST)}, {vc.count(len(refs))} {tn} players had it in the build-up"
-                            + (f", among them {join([m(r) for r in named[:3]])}" if named else '') + '.')
+                    lead = f"{vc.cap(EST)}, {vc.count(len(refs))} {tn} players had it in the build-up"
+                    if named and len(named) == len(refs) <= 3:      # every one of them named: no 'among them'
+                        line = f"{lead}: {join([m(r) for r in named])}."
+                    else:
+                        line = lead + (f", among them {join([m(r) for r in named[:3]])}" if named else '') + '.'
                 scored.append((line, start_t, 'possession estimate', 'estimated',
                                f"On the ball in the build-up (estimated): {len(refs)} player{'s' if len(refs) != 1 else ''}."))
         box = f.get('box')
@@ -1252,7 +1486,7 @@ class Goal:
                'conceding': self.conceding, 'confidence': self.event.get('confidence'),
                'timeUncertain': bool(self.event.get('timeUncertain')), 'status': self.event.get('status') or 'detected',
                'kind': self.kind, 'start': None if self.start is None else round(self.start, 2), 'startKind': self.start_kind,
-               'extended': self.extended,
+               'extended': self.extended, 'counter': _plain(self.counter) if self.counter else None,
                'restart': self.restart, 'watch': {'t0': round(lead, 2), 't1': round(max(self.t, self.t_in)+2.0, 2)},
                'quality': self.quality, 'facts': _plain(self.facts), 'scored': scored, 'conceded': conceded, 'notes': self.notes}
         if self.team is not None:

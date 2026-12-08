@@ -10,14 +10,20 @@ cases where NO criticism may come out:
 - a gap in the back line with an attacker in it: flagged only when the ball's position is known;
 - pressure with cover (positive), two pressing one with a free opponent (improvement), the same with the free
   opponent's lane screened (not free), pressure without cover near the opponents' goal (never criticised);
-- the roles of a 4-4-2 inferred from pairwise positions, left and right per team direction.
+- the roles of a 4-4-2 inferred from pairwise positions, left and right per team direction;
+- a role read at the very sample asked, whatever was asked before (a cache filled per 5 s at the first sample asked named
+  BAR-RMA 40:58's runner 'Player 6' in a fresh report and 'right centre-back' in one from cached episodes), and the
+  nearest window found by bisection exactly as the definition picks it (ties to the earlier window).
 
 Run: python -m unittest test_moments_detectors        (from this directory)
 """
 import unittest
 
+import numpy as np
+
 import moments_synth as ms
 from soccer.moments import engine as en
+from soccer.moments import roles as rl
 from soccer.moments.detectors import back_line, pressure, support, wide_cover
 
 
@@ -238,6 +244,39 @@ class RolesTests(unittest.TestCase):
         k = s.k(40)
         got = {name: (e.role('A', a[name], k) or {}).get('line') for name in ('LB', 'LCB', 'RCB', 'RB')}
         self.assertEqual(set(got.values()), {'D'}, got)
+
+    def test_a_role_does_not_depend_on_what_asked_before(self):
+        s, a, b = back_scene()
+        data = s.build()
+        k1, k2 = int(np.searchsorted(data.t, 41.8-1e-6)), int(np.searchsorted(data.t, 42.2-1e-6))
+        self.assertEqual(k1//25, k2//25)                       # one 5 s stretch, the role changing inside it
+        orig = rl.Roles.role_at
+        rl.Roles.role_at = lambda self, pid, t: {'role': 'before' if t < 42.0 else 'after'}
+        try:
+            for order in ((k1, k2), (k2, k1)):
+                e = en.Engine(data)
+                got = {k: e.role('A', a['LB'], k)['role'] for k in order}
+                self.assertEqual(got, {k1: 'before', k2: 'after'}, order)
+        finally:
+            rl.Roles.role_at = orig
+
+    def test_the_nearest_window_is_found_as_the_definition_picks_it(self):
+        s, a, b = back_scene()
+        e = en.Engine(s.build())
+        for team, people in (('A', a), ('B', b)):
+            R = e.roles[team]
+
+            def by_scan(pid, t):
+                items = R.by_pid.get(pid) or []
+                dfn = [it for it in items if it[1].get('basis') == 'defending' and abs(it[0]-t) <= rl.DEFENDING_NEAR_S]
+                if dfn:
+                    return min(dfn, key=lambda it: abs(it[0]-t))[1]
+                best = min(items, key=lambda it: abs(it[0]-t)) if items else None
+                return best[1] if best is not None and abs(best[0]-t) <= rl.NEAR_S else None
+            for pid in people.values():
+                cs = [c for c, _ in R.by_pid.get(pid, [])]
+                for t in list(np.arange(-60.0, 200.0, .7))+[(x+y)/2 for x, y in zip(cs, cs[1:])]:
+                    self.assertIs(R.role_at(pid, float(t)), by_scan(pid, float(t)), (team, pid, t))
 
 
 if __name__ == '__main__':

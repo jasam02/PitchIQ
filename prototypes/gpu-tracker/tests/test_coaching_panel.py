@@ -179,7 +179,7 @@ const buttonsIn = (root, text) => find(root, (n) => n.tagName === 'BUTTON' && n.
 // ---------- coaching v2 ----------
 const svgInfo = (root) => ({
   viewBox: root.attrs ? root.attrs.viewBox || null : null,
-  shapes: find(root, (n) => ['CIRCLE', 'ELLIPSE', 'RECT', 'POLYGON', 'POLYLINE'].includes(n.tagName)).map((n) => ({tag: n.tagName, stroke: n.attrs.stroke || null, fill: n.attrs.fill || null,
+  shapes: find(root, (n) => ['CIRCLE', 'ELLIPSE', 'RECT', 'POLYGON', 'POLYLINE', 'PATH'].includes(n.tagName)).map((n) => ({tag: n.tagName, stroke: n.attrs.stroke || null, fill: n.attrs.fill || null,
     dash: n.attrs['stroke-dasharray'] || null, opacity: n.attrs['stroke-opacity'] || null, fillOpacity: n.attrs['fill-opacity'] || null, points: n.attrs.points || null,
     cx: n.attrs.cx ? Number(n.attrs.cx) : null, cy: n.attrs.cy ? Number(n.attrs.cy) : null, x: n.attrs.x ? Number(n.attrs.x) : null})),
   texts: find(root, (n) => n.tagName === 'TEXT').map((n) => ({text: n.textContent, fill: n.attrs.fill, x: Number(n.attrs.x), y: Number(n.attrs.y), anchor: n.attrs['text-anchor']}))});
@@ -394,7 +394,8 @@ async function drawing(job) {
   const texts = (root) => find(root, (n) => n.tagName === 'TEXT').map((n) => n.textContent);
   return {board: boardLog, video: videoLog, svg: {circles: find(svg, (n) => n.tagName === 'CIRCLE').length, texts: texts(svg), viewBox: svg.attrs.viewBox,
                                                    polylines: find(svg, (n) => n.tagName === 'POLYLINE').length, polygons: find(svg, (n) => n.tagName === 'POLYGON').length},
-          overlay: {viewBox: over.attrs.viewBox, aspect: over.attrs.preserveAspectRatio, texts: texts(over), ellipses: find(over, (n) => n.tagName === 'ELLIPSE').length},
+          overlay: {viewBox: over.attrs.viewBox, aspect: over.attrs.preserveAspectRatio, texts: texts(over), ellipses: find(over, (n) => n.tagName === 'ELLIPSE').length,
+                    arcs: find(over, (n) => n.tagName === 'PATH').length},
           plain: sandbox.Coaching.plainLabels('A-03 passed B-07 and A-77; GK-1 stayed', labels),
           corrected: job.corrected ? Object.fromEntries(sandbox.Coaching.labelMap(job.corrected)) : null};
 }
@@ -752,8 +753,10 @@ class Drawing(unittest.TestCase):
         self.assertTrue(any(c[0] == 'fillText' and c[1] == 'COACHING ILLUSTRATION' for c in log))
 
     def test_video_layer_and_svgs(self):
-        self.assertTrue(any(c[0] == 'fillText' and c[1] == 'A-02' for c in self.out['video']), 'the involved player A-03 is labelled A-02')
-        self.assertTrue(any(c[0] == 'ellipse' for c in self.out['video']))
+        # the involved player A-03 is labelled with his display label A-02, read as 'Player 2' in a pill beside him
+        self.assertTrue(any(c[0] == 'fillText' and c[1] == 'Player 2' for c in self.out['video']), 'the involved player A-03 is labelled Player 2 (A-02)')
+        self.assertFalse(any(c[0] == 'fillText' and c[1] in ('A-02', 'A-03') for c in self.out['video']), 'no raw label over the video')
+        self.assertTrue(any(c[0] == 'ellipse' for c in self.out['video']), 'a ring at the feet (an ellipse without a homography)')
         svg = self.out['svg']
         players = sum(1 for e in self.ev['diagram']['elements'] if e['type'] == 'player')
         self.assertGreaterEqual(svg['circles'], players)
@@ -762,8 +765,9 @@ class Drawing(unittest.TestCase):
         self.assertIn('Team A attacks \u2192', svg['texts'])
         self.assertGreaterEqual(svg['polygons'], 2, 'the zone and the band')
         o = self.out['overlay']
-        self.assertEqual((o['viewBox'], o['aspect'], o['ellipses']), ('0 0 1920 1080', 'none', 4))
-        self.assertIn('A-02', o['texts'])
+        self.assertEqual((o['viewBox'], o['aspect']), ('0 0 1920 1080', 'none'))
+        self.assertGreaterEqual(o['arcs'], 2, 'the rings at the feet, open behind the body (no pixels to key in the report)')
+        self.assertIn('Player 2', o['texts'])
         self.assertEqual(self.out['plain'], 'A-02 passed B-05 and A-77; GK-1 stayed', 'unknown ids stay as they are')
 
 
@@ -1817,39 +1821,40 @@ class V2Drawing(unittest.TestCase):
                       {'kind': 'paint2', 'follow': {'focus': [{'id': 'A-04', 'tone': 'review', 'secondary': False}], 'support': [{'id': 'A-05', 'team': 'A'}],
                                                     'relations': [{'a': 'A-04', 'b': 'A-05', 'kind': 'cover', 'ok': False}]}, 'people': people, 'tier': 'image'},
                       {'kind': 'paint2', 'diagram': ev['diagram'], 'colours': {'A': '#ff0000', 'B': '#00ff00'}},
-                      {'kind': 'paint2', 'diagram': ev['diagram'], 'colours': {'A': '#ff3c9f', 'B': '#ffffff'}})
+                      {'kind': 'paint2', 'diagram': ev['diagram'], 'colours': {'A': '#ff5050', 'B': '#ff40c0'}})
         (cls.world, cls.pinned, cls.image, cls.crowded, cls.channel, cls.follow, cls.follow_image, cls.adversarial, cls.fallback) = cls.out
 
     def test_the_diagram_draws_every_new_element(self):
         d = self.world['diagram']
         zone = [s for s in d['shapes'] if s['tag'] == 'POLYGON' and s['stroke'] == '#7dffb0']
         self.assertEqual(len(zone), 1, 'one dotted area in the zone colour')
-        self.assertTrue(zone[0]['dash'].startswith('0.12'), 'dotted: dots of 0.35 x the line width')
-        self.assertGreater(len([s for s in d['shapes'] if s['tag'] == 'POLYLINE' and s['stroke'] == '#7dffb0' and s['opacity'] == '0.45']), 0, 'a light hatch')
+        self.assertTrue(zone[0]['dash'].startswith('0.56'), 'dashed: a suggestion (1.6 x the line width)')
+        self.assertFalse(any(s['tag'] == 'POLYLINE' and s['stroke'] == '#7dffb0' and not s['dash'] for s in d['shapes']), 'no hatch: a soft area (the dashed polyline is the movement arrow)')
+        self.assertTrue(any(s['tag'] == 'POLYGON' and s['fill'] == '#7dffb0' and s['fillOpacity'] == '0.1' for s in d['shapes']), 'faintly filled')
         rel = [s for s in d['shapes'] if s['stroke'] == '#ffffff' and s['opacity'] == '0.45']
         self.assertEqual(len(rel), 1)
         self.assertIsNotNone(rel[0]['dash'], 'a missing relation is dashed')
-        self.assertTrue(any(s['tag'] == 'CIRCLE' and s['stroke'] == '#ff4d6d' for s in d['shapes']), 'the reviewed player is ringed in the review colour')
-        arrow = [s for s in d['shapes'] if s['tag'] == 'POLYLINE' and s['stroke'] == '#7dffb0' and s['dash'] and s['opacity'] is None]
+        self.assertTrue(any(s['tag'] == 'CIRCLE' and s['stroke'] == '#ff5a4e' for s in d['shapes']), 'the reviewed player is ringed in the error colour')
+        arrow = [s for s in d['shapes'] if s['tag'] == 'POLYLINE' and s['stroke'] == '#7dffb0' and s['dash'] and s['opacity'] in (None, '1')]
         self.assertEqual(len(arrow), 1, 'one dashed movement arrow')
         texts = [t['text'] for t in d['texts']]
         for text in ('A-03', 'A-05', 'B-10', 'possible covering area', '14 m', 'Pressure on the ball; nobody covered behind it.'):
             self.assertIn(text, texts)
         caption = next(t for t in d['texts'] if t['text'].startswith('Pressure on the ball'))
         self.assertEqual(caption['anchor'], 'start')
-        self.assertAlmostEqual(caption['x'], 4.5+3.1*.6, places=2, msg='the caption at the top left of the pitch')
+        self.assertAlmostEqual(caption['x'], 4.5+3.1*.8*.7, places=2, msg='the caption at the top left of the pitch')
         faint = [s for s in d['shapes'] if s['tag'] == 'CIRCLE' and s['fill'] == '#f6b564']
         self.assertEqual(faint[0]['fillOpacity'], '0.5', 'a player the annotation is not about is faint')
 
     def test_tier_gating_on_the_video(self):
         world = self.world['overlay']['shapes']
         self.assertTrue(any(s['tag'] == 'POLYGON' and s['stroke'] == '#7dffb0' for s in world), 'world: the area over the video')
-        self.assertTrue(any(s['tag'] == 'ELLIPSE' and s['stroke'] == '#ff4d6d' for s in world), 'world: an outline at the feet')
+        self.assertTrue(any(s['tag'] == 'PATH' and s['stroke'] == '#ff5a4e' for s in world), 'world: a ring at the feet')
         pinned = self.pinned['overlay']['shapes']
         self.assertFalse(any(s['stroke'] == '#7dffb0' for s in pinned), 'pinned: no area, no arrow')
-        self.assertTrue(any(s['tag'] == 'ELLIPSE' and s['stroke'] == '#ff4d6d' for s in pinned))
+        self.assertTrue(any(s['tag'] == 'PATH' and s['stroke'] == '#ff5a4e' for s in pinned))
         image = self.image['overlay']['shapes']
-        self.assertEqual([s['tag'] for s in image if s['stroke'] == '#ff4d6d'], ['RECT'], 'image: the box is outlined, nothing on the pitch')
+        self.assertEqual([s['tag'] for s in image if s['stroke'] == '#ff5a4e'], ['RECT'], 'image: the box is outlined, nothing on the pitch')
         self.assertFalse(any(s['opacity'] == '0.45' and s['stroke'] == '#ffffff' and s['tag'] == 'POLYLINE' for s in image), 'image: no relation line')
         self.assertTrue(any(c[0] == 'ellipse' for c in self.world['video']), 'the page canvas draws the same overlay')
 
@@ -1866,13 +1871,13 @@ class V2Drawing(unittest.TestCase):
         self.assertEqual(self.out[0]['diagram']['viewBox'], '0 -4.6 114 85.6')
 
     def test_the_element_budget(self):
-        rings = [s for s in self.crowded['diagram']['shapes'] if s['tag'] == 'CIRCLE' and s['stroke'] == '#ff4d6d']
+        rings = [s for s in self.crowded['diagram']['shapes'] if s['tag'] == 'CIRCLE' and s['stroke'] == '#ff5a4e']
         self.assertEqual(len(rings), 2, 'at most two focus elements are drawn (DESIGN 5.5)')
 
     def test_the_channel_is_drawn_faint_in_the_review_colour(self):
         ch = [s for s in self.channel['diagram']['shapes'] if s['tag'] == 'POLYGON' and s['fill'] == '#ff4d6d']
         self.assertEqual(len(ch), 1)
-        self.assertEqual(ch[0]['fillOpacity'], '0.12')
+        self.assertEqual(ch[0]['fillOpacity'], '0.1')
 
     def test_adversarial_team_colours_change_the_palette(self):
         d = self.adversarial['diagram']['shapes']
@@ -1880,20 +1885,21 @@ class V2Drawing(unittest.TestCase):
         self.assertTrue(any(s['tag'] == 'CIRCLE' and s['stroke'] == '#ff2fd1' for s in d), 'magenta instead')
         self.assertTrue(any(s['tag'] == 'POLYGON' and s['stroke'] == '#5cf2ff' for s in d), 'aqua: the colour farthest from a green team')
 
-    def test_a_white_fallback_outline_has_a_dashed_dark_halo(self):
-        d = self.fallback['diagram']['shapes']
-        rings = [s for s in d if s['tag'] == 'CIRCLE' and s['stroke'] == '#ffffff' and s['fill'] == 'none' and s['opacity'] is None]
-        halos = [s for s in d if s['tag'] == 'CIRCLE' and s['stroke'] == '#07131bd9' and s['dash']]
-        self.assertTrue(rings and halos, 'the focus ring is white over a dashed dark halo')
+    def test_a_ring_too_close_to_a_team_colour_gets_a_white_inner_line_and_its_glyph(self):
+        # red and magenta teams: every error colour is within CIEDE2000 20 of one of them (semanticPalette's fallback)
+        d = self.fallback['diagram']
+        inner = [s for s in d['shapes'] if s['tag'] == 'CIRCLE' and s['stroke'] == '#ffffff' and s['fill'] == 'none']
+        self.assertTrue(inner, 'a white inner line marks the ring')
+        self.assertIn('!', [t['text'] for t in d['texts']], 'and its glyph says what it means')
 
     def test_the_follow_layer(self):
         fo = self.follow['followOf']
         self.assertEqual(fo['relations'], [{'a': 'A-04', 'b': 'A-05', 'kind': 'cover', 'ok': False}])
         video = self.follow['followVideo']
-        ellipses = [c for c in video if c[0] == 'ellipse']
-        self.assertEqual([(c[1], c[2]) for c in ellipses], [(310.0, 300.0), (310.0, 300.0), (410.0, 290.0), (410.0, 290.0)],
-                         'support then focus, at the feet of the live boxes (1000 x 500)')
-        self.assertTrue(any(c[0] == 'lineTo' and (c[1], c[2]) == (310.0, 300.0) for c in video), 'the relation joins the feet')
+        centres = [(c[1], c[2]) for c in video if c[0] == 'ellipse']
+        self.assertEqual(list(dict.fromkeys(centres)), [(310.0, 300.0), (410.0, 290.0)], 'support then focus, at the feet of the live boxes (1000 x 500)')
+        self.assertTrue(all(centres.count(c) >= 2 for c in set(centres)), 'each ring over its dark edge')
+        self.assertTrue(any(c[0] == 'lineTo' and 310 < c[1] < 410 and 280 < c[2] < 310 for c in video), 'the relation runs from ring to ring')
         self.assertFalse(any(c[0] == 'fillText' and c[1] == '14 m' for c in video), 'no stale value while following')
         image = self.follow_image['followVideo']
         self.assertTrue(any(c[0] == 'rect' for c in image))
@@ -2469,7 +2475,8 @@ def js_function(src, name):
 
 
 def node(script):
-    done = subprocess.run([NODE, '-e', script], capture_output=True, text=True, encoding='utf-8', timeout=120)
+    # on stdin, not '-e': the page blocks some scripts embed outgrow a Windows command line (32767 characters)
+    done = subprocess.run([NODE, '-'], input=script, capture_output=True, text=True, encoding='utf-8', timeout=120)
     if done.returncode:
         raise AssertionError(done.stderr[-3000:])
     return json.loads(done.stdout)
