@@ -1,0 +1,128 @@
+{
+ "version": 1,
+ "notes": "Exercises the match report suggests where PitchIQ's drill library (soccer/coaching/drills.json) has none for a topic within one level of the team's (the library's attacking drills stop at level 3). Same fields as the library; 'topics' are the match report's finding topics (plan.TOPICS) an exercise trains. Used by plan.training only.",
+ "drills": [
+  {
+   "drill_id": "mr_end_zone_runner",
+   "name": "End-Zone Game: Find the Runner",
+   "topics": [
+    "runs"
+   ],
+   "development_level": [
+    5,
+    6,
+    7
+   ],
+   "primary_skill": "spread_when_attacking",
+   "secondary_skills": [],
+   "recommended_format": [
+    "9v9",
+    "11v11"
+   ],
+   "duration": {
+    "minutes": 20
+   },
+   "field_setup": {
+    "notes": "7 v 7 in a 55 x 40 m area; score by passing to a team-mate who runs into a 10 m end zone. Nobody may wait in the end zone, so every goal needs a run timed with the pass."
+   },
+   "coaching_points": [
+    "Runner: go as the passer looks up, on a curved run that keeps you onside.",
+    "Passer: look past the nearest option and play into the space ahead of the runner, not to feet.",
+    "Time the pass to the run: a run is wasted when the ball comes a second late."
+   ]
+  },
+  {
+   "drill_id": "mr_rondo_exit",
+   "name": "Rondo: Play Out of Pressure",
+   "topics": [
+    "support"
+   ],
+   "development_level": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "primary_skill": "spread_when_attacking",
+   "secondary_skills": [],
+   "recommended_format": [
+    "7v7",
+    "9v9",
+    "11v11"
+   ],
+   "duration": {
+    "minutes": 15
+   },
+   "field_setup": {
+    "notes": "5 v 3 in a 20 x 20 m square; after five passes, a pass to a target player outside scores. The three defenders press together; a defender who wins the ball swaps with the player who lost it."
+   },
+   "coaching_points": [
+    "Move to give an angle before the pressure arrives, not after it.",
+    "Open your body as you receive, so you can see the next pass.",
+    "Keep two options near the ball: one short, one beyond the pressure."
+   ]
+  },
+  {
+   "drill_id": "mr_eight_second_attack",
+   "name": "Eight-Second Transition Game",
+   "topics": [
+    "counter"
+   ],
+   "development_level": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "primary_skill": "spread_when_attacking",
+   "secondary_skills": [],
+   "recommended_format": [
+    "7v7",
+    "9v9",
+    "11v11"
+   ],
+   "duration": {
+    "minutes": 20
+   },
+   "field_setup": {
+    "notes": "7 v 7 with goalkeepers on a 60 x 45 m pitch; a goal within eight seconds of winning the ball counts double. After the eight seconds play goes on as normal."
+   },
+   "coaching_points": [
+    "When you win the ball, look forward first: the space is there before they recover.",
+    "The players nearest the ball sprint forward at once to give the first pass a target.",
+    "If the forward pass is not on, keep the ball and attack again."
+   ]
+  },
+  {
+   "drill_id": "mr_win_it_keep_it",
+   "name": "Win It, Keep It",
+   "topics": [
+    "after_winning"
+   ],
+   "development_level": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "primary_skill": "spread_when_attacking",
+   "secondary_skills": [],
+   "recommended_format": [
+    "7v7",
+    "9v9",
+    "11v11"
+   ],
+   "duration": {
+    "minutes": 15
+   },
+   "field_setup": {
+    "notes": "6 v 6 plus two neutrals in 40 x 30 m; three passes in a row after winning the ball score a point. A pass to a neutral player who faces forward scores two."
+   },
+   "coaching_points": [
+    "Look around before you win the ball, so you already know where the first pass goes.",
+    "The players near the ball spread out at once to give a safe first pass.",
+    "Do not force the forward pass: keep the ball first, then go forward."
+   ]
+  }
+ ]
+}

@@ -3,7 +3,9 @@
 BallRunner(model).run(video, first, last, motion) -> {frame: [(x, y, score), ...]} for every frame first..last.
 An ensemble checkpoint (soccer/ballnet.save_ensemble) runs every member on the same input and fuses their peaks.
 `motion(source, target)` returns the 3x3 transform taking pixels of frame `source` into frame `target` (or None: the
-neighbour is used as it is, as at a cut or the very first frames). The warp is the same as cv2.warpPerspective with
+neighbour is used as it is, as at a cut or the very first frames). The network's frame offsets are stretched by
+ballnet.frame_step of the video's frame rate (2 at 50/59.94 fps: the input spans the time it spanned in training);
+`step` forces a stretch (1: the offsets as frames, whatever the frame rate). The warp is the same as cv2.warpPerspective with
 INTER_LINEAR and BORDER_REPLICATE (what training used), done with torch.grid_sample on pixel centres."""
 from collections import deque
 
@@ -19,9 +21,11 @@ class BallRunner:
     # batch 1: measured on an RTX 5080 with the v3+v5a ensemble (300 full-HD frames): batch 6 21.3 ms a frame and 5.4 GB
     # of GPU memory reserved, batch 1 19.8 ms and 1.1 GB: a full-HD frame fills the GPU alone, and a full match runs
     # several of these jobs side by side next to the tracker's detectors.
-    def __init__(self, model_path, device='cuda', batch=1, k=10, floor=.02):
+    def __init__(self, model_path, device='cuda', batch=1, k=10, floor=.02, step=None):
         self.net = bn.load(model_path, device).to(memory_format=torch.channels_last)
         self.offsets = tuple(self.net.offsets)
+        self.step = step          # None: from each video's frame rate (ballnet.frame_step)
+        self.last_step = None     # the stretch the last run used
         self.version = getattr(self.net, 'version', None)
         self.device = device
         self.batch = batch
@@ -46,8 +50,11 @@ class BallRunner:
         return F.grid_sample(img[None], grid, mode='bilinear', padding_mode='border', align_corners=True)[0]
 
     def run(self, video, first, last, motion, progress=None):
-        lo, hi = min(self.offsets), max(self.offsets)
         cap = cv2.VideoCapture(str(video))
+        step = int(self.step) if self.step else bn.frame_step(cap.get(cv2.CAP_PROP_FPS))
+        self.last_step = step
+        offsets = tuple(o*step for o in self.offsets)
+        lo, hi = min(offsets), max(offsets)
         start = max(0, first+lo)
         cap.set(cv2.CAP_PROP_POS_FRAMES, start)
         frames = {}       # index -> (3, h, w) float tensor on the device, RGB in [0, 1]
@@ -70,7 +77,7 @@ class BallRunner:
             xs = []
             for t in targets:
                 chans = []
-                for o in self.offsets:
+                for o in offsets:
                     g = t+o
                     if g not in frames:
                         g = min(frames, key=lambda k: abs(k-g))   # past the video's ends: the nearest frame

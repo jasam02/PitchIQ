@@ -16,9 +16,10 @@ pitch metres with z DOWN (x along the length, y from the far touchline to the ne
 x = 0 for a camera on the near side): a camera above the pitch has a negative z. H (world metres -> image pixels) =
 K R [e1 | e2 | -C].
 
-The paint (Evidence): pitch.line_masks' thin bright ridges with grass on both sides (h_line | v_line), without compact
-blobs (a white shirt), the people's boxes masked; its distance transform tells, for any mask pixel, how far and where
-the nearest paint is.
+The paint (Evidence): pitch.line_masks' thin bright ridges with grass on both sides (h_paint | v_paint: the ridge with
+the frame's own thresholds, pitch.paint_thresholds, so that the dim markings of an evening match count), without
+compact blobs (a white shirt), the people's boxes masked; its distance transform tells, for any mask pixel, how far and
+where the nearest paint is.
 
   snap    from a prior homography (the model carried by the camera motion): the closest camera at the known place
           (params), then an ICP of the 4 parameters on the paint (point-to-line residuals, Cauchy weights, gates
@@ -244,7 +245,9 @@ class Evidence:
     boxes, masked out (a white kit on the grass is a thin bright ridge too)."""
 
     def __init__(self, masks, width, height, boxes=()):
-        h_line, v_line = masks['h_line'], masks['v_line']
+        # The frame's own paint thresholds when the masks carry them (pitch.paint_thresholds: dark, smooth grass
+        # relaxes the fixed ridge), else the fixed ridge.
+        h_line, v_line = masks.get('h_paint', masks['h_line']), masks.get('v_paint', masks['v_line'])
         self.mh, self.mw = h_line.shape
         self.sx, self.sy = self.mw/width, self.mh/height
         # pitch.line_masks shrinks the frame with INTER_AREA: mask pixel j covers image pixels [j/sx, (j+1)/sx), its
@@ -473,6 +476,19 @@ def shift_px(Ha, Hb, width, height):
         return math.inf
     d = np.hypot(*(moved-px).T)
     return float(d.mean()) if np.isfinite(d).all() else math.inf
+
+
+def settle(camera, ev, H):
+    """The camera at the known place closest to H, fitted to the paint with the search's gates and no pull towards H:
+    the oriented homography, or None. No acceptance rule: for judging a place against independent solutions of the
+    same frames (fullmatch/calibration.match_camera), not for a tick."""
+    start = camera.params(H)
+    if start is None or ev.count < 20:
+        return None
+    done = _icp(camera, ev, start[0], start[1], SEARCH_GATES)
+    if done is None:
+        return None
+    return field.orient(camera.homography(done[0], done[1]), camera.width, camera.height)
 
 
 def snap(camera, ev, H_prior):

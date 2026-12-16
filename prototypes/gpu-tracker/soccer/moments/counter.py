@@ -47,7 +47,7 @@ BRIEF_S = 5.0               # the other team on the ball this long or less, the 
                             # interruption of the counter, not its end
 STEP_S = 1.0                # the ball's depth is read in steps this long for the directness
 SET_PIECES = ('CORNER_KICK', 'FREE_KICK', 'THROW_IN')
-STOPS = ('OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'NON_MATCH_FOOTAGE')    # the match state's stoppages (goals.STOPS)
+STOPS = ('OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'HYDRATION_BREAK', 'NON_MATCH_FOOTAGE')    # goals.STOPS
 RESTART_NEAR_S = 3.0        # a restart event this close to the end of a stoppage restarted it (goals._restart_before)
 KINDS = ('counter_attack', 'high_turnover')
 WORDS = {'counter_attack': 'a counter-attack', 'high_turnover': 'a high turnover'}

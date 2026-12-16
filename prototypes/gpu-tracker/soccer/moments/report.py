@@ -203,6 +203,7 @@ def analyse(folder, progress=None, cache=True, rec2=None, stage=None):
         from fullmatch import gamestate as gs, halftime as ht
         ht.apply_to_data(data, snap['index'], snap['halftime'])
         data.open_play = gs.eligible(gs.mask_at(snap['masks'], data.t), 'open_play')
+        gl.stop_late_whistles(data, snap['state'])     # play stopped at the whistle, not when the match state saw it
         data.match_state = snap['state']     # its restarts: a counter-attack after the opponents' set piece (counter.py)
         rec = rec2 if rec2 is not None else possession_v2(folder, snap)
         if rec is not None:
@@ -858,6 +859,8 @@ def assemble(data, engine, eps_all, team, prof, kits, timings=None, akey='', sta
     strengths, improvements, supporting, vcounts = vl.select(
         eps, data, prof['band'], lambda k: k in cw.KINDS or k in lg.WRITERS,
         lambda k: bool(cw.POINTERS.get(k) or lg.POINTERS.get(k)))
+    if improvements:            # the ratings' 'no clear weakness' never stands alone next to featured improvements
+        match_analysis = pf.with_moments(match_analysis)
     pats = vl.patterns(eps)
     pattern_of = {}
     for kind, items in pats.items():

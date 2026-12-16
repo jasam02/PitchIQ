@@ -27,13 +27,17 @@ appears from a player or at the edge, not in open grass): their peaks are taken 
 overlay (the same pixels for many seconds while the camera moves: a logo, a clock) are left out before decoding.
 Where it is going (every shown frame with pitch positions around it): `pitchVelocity` (m/s along the pitch's length and
 width, a least-squares fit over +-VELOCITY_S of the shown path), `heading` (degrees, 0 = towards the right goal) and,
-for a moving ball, `forecast`: where it will be FORECAST_S later if it rolls on, slowing by ROLL_DECEL (a ball in the air
-is not modelled: its ground projection is not where it is).
+for a moving ball, `forecast`: where it will be FORECAST_S later if it rolls on, slowing by ROLL_DECEL.
+Where the run's registration is trusted (`geometry`, FLIGHTS below), the camera's place makes the picture three-
+dimensional (soccer/ball_flight.py): peaks where the match ball cannot be at any height are left out, and a ball in the
+air is followed as a flight (gravity, drag, spin): shown along its arc where it is hidden, with its height, the point of
+the pitch under it and where it goes (`forecast` model 'flight').
 """
 import math
 
 import numpy as np
 
+from . import ball_flight
 from .ball_path import _chain, _pixels_per_metre, lower_body
 
 NODE_FLOOR = .15        # peaks below this are not on any path
@@ -137,6 +141,33 @@ OVERLAY_SHARE = .15
 OVERLAY_PAN_PX = 8.0
 OVERLAY_FIXED_PX = 2.0
 OVERLAY_SPAN_S = (.5, 1.5)
+# Where the match ball can be and the ball in the air (soccer/ball_flight.py), on frames whose registration is trusted,
+# with the camera's place (the run's match camera, else found from the homographies themselves):
+#   - a peak whose sight line misses the field (its lines widened by ball_flight.MARGIN_M) by more than MISS_M at every
+#     height from the grass to ball_flight.ZMAX is not the ball in play (below the near touchline: a bench, a
+#     photographer, the near stands, a watermark): it is left out;
+#   - a peak over the field only LIFT_M or more above the grass (above the far touchline: the boards, the far stands) is
+#     the ball only in the air: unless it is a sighting of a flight it costs AIR_ONLY_COST more (None: it is left out).
+#     Not left out: a low camera (an amateur's on a pole ~5 m up) sees a corner from the far flag nearly edge on, and
+#     its flight does not fit the pictures to RMS_PX there (the registration's few px are metres in 3D), while the ball
+#     plainly crosses the picture: the plain tracker follows it, at a price that stray peaks in the stands do not pay;
+#   - a flight (ball_flight.find: a run of peaks that a ball under gravity, drag and spin explains) is the ball in the
+#     air: its sightings are not "far from every player" (FAR_COST measures on the grass, where that ball is not), they
+#     are worth FLIGHT_BONUS more, a link between two of them pays no speed (the flight explains it) and FLIGHT_SKIP of
+#     the price per hidden second, up to FLIGHT_GAP_S; the frames between are shown along the flight's picture, with
+#     its height and the point of the pitch under it (`pitch`; where the sight line meets the grass stays as
+#     `pitchProjected`). Tied to the grass at a kick or a trap (ball_flight.find) a flight places the ball within ~1.5 m
+#     (AIR_SIGMA_M), untied only within metres (one camera cannot tell near and held up by spin from far and falling
+#     freely): its pitch positions get the registration's confidence times AIR_TRUST.
+FLIGHTS = True
+MISS_M = 3.0
+LIFT_M = 1.5
+AIR_ONLY_COST = 1.0
+FLIGHT_BONUS = 1.0
+FLIGHT_SKIP = .3
+FLIGHT_GAP_S = 2.5
+AIR_SIGMA_M = (1.5, 6.0)
+AIR_TRUST = (.9, .45)
 
 
 def _apply(A, x, y):
@@ -144,25 +175,41 @@ def _apply(A, x, y):
     return p[0]/p[2], p[1]/p[2]
 
 
-def decode(peaks, times, motions, people, W, H, players=None):
+def decode(peaks, times, motions, people, W, H, players=None, flight_of=None, air_only=None):
     """peaks[i]: [(x, y, p)] of frame i (source px); times[i] seconds; motions[i] = (M, reliable, cut) as the pipeline
     logs them; people[i]: the frame's people (boxes normalized) for the pixels-per-metre estimate; players[i]: those of
-    them the ball can be near (default: all of them). Returns per frame
-    None (not on the path) or (node index, link) with link = {'from': h, 'speed': m/s, 'skipped': frames} or None."""
+    them the ball can be near (default: all of them); flight_of[i]: {(x, y): flight} of the frame's peaks that are
+    sightings of a flight, air_only[i]: {(x, y)} of those only the ball in the air can be, no flight's (FLIGHTS). Returns per frame None (not on the path) or (node index, link) with
+    link = {'from': h, 'speed': m/s, 'skipped': frames} (and 'flight' when both ends are sightings of one) or None."""
     n = len(peaks)
     T, breaks, unreliable = _chain(motions)
     Tinv = [np.linalg.inv(t) for t in T]
     nodes = [[(x, y, p) for x, y, p in pk if p >= NODE_FLOOR] for pk in peaks]
     emit = [np.array([-math.log(max(p, 1e-4)/max(1-p, 1e-4))-VISIBLE_PRIOR for _, _, p in nd]) for nd in nodes]
     pxm = [np.array([_pixels_per_metre(people[i] or [], y, H) for x, y, p in nd]) for i, nd in enumerate(nodes)]
+    fl = [np.array([flight_of[i].get((x, y), -1) if flight_of else -1 for x, y, _ in nd], int) for i, nd in enumerate(nodes)]
+    sightings = {}                                       # flight -> [(frame, node)], in frame order
+    for i in range(n):
+        for j in np.nonzero(fl[i] >= 0)[0]:
+            sightings.setdefault(int(fl[i][j]), []).append((i, int(j)))
+            emit[i][j] -= FLIGHT_BONUS
+    if air_only and AIR_ONLY_COST:
+        for i, nd in enumerate(nodes):
+            if air_only[i]:
+                for j, (x, y, p) in enumerate(nd):
+                    if (x, y) in air_only[i] and fl[i][j] < 0:
+                        emit[i][j] += AIR_ONLY_COST
     if FAR_COST:
         for i, nd in enumerate(nodes):
             for j, (x, y, p) in enumerate(nd):
+                if fl[i][j] >= 0:
+                    continue                             # in the air: the grass under its picture says nothing
                 d = nearest_player_m((players or people)[i] or [], x, y, W, H, pxm[i][j])
                 if d is not None and d > FAR_FREE_M:
                     emit[i][j] += FAR_COST*min(1.0, (d-FAR_FREE_M)/(FAR_FULL_M-FAR_FREE_M))
     fps = (n-1)/max(1e-6, times[-1]-times[0]) if n > 1 else 30.0
     max_gap = max(1, int(round(MAX_GAP_S*fps)))
+    flight_gap = max(max_gap, int(round(FLIGHT_GAP_S*fps)))
     best = [np.full(len(nd), np.inf) for nd in nodes]   # cheapest path ending on node j of frame i
     back = [[None]*len(nd) for nd in nodes]              # (h, k, link) or ('start',)
     miss = np.zeros(n)                                   # cheapest path ending in MISS at frame i
@@ -194,6 +241,7 @@ def decode(peaks, times, motions, people, W, H, players=None):
         src_h = np.full(len(nodes[i]), -1)
         src_k = np.zeros(len(nodes[i]), int)
         src_v = np.zeros(len(nodes[i]))
+        src_f = np.zeros(len(nodes[i]), bool)
         for h in range(i-1, max(segment_start, i-max_gap)-1, -1):
             if not nodes[h]:
                 continue
@@ -211,6 +259,9 @@ def decode(peaks, times, motions, people, W, H, players=None):
             hidden_s = max(0.0, dt-(times[i]-times[i-1])) if skipped else 0.0
             pen = SKIP_S*hidden_s+(.3*(unrel[i+1]-unrel[h+1]) if skipped else 0.0)
             c = best[h][None, :]+pen+(v/V0)**2+np.where(v > MAX_SPEED, JUMP, 0.0)
+            same = (fl[i][:, None] >= 0) & (fl[i][:, None] == fl[h][None, :])
+            if same.any():
+                c = np.where(same, best[h][None, :]+FLIGHT_SKIP*pen, c)      # the flight explains the move
             c = np.where(ok[None, :], c, np.inf)
             kk = np.argmin(c, axis=1)
             cj = c[np.arange(len(kk)), kk]
@@ -219,13 +270,27 @@ def decode(peaks, times, motions, people, W, H, players=None):
             src_h = np.where(better, h, src_h)
             src_k = np.where(better, kk, src_k)
             src_v = np.where(better, v[np.arange(len(kk)), kk], src_v)
+            src_f = np.where(better, same[np.arange(len(kk)), kk], src_f)
+        for j in np.nonzero(fl[i] >= 0)[0]:              # a flight bridges longer: from its earlier sightings
+            for h, k in sightings[int(fl[i][j])]:
+                if h >= i-max_gap:
+                    break
+                if h < max(segment_start, i-flight_gap) or not np.isfinite(best[h][k]):
+                    continue
+                hidden_s = max(0.0, times[i]-times[h]-(times[i]-times[i-1]))
+                c = best[h][k]+FLIGHT_SKIP*(SKIP_S*hidden_s+.3*(unrel[i+1]-unrel[h+1]))
+                if c < cost[j]:
+                    cost[j], src_h[j], src_k[j], src_v[j], src_f[j] = c, h, k, 0.0, True
         best[i] = cost+emit[i]
         for j in range(len(nodes[i])):
             if src_h[j] < 0:
                 back[i][j] = ('start', start_from)
             else:
                 h = int(src_h[j])
-                back[i][j] = (h, int(src_k[j]), {'from': h, 'speed': float(src_v[j]), 'skipped': i-h-1})
+                link = {'from': h, 'speed': float(src_v[j]), 'skipped': i-h-1}
+                if src_f[j]:
+                    link['flight'] = int(fl[i][j])
+                back[i][j] = (h, int(src_k[j]), link)
     # the cheapest end: MISS at the last frame, or a node of the last frame
     path = [None]*n
     state = ('miss', n-1)
@@ -398,8 +463,8 @@ def velocities(frames, size=(105.0, 68.0), min_confidence=None):
     shown = [f['ball'].get('state') in ('TRACKED', 'MISSING') and f['ball'].get('pitch') is not None
              and (min_confidence is None or (f['ball'].get('pitchConfidence') or 0.0) >= min_confidence) for f in frames]
     for i in range(n):
-        if not shown[i]:
-            continue
+        if not shown[i] or frames[i]['ball'].get('height') is not None:
+            continue                                     # a ball in a flight has its own (airborne)
         lo = i
         while lo > max(0, i-k) and shown[lo-1]:
             lo -= 1
@@ -430,24 +495,29 @@ def velocities(frames, size=(105.0, 68.0), min_confidence=None):
                              'model': f'rolling, {ROLL_DECEL} m/s^2'}
 
 
-def finalize(frames, peaks, motions, W, H, to_pitch=None):
+def finalize(frames, peaks, motions, W, H, to_pitch=None, geometry=None):
     """Rewrite frames[i]['ball'] from the decoded path (the previous ball is kept as `previous`). Returns a report.
-    Velocities and forecasts are added afterwards (velocities), once the pitch positions' confidence is known."""
+    Velocities and forecasts are added afterwards (velocities), once the pitch positions' confidence is known; a ball in
+    a flight gets them here. geometry: the frames' cameras (ball_flight.Geometry) for where the ball can be and the ball
+    in the air (FLIGHTS), or None."""
     n = len(frames)
     times = [f['time'] for f in frames]
     people = [[p for p in f.get('people', []) if p.get('state') != 'rejected'] for f in frames]
     players = [[p for p in ppl if p.get('state') not in NOT_PLAYING] for ppl in people]
-    T0 = _chain(motions)[0]
+    T0, breaks0, _ = _chain(motions)
     overlay = burned_in(peaks, times, T0, [np.linalg.inv(t) for t in T0]) if n else set()
     on_overlay = 0
     if overlay:
         kept = [[q for q in pk if (int(q[0]//OVERLAY_CELL), int(q[1]//OVERLAY_CELL)) not in overlay] for pk in peaks]
         on_overlay = sum(len(a)-len(b) for a, b in zip(peaks, kept))
         peaks = kept
+    flights, flight_of, air_only, air = [], None, None, {}
+    if FLIGHTS and geometry is not None and n:
+        peaks, flights, flight_of, air_only, air = in_the_air(peaks, times, T0, breaks0, players, W, H, geometry)
     peeled = spares = 0
     Tinv0 = [np.linalg.inv(t) for t in T0]
     for attempt in range(PEEL_ROUNDS+1):
-        path, T, Tinv = decode(peaks, times, motions, people, W, H, players)
+        path, T, Tinv = decode(peaks, times, motions, people, W, H, players, flight_of, air_only)
         things = still_things(peaks, times, T0, Tinv0, people, H)
         spare = spare_things(things, path, T, Tinv, people, players, times, W, H)
         dropped, gone = still_unattended(path, T, Tinv, people, W, H, players, things, times) if APPEAR_RULE else ([], [])
@@ -470,18 +540,24 @@ def finalize(frames, peaks, motions, W, H, to_pitch=None):
     for i in seen:
         (x, y, p), link = path[i]
         out[i] = {'state': 'TRACKED', 'observed': True, 'origin': 'BALLNET', 'x': x, 'y': y, 'score': p,
-                  'speed': None if link is None else link['speed']}
+                  'speed': None if link is None else link['speed'], 'flight': flight_of[i].get((x, y)) if flight_of else None}
         if link is not None and link['skipped']:
             h = link['from']
             (ax, ay, ap), _ = path[h]
+            fid = link.get('flight')
             for m in range(h+1, i):
-                s = (times[m]-times[h])/max(1e-6, times[i]-times[h])
-                pa = _apply(T[m] @ Tinv[h], ax, ay)
-                pb = _apply(T[m] @ Tinv[i], x, y)
-                bx, by = (1-s)*pa[0]+s*pb[0], (1-s)*pa[1]+s*pb[1]
+                q = _flight_pixel(flights[fid]['flight'], times[m], geometry.cameras[m]) if fid is not None else None
+                if q is None:
+                    s = (times[m]-times[h])/max(1e-6, times[i]-times[h])
+                    pa = _apply(T[m] @ Tinv[h], ax, ay)
+                    pb = _apply(T[m] @ Tinv[i], x, y)
+                    q = (1-s)*pa[0]+s*pb[0], (1-s)*pa[1]+s*pb[1]
+                    along = None
+                else:
+                    along = fid
                 hidden = min(times[m]-times[h], times[i]-times[m])
-                out[m] = {'state': 'MISSING', 'observed': False, 'origin': 'INTERPOLATION', 'x': bx, 'y': by, 'score': None,
-                          'speed': link['speed'], 'hidden': hidden, 'missingFor': times[m]-times[h]}
+                out[m] = {'state': 'MISSING', 'observed': False, 'origin': 'INTERPOLATION', 'x': q[0], 'y': q[1], 'score': None,
+                          'speed': link['speed'], 'hidden': hidden, 'missingFor': times[m]-times[h], 'flight': along}
     # stretch ends: carry the ball on briefly at its last velocity
     for i in seen:
         nxt = i+1
@@ -495,15 +571,20 @@ def finalize(frames, peaks, motions, W, H, to_pitch=None):
         dt = max(1e-6, times[i]-times[h])
         px, py = _apply(T[i] @ Tinv[h], hx, hy)
         vx, vy = (path[i][0][0]-px)/dt, (path[i][0][1]-py)/dt
+        fid = out[i].get('flight')
         m = nxt
         while m < n and out[m] is None and times[m]-times[i] <= EXTRAPOLATE_S:
             tau = times[m]-times[i]
-            decay = tau*(1-tau/(2*EXTRAPOLATE_S))     # slows to a stop over the window
-            ex, ey = _apply(T[m] @ Tinv[i], path[i][0][0]+vx*decay, path[i][0][1]+vy*decay)
+            q = _flight_pixel(flights[fid]['flight'], times[m], geometry.cameras[m]) if fid is not None else None
+            along = q is not None                         # on along the flight's arc, else at the last velocity
+            if not along:
+                decay = tau*(1-tau/(2*EXTRAPOLATE_S))     # slows to a stop over the window
+                q = _apply(T[m] @ Tinv[i], path[i][0][0]+vx*decay, path[i][0][1]+vy*decay)
+            ex, ey = q
             if not (0 <= ex < W and 0 <= ey < H):
                 break
             out[m] = {'state': 'MISSING', 'observed': False, 'origin': 'EXTRAPOLATION', 'x': ex, 'y': ey, 'score': None,
-                      'speed': None, 'hidden': tau, 'missingFor': tau}
+                      'speed': None, 'hidden': tau, 'missingFor': tau, 'flight': fid if along else None}
             m += 1
     held_frames = held(out, players, times, W, H) if HELD else 0
     counts = {'TRACKED': 0, 'MISSING': 0, 'UNKNOWN': 0}
@@ -543,12 +624,95 @@ def finalize(frames, peaks, motions, W, H, to_pitch=None):
                 q = to_pitch(i, (o['x'], o['y']+d/2))
                 if q is not None:
                     ball['pitch'] = [round(float(q[0]), 4), round(float(q[1]), 4)]
+            if o.get('flight') is not None:
+                airborne(ball, flights[o['flight']], o['flight'], times[i], geometry, i)
         if prev is not None:
             ball['previous'] = {k: prev[k] for k in ('state', 'center', 'origin') if k in prev}
         counts[ball['state']] += 1
         f['ball'] = ball
-    return {'states': {k: round(v/max(1, n), 3) for k, v in counts.items()}, 'frames': n, 'droppedStillUnattended': peeled+len(dropped), 'spareThings': spares,
-            'peaksOnOverlays': on_overlay, 'overlayCells': len(overlay), 'heldFrames': held_frames}
+    report = {'states': {k: round(v/max(1, n), 3) for k, v in counts.items()}, 'frames': n, 'droppedStillUnattended': peeled+len(dropped), 'spareThings': spares,
+              'peaksOnOverlays': on_overlay, 'overlayCells': len(overlay), 'heldFrames': held_frames}
+    if geometry is not None and FLIGHTS:
+        report['air'] = dict(air, flights=len(flights), tied=sum(1 for f in flights if f['anchors']),
+                             inAirFrames=sum(1 for f in frames if f['ball'].get('height') is not None))
+    return report
+
+
+def in_the_air(peaks, times, T, breaks, players, W, H, geometry):
+    """Where the ball can be and the ball in the air (FLIGHTS): the peaks the match ball cannot be at any height left out,
+    the flights among the rest found (ball_flight.find), the peaks only the ball in the air can be marked unless a
+    flight's (left out when AIR_ONLY_COST is None). Returns (peaks, flights, flight_of: per frame {(x, y): flight},
+    air_only: per frame {(x, y)}, counts)."""
+    kept, air_only, impossible = [], [], 0
+    for i, pk in enumerate(peaks):
+        cam = geometry.cameras[i] if i < len(geometry.cameras) else None
+        if cam is None or not pk:
+            kept.append(list(pk))
+            air_only.append(set())
+            continue
+        miss, lift = cam.outside(np.array([q[:2] for q in pk], np.float64), geometry.size)
+        keep, high = [], set()
+        for q, m, lf in zip(pk, miss, lift):
+            if m > MISS_M:
+                impossible += 1
+                continue
+            if lf > LIFT_M:
+                high.add((q[0], q[1]))
+            keep.append(q)
+        kept.append(keep)
+        air_only.append(high)
+    found = ball_flight.find(kept, times, T, breaks, geometry, floor=NODE_FLOOR, scale=H/1080,
+                             at_feet=lambda f, x, y: lower_body(players[f] or [], x, y, W, H) is not None)
+    flight_of = [{} for _ in peaks]
+    for fid, fl in enumerate(found):
+        for f, k in fl['members'].items():
+            flight_of[f][(kept[f][k][0], kept[f][k][1])] = fid
+    out, lone, count = [], [], 0
+    for i, pk in enumerate(kept):
+        alone = {(q[0], q[1]) for q in pk if (q[0], q[1]) in air_only[i] and (q[0], q[1]) not in flight_of[i]}
+        out.append([q for q in pk if (q[0], q[1]) not in alone] if AIR_ONLY_COST is None else list(pk))
+        lone.append(alone)
+        count += len(alone)
+    return out, found, flight_of, lone, {'impossiblePeaks': impossible, 'airOnlyPeaks': count}
+
+
+def _flight_pixel(flight, t, camera):
+    """Where the flight is seen at time t by the frame's camera, or None (no camera, or behind it)."""
+    if camera is None:
+        return None
+    q, front = ball_flight.pictures(flight, [t], [camera])
+    if not front[0]:
+        return None
+    return float(q[0, 0]), float(q[0, 1])
+
+
+def airborne(ball, found, fid, t, geometry, i):
+    """A shown ball that is in a flight: its height, the pitch point under it (the sight line's meeting with the grass
+    kept as pitchProjected), its speed, velocity along the pitch and where the flight takes it (forecast)."""
+    flight = found['flight']
+    (x, y, h), (vx, vy, vz) = (a[0] for a in flight.state([t]))
+    L, Wd = geometry.size
+    tied = bool(found['anchors'])
+    if ball.get('pitch') is not None:
+        ball['pitchProjected'] = ball['pitch']
+    ball['pitch'] = [round(float(x)/L, 4), round(float(y)/Wd, 4)]
+    ball['height'] = round(max(0.0, float(h)), 2)
+    conf = geometry.confidence[i] if i < len(geometry.confidence) and geometry.confidence[i] is not None else .5
+    ball['pitchConfidence'] = round(conf*AIR_TRUST[0 if tied else 1], 3)
+    sigma = AIR_SIGMA_M[0 if tied else 1]
+    ball['pitchSigma'] = [sigma, sigma]
+    speed = math.sqrt(vx*vx+vy*vy+vz*vz)
+    ball['speed'] = round(speed, 2)
+    if ball.get('observed'):
+        ball['motion'] = 'STATIONARY' if speed < 1.0 else 'ROLLING' if speed < 8.0 else 'FAST'
+    ball['flight'] = {'id': fid, 'tied': tied, 'rms': round(float(flight.rms or 0.0), 2)}
+    ball['pitchVelocity'] = [round(float(vx), 2), round(float(vy), 2)]
+    ball['heading'] = round(math.degrees(math.atan2(vy, vx)), 1)
+    _, landing = flight.grounded(limit=FORECAST_S+.5)
+    ahead = t+FORECAST_S if landing is None else min(t+FORECAST_S, max(t, landing))
+    fx, fy, _ = flight.at([ahead])[0]
+    ball['forecast'] = {'seconds': round(ahead-t, 2), 'pitch': [round(min(1.05, max(-.05, fx/L)), 4), round(min(1.05, max(-.05, fy/Wd)), 4)],
+                        'model': 'flight'}
 
 
 def nearest_player_m(people, x, y, W, H, pxm):

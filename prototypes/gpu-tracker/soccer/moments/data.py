@@ -4,7 +4,7 @@ Built once from what the analysis saved, never re-running anything: the assemble
 each segment OWNS (cut0 <= frame < cut1, so a frame is counted once), the match's possession record and its periods
 with their attacking directions. A Segment run gives the same from its result.
 
-Per sample (every GRID-th owned frame):
+Per sample (every GRID-th owned frame; above HIGH_FPS the frame counts are scaled to the video, see sampling(): 5 Hz):
     t, frame, segment, period             the source time (s), the absolute frame, the segment and period it belongs to
     calibrated, calibConf, pitchLevel     the frame's pitch registration (pitchLevel 3 HIGH .. 0 none)
     view                                  the camera's footprint on the pitch (6 corners, metres; NaN when unknown)
@@ -54,6 +54,7 @@ GRID = 5                 # one sample every 5th owned frame (5 Hz at 25 fps)
 SMOOTH_HALF = 2          # positions averaged over +-2 frames within one unbroken run (0.2 s at 25 fps)
 VEL_HALF = 5             # velocity from the smoothed positions +-5 frames apart (0.4 s)
 RUN_GAP = 2              # frames: a person missing longer than this starts a new run (no smoothing across it)
+HIGH_FPS = 37.5          # above this frame rate the four frame counts above are scaled to the video (sampling)
 MAX_SIGMA_M = 3.0        # a position less certain than this (its larger axis) is not used
 MIN_PITCH_CONF = .4
 UNSEEN = ('predicted', 'carried', 'held', 'estimated', 'interpolated')   # person evidence that is not a sighting
@@ -71,6 +72,23 @@ TEAMS = ('', 'A', 'B')
 SAMPLE_FIELDS = ('t', 'frame', 'segment', 'period', 'calibrated', 'calibConf', 'pitchLevel', 'view', 'H', 'ball', 'ballState',
                  'ballConf', 'ballPConf', 'possTeam', 'possState', 'possCarrier', 'possConf', 'possSettled', 'possRun')
 OBS_FIELDS = ('obsPtr', 'pid', 'x', 'y', 'vx', 'vy', 'sigma', 'idConf', 'box')
+
+
+def sampling(fps):
+    """(grid, smooth_half, vel_half, run_gap) in frames of a video at `fps`. GRID, SMOOTH_HALF, VEL_HALF and RUN_GAP are
+    frames at 25 fps; above HIGH_FPS they are scaled by fps/25 (59.94 fps: 12, 5, 12, 5; 50 fps: 10, 4, 10, 4), so the
+    samples stay 5 Hz and the smoothing and velocity windows the same in seconds. Every reader counts samples as 5 Hz
+    (fullmatch/persons OVERLAY_MIN_SAMPLES 25 = 5 s, moments/roles MIN_SAMPLES 50 = 10 s, the coaching reference's 300 =
+    60 s, ...) and the speed thresholds were set with the 0.4 s velocity window. Measured on Bosnia v Qatar (59.94 fps,
+    40 s of play, Dec 10): with the 25 fps frame counts the samples were 12 Hz and the velocity window 0.17 s, player
+    speeds p90 2.37 m/s and max 15.9 (position noise); with the windows in seconds p90 1.73 and max 7.7, the median the
+    same (1.03 m/s). Up to HIGH_FPS they are the constants: 25 and 29.97 fps matches (every match analysed before
+    Dec 10) are read exactly as before, with the same fingerprint."""
+    fps = float(fps) if fps and float(fps) > 0 else 25.0
+    if fps <= HIGH_FPS:
+        return GRID, SMOOTH_HALF, VEL_HALF, RUN_GAP
+    k = fps/25.0
+    return tuple(max(1, int(round(c*k))) for c in (GRID, SMOOTH_HALF, VEL_HALF, RUN_GAP))
 
 
 class MatchData:
@@ -234,6 +252,7 @@ class _Collector:
 
     def finish(self, fps, periods, possession):
         n = len(self.frames)
+        grid_step, smooth_half, vel_half, run_gap = sampling(fps)
         frame = np.array([f[0] for f in self.frames], dtype=np.int64)
         order = np.argsort(frame, kind='stable')
         if np.any(order != np.arange(n)):
@@ -253,23 +272,23 @@ class _Collector:
             if not len(idx):
                 continue
             fa = fabs[idx]
-            run = np.concatenate(([0], np.cumsum(np.diff(fa) > RUN_GAP)))
+            run = np.concatenate(([0], np.cumsum(np.diff(fa) > run_gap)))
             key = run*10_000_000+fa          # frames of different runs never fall in one window
             cx, cy = np.concatenate(([0.], np.cumsum(x[idx]))), np.concatenate(([0.], np.cumsum(y[idx])))
-            lo = np.searchsorted(key, key-SMOOTH_HALF, side='left')
-            hi = np.searchsorted(key, key+SMOOTH_HALF, side='right')
+            lo = np.searchsorted(key, key-smooth_half, side='left')
+            hi = np.searchsorted(key, key+smooth_half, side='right')
             cnt = hi-lo
             mx, my = (cx[hi]-cx[lo])/cnt, (cy[hi]-cy[lo])/cnt
             sx[idx], sy[idx] = mx, my
-            a = np.searchsorted(key, key-VEL_HALF, side='left')
-            b = np.searchsorted(key, key+VEL_HALF, side='right')-1
+            a = np.searchsorted(key, key-vel_half, side='left')
+            b = np.searchsorted(key, key+vel_half, side='right')-1
             span = fa[b]-fa[a]
-            ok = (span >= VEL_HALF) & (run[a] == run) & (run[b] == run)
+            ok = (span >= vel_half) & (run[a] == run) & (run[b] == run)
             dt = np.where(ok, span/fps, np.nan)
             vx[idx] = np.where(ok, (mx[b]-mx[a])/dt, np.nan)
             vy[idx] = np.where(ok, (my[b]-my[a])/dt, np.nan)
-        # the grid: every GRID-th owned frame
-        grid = np.arange(0, n, GRID)
+        # the grid: every GRID-th owned frame (scaled above HIGH_FPS: 5 Hz)
+        grid = np.arange(0, n, grid_step)
         pos_in_grid = np.full(n, -1, np.int64)
         pos_in_grid[grid] = np.arange(len(grid))
         g = pos_in_grid[fk]
@@ -353,6 +372,9 @@ def build_match(folder, progress=None):
             'buildSeconds': round(time.perf_counter()-started, 1)}
     if anonymous:
         meta['anonymousPlayers'] = sum(1 for p in col.people if p.get('anonymous'))
+    scaled = sampling(fps)
+    if scaled != (GRID, SMOOTH_HALF, VEL_HALF, RUN_GAP):   # only then (a match up to HIGH_FPS keeps its meta)
+        meta['sampling'] = dict(zip(('grid', 'smoothHalf', 'velHalf', 'runGap'), scaled), hz=round(fps/scaled[0], 3))
     return MatchData(arrays, col.people, meta)
 
 
@@ -381,6 +403,10 @@ def source_fingerprint(folder):
         h.update(hashlib.sha256((asm/'possession.json').read_bytes()).digest())
     if match_kits(folder):   # only then: the fingerprint of any other match is what it always was
         h.update(b'anonymous-players-1')
+    fps = (index.get('video') or {}).get('fps')
+    scaled = sampling(fps if isinstance(fps, (int, float)) else None)
+    if scaled != (GRID, SMOOTH_HALF, VEL_HALF, RUN_GAP):   # only then (above HIGH_FPS): a 25 / 29.97 fps match keeps its
+        h.update(('sampling-1|'+','.join(map(str, scaled))).encode())   # fingerprint
     return h.hexdigest()
 
 

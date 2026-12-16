@@ -542,7 +542,7 @@ NODE, PANEL_RUN = _node_harness()
 @unittest.skipUnless(NODE, 'needs node to run the page scripts')
 class PageDrawing(unittest.TestCase):
     """coaching.js paint(): the space a run attacked, the pass line, the back line and a run's marks, by tier (over the
-    video in the broadcast look of Dec 2: a soft area, ribbons, the back line in dashed pieces, a run's steps as dots whose
+    video in the broadcast look of Dec 2: the space an area filled most along its edge (Dec 15), ribbons, the back line in dashed pieces, a run's steps as dots whose
     words appear only with the style's 'Measurements and notes')."""
 
     @classmethod
@@ -567,6 +567,12 @@ class PageDrawing(unittest.TestCase):
         sh = self.world['overlay']['shapes']
         space = [s for s in sh if s['tag'] == 'POLYGON' and s['fill'] == '#5ef2c8' and s['fillOpacity']]
         self.assertTrue(space and all(float(s['fillOpacity']) <= .16 for s in space), 'the space: a faint area')
+        bands = [s for s in sh if s['tag'] == 'PATH' and s['fill'] == '#5ef2c8' and s['fillRule'] == 'evenodd']
+        fades = [float(s['fillOpacity']) for s in bands]
+        self.assertGreaterEqual(len(bands), 8, 'filled most along its edge: bands of the area cut even-odd (Dec 15)')
+        self.assertTrue(all(x > y for x, y in zip(fades, fades[1:])), 'fainter towards the middle')
+        self.assertTrue(any(s['tag'] == 'POLYGON' and s['stroke'] == '#5ef2c8' and not s['dash'] and float(s['opacity'] or 0) >= .85 for s in sh),
+                        'a thin bright solid edge')
         self.assertTrue(any(s['tag'] == 'CIRCLE' and s['fill'] == '#5ef2c8' for s in sh), 'the run start: a small mark on the path')
         self.assertNotIn('run start', [t['text'] for t in self.world['overlay']['texts']], 'its words only on request (no clutter)')
         self.assertGreater(len([s for s in sh if s['tag'] == 'POLYGON' and s['fill'] == '#F1F5F2']), 1, 'the back line: thin dashed pieces')
@@ -574,6 +580,7 @@ class PageDrawing(unittest.TestCase):
     def test_pinned_keeps_the_back_line_only(self):
         sh = self.pinned['overlay']['shapes']
         self.assertFalse(any(s['tag'] == 'POLYGON' and s['fill'] == '#5ef2c8' for s in sh), 'no space and no pass where the registration is not pitch-accurate')
+        self.assertFalse(any(s['fillRule'] == 'evenodd' for s in sh), 'no band of the space either')
         self.assertFalse(any(s['tag'] == 'CIRCLE' and s['fill'] == '#5ef2c8' for s in sh), 'no run marks')
         self.assertGreater(len([s for s in sh if s['tag'] == 'POLYGON' and s['fill'] == '#F1F5F2']), 1, 'the back line through the feet of the defenders stays')
         self.assertLess(len(sh), len(self.world['overlay']['shapes']))

@@ -166,6 +166,29 @@ class MatchRoutes(unittest.TestCase):
         self.assertIn('automatic', p['calibration']['note'])
         self.assertEqual(p['workers']['mode'], 'auto')
 
+    def test_a_plan_with_hydration_breaks(self):
+        body = dict(BODY, start=5, end=115, halftime=[55, 65], hydration=[[70, 105], [10, 45]])
+        r = self.s.post('/api/match/plan', body)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        p = r.get_json()
+        self.assertEqual(p['hydration'], [[10.0, 45.0], [70.0, 105.0]])
+        self.assertEqual(p['segments'], 4, 'processed like the rest of the match')
+        self.assertEqual(p['matchSeconds'], 100.0)
+        self.assertEqual(self.s.post('/api/match/plan', dict(BODY, start=5, end=115)).get_json()['hydration'], [])
+        for bad in ([[50, 90]], [[56, 64]], [[10, 20]], [[10, 45], [40, 50]], [[1, 2], [3, 4], [5, 6]]):
+            r = self.s.post('/api/match/plan', dict(body, hydration=bad))
+            self.assertEqual(r.status_code, 400, bad)
+            self.assertIn('hydration', r.get_json()['error'].lower(), bad)
+
+    def test_the_hydration_breaks_are_kept_in_the_manifest(self):
+        r = self.s.post('/api/match/start', dict(BODY, start=5, end=115, halftime=[55, 65], hydration=[[10, 45]]))
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['plan']['hydration'], [[10.0, 45.0]])
+        match_id = r.get_json()['matchId']
+        self.s.wait_state({'complete', 'failed', 'stopped'})
+        manifest = mf.Manifest.load(self.s.folder/'matches'/match_id/'manifest.json')
+        self.assertEqual(manifest.data['hydration'], [[10.0, 45.0]])
+
     def test_a_keyframe_anchors_the_segments_within_reach(self):
         # A real keyframe (CAN-ISL tactical wide at 530 s, 1920 x 1080 pixels, placed by hand): normalized, it solves on
         # any 16:9 frame.

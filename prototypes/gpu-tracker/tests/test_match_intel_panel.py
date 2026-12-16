@@ -11,7 +11,8 @@ of match 20261028-062138-83f2a6, its people and state built).
 - the halftime: the two handles of the break (or the one marker), dragged by pointer (the label follows the drag),
   moved by the keys, typed in the editor (mm:ss, h:mm:ss, seconds), the break switched off, the direction set; the POST
   bodies of Save and Reset, the draft ("not saved yet"), the state made again and asked for until ready, then the
-  index read again; never past the match range;
+  index read again; never past the match range; the hydration breaks in the editor's Advanced section (typed, sent
+  only when they changed, a half-typed one refused, the plan's shown and removed);
 - the events drawer: the shares, the direction check and its note, the rows in time order and the type filter, the POST
   bodies of confirm, type, set to now, remove, add and undo;
 - the roster review: the slots 01-10 and GK at the playback time from index.places, the unresolved fragments, the ones
@@ -340,6 +341,12 @@ async function scenario(job) {
       const i = need(one(byId('mtPop'), (n) => n.tagName === 'INPUT' && n.dataset.half === step.half), 'input ' + step.half);
       i.focus(); i.value = step.value;
       if (step.how === 'change') fire(i, 'change'); else fire(i, 'keydown', {key: 'Enter'});
+    } else if (step.do === 'hyd-input') {
+      const i = need(one(byId('mtPop'), (n) => n.tagName === 'INPUT' && n.dataset.hyd === step.hyd), 'hydration input ' + step.hyd);
+      i.focus(); i.value = step.value;
+      if (step.how === 'change') fire(i, 'change'); else fire(i, 'keydown', {key: 'Enter'});
+    } else if (step.do === 'hyd-clear') {
+      need(one(byId('mtPop'), (n) => n.tagName === 'BUTTON' && n.dataset.hyd === step.hyd), 'hydration clear ' + step.hyd).click();
     } else if (step.do === 'pop') {
       const pop = byId('mtPop');
       const b = need(one(pop, (n) => (step.mt && n.dataset.mt === step.mt) || (step.side && n.dataset.side === step.side) || (step.now && n.tagName === 'BUTTON' && n.dataset.half === step.now)), 'pop ' + JSON.stringify(step));
@@ -417,7 +424,9 @@ async function scenario(job) {
       const bt = (key) => { const b = one(pop, (n) => n.dataset.mt === key); return b ? {text: b.textContent, disabled: !!b.disabled, hidden: hiddenUp(b, pop)} : null; };
       const shown = (cls) => { const e = one(pop, (n) => has(n, cls)); return e && !e.hidden ? e.textContent : ''; };
       popOut = {text: pop.textContent, brk: !!(one(pop, (n) => n.dataset.mt === 'break') || {}).checked, save: bt('save'), cancel: bt('cancel'), reset: bt('reset'),
-                inputs: find(pop, (n) => n.tagName === 'INPUT' && n.type === 'text').map((n) => ({half: n.dataset.half, value: n.value, hidden: hiddenUp(n, pop), invalid: n.attrs['aria-invalid'] || null, focused: active === n})),
+                inputs: find(pop, (n) => n.tagName === 'INPUT' && n.type === 'text' && n.dataset.half).map((n) => ({half: n.dataset.half, value: n.value, hidden: hiddenUp(n, pop), invalid: n.attrs['aria-invalid'] || null, focused: active === n})),
+                hyd: find(pop, (n) => n.tagName === 'INPUT' && n.dataset.hyd).map((n) => ({hyd: n.dataset.hyd, value: n.value, invalid: n.attrs['aria-invalid'] || null})),
+                adv: !!(one(pop, (n) => has(n, 'mt-adv')) || {}).open, advOn: shown('mt-adv-on'),
                 sides: find(pop, (n) => n.dataset.side).map((n) => [n.dataset.side, n.attrs['aria-pressed']]),
                 state: shown('mt-state'), err: shown('mt-err'), note: shown('mt-note'), check: shown('mt-check'), hint: shown('mt-hint')};
     }
@@ -812,6 +821,71 @@ class TimelineFilter(unittest.TestCase):
         self.assertEqual([m['id'] for m in o['marks']], ['goal-5080', 'goal-41824', 'goal-46834'])
         self.assertIn('st-candidate', next(m for m in o['marks'] if m['id'] == 'goal-41824')['cls'].split())
         self.assertEqual([(s['ev'], s['text']) for s in o['scores']], [('goal-5080', '1-0'), ('goal-41824', '1-1'), ('goal-46834', '1-2')])
+
+
+@unittest.skipUnless(NODE, 'needs node to run match.js')
+class HydrationEditor(unittest.TestCase):
+    """The halftime editor's hydration breaks (Advanced): typed and saved with the halftime, sent only when they changed
+    (the server keeps the ones in force otherwise), a half-typed one refused, the plan's shown and removed."""
+
+    @classmethod
+    def setUpClass(cls):
+        planned = {'hydration': [[1165, 1368]]}
+        answers = {'intel': [{'@intel': {'__halftime': planned}}], 'index': [{'@index': {'__halftime': planned}}]}
+        typed = job(steps=[{'do': 'key', 'half': 'end', 'key': 'Enter', 'name': 'opened'},
+                           {'do': 'hyd-input', 'hyd': '0a', 'value': '19:25'},
+                           {'do': 'hyd-input', 'hyd': '0b', 'value': '22:48', 'how': 'change', 'name': 'typed'},
+                           {'do': 'pop', 'mt': 'save', 'name': 'saved'}])
+        half = job(steps=[{'do': 'key', 'half': 'end', 'key': 'Enter'},
+                          {'do': 'hyd-input', 'hyd': '1a', 'value': '1:27:20', 'name': 'half'},
+                          {'do': 'pop', 'mt': 'save', 'name': 'blocked'},
+                          {'do': 'hyd-input', 'hyd': '1b', 'value': 'soon', 'name': 'bad'}])
+        kept = job(answers=answers, steps=[{'do': 'key', 'half': 'end', 'key': 'Enter', 'name': 'opened'},
+                                           {'do': 'pointer', 'half': 'end', 'path': [to_x(2854), to_x(2800)]},
+                                           {'do': 'pop', 'mt': 'save', 'name': 'saved'}])
+        removed = job(answers=answers, steps=[{'do': 'key', 'half': 'end', 'key': 'Enter'},
+                                              {'do': 'hyd-clear', 'hyd': '0x', 'name': 'cleared'},
+                                              {'do': 'pop', 'mt': 'save', 'name': 'saved'}])
+        cls.typed, cls.half, cls.kept, cls.removed = run(typed, half, kept, removed)
+
+    def test_typed_and_saved_with_the_halftime(self):
+        o = self.typed['opened']['pop']
+        self.assertEqual(errors(self.typed['opened']), [])
+        self.assertFalse(o['adv'], 'Advanced is closed when the match has no hydration break')
+        self.assertEqual([h['value'] for h in o['hyd']], ['', '', '', ''])
+        self.assertEqual([i['half'] for i in o['inputs']], ['end', 'start'], 'the halftime fields are still the two')
+        t = self.typed['typed']['pop']
+        self.assertEqual([h['value'] for h in t['hyd']], ['19:25', '22:48', '', ''])
+        self.assertEqual(t['advOn'], f' {DOT} 1 set')
+        self.assertEqual(t['state'], 'Not saved yet')
+        self.assertFalse(t['save']['disabled'])
+        self.assertEqual(post_bodies(self.typed['saved'], '/api/match/halftime'),
+                         [{'match': MATCH, 'mode': 'break', 'firstHalfEnd': 2854, 'secondHalfStart': 2885, 'teamAFirstHalf': 'left',
+                           'hydration': [[1165, 1368]]}])
+
+    def test_a_half_typed_break_is_refused(self):
+        self.assertEqual([h['value'] for h in self.half['half']['pop']['hyd']], ['', '', '1:27:20', ''])
+        b = self.half['blocked']
+        self.assertEqual(b['pop']['err'], 'Enter both times of hydration break 2, or remove it.')
+        self.assertEqual(post_bodies(b, '/api/match/halftime'), [])
+        bad = self.half['bad']['pop']
+        self.assertEqual(bad['err'], 'Enter a time as mm:ss, h:mm:ss or seconds.')
+        self.assertEqual(next(h['invalid'] for h in bad['hyd'] if h['hyd'] == '1b'), 'true')
+
+    def test_the_plan_s_breaks_are_shown_and_kept_unless_changed(self):
+        o = self.kept['opened']['pop']
+        self.assertTrue(o['adv'], 'Advanced opens when the match has hydration breaks')
+        self.assertEqual([h['value'] for h in o['hyd']], ['19:25', '22:48', '', ''])
+        self.assertEqual(post_bodies(self.kept['saved'], '/api/match/halftime'),
+                         [{'match': MATCH, 'mode': 'break', 'firstHalfEnd': 2800, 'secondHalfStart': 2885, 'teamAFirstHalf': 'left'}],
+                         'unchanged: not sent, the server keeps them')
+
+    def test_removed(self):
+        c = self.removed['cleared']['pop']
+        self.assertEqual([h['value'] for h in c['hyd']], ['', '', '', ''])
+        self.assertEqual(c['state'], 'Not saved yet')
+        self.assertEqual(post_bodies(self.removed['saved'], '/api/match/halftime'),
+                         [{'match': MATCH, 'mode': 'break', 'firstHalfEnd': 2854, 'secondHalfStart': 2885, 'teamAFirstHalf': 'left', 'hydration': []}])
 
 
 @unittest.skipUnless(NODE, 'needs node to run match.js')

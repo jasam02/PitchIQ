@@ -25,7 +25,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = 1
+VERSION = 2
 PREFIX = 'attacking-'
 CHECKS = 'attacking_checks.json'          # not under PREFIX: build() removes older attacking-*.json files
 VERDICTS = ('shot', 'not')
@@ -38,8 +38,11 @@ def _sha(*parts):
 
 def _code_sha():
     here = Path(__file__).resolve()
+    soccer = here.parent.parent/'soccer'
     h = hashlib.sha256()
-    for p in (here, here.parent.parent/'soccer'/'attacking.py', here.parent.parent/'soccer'/'moments'/'actions.py'):
+    files = [here, soccer/'attacking.py', soccer/'moments'/'actions.py', soccer/'xg.py',
+             here.parent.parent/'models'/'xg.json'] + sorted((soccer/'events').glob('*.py'))
+    for p in files:
         try:
             h.update(p.read_bytes())
         except OSError:
@@ -63,6 +66,7 @@ def key_of(folder, snap):
     parts = {'version': VERSION, 'code': _code_sha(), 'table': pm.table_fingerprint(snap['index']),
              'data': md.source_fingerprint(folder)[:16], 'people': intel.people_fingerprint(snap['auto'], snap['items']),
              'halftime': ht.fingerprint(snap['halftime']), 'masks': intel.masks_fingerprint(snap),
+             'clock': snap['halftime'].get('clock'),
              'state': _sha(state.get('events'), state.get('timeline'))[:16],
              'possession2': (rec or {}).get('fingerprint')}
     return _sha(parts)[:16]

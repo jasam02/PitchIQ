@@ -112,7 +112,8 @@ KEEP_H = .75                # a holder this close to the ball keeps it until ano
 FREE_H = 1.2                # nobody this close (in heights): the ball is free
 SPAN_GAP_S = .5             # one holder's frames this close together are one spell
 MIN_SPELL_FRAMES = 2
-BRUSH_FRAMES, BRUSH_MS = 3, 8.0     # a 'spell' this short with the ball this fast: the ball went past him (a brush)
+BRUSH_FRAMES, BRUSH_MS = 3, 8.0     # a 'spell' this short with the ball this fast: the ball went past him (a brush) ...
+KICK_FROM_MS = 4.0          # ... unless it came to him slower than this: then he struck it (spells)
 PAST_S = .3                 # a 'spell' this short in which the ball kept its course (turned under PAST_TURN_DEG from the
 PAST_TURN_DEG = 25.0        # PAST_LOOK_S before it to the PAST_LOOK_S after it, still at PAST_KEEP of its speed) and passed
 PAST_KEEP = .5              # the player PAST_REL_MS faster than they moved with it: it went past them too (a brush; BAR-RMA
@@ -120,6 +121,10 @@ PAST_REL_MS = 4.0           # 89:17, a ball rolling at 5 m/s behind a player run
 PAST_GAIN = 1.5             # ... never faster after than this times before, PAST_GAIN_MS allowed: a ball that sped up was
 PAST_GAIN_MS = 2.0          # struck there (Veo 69:24: 3 m/s before a defender's challenge, 25 m/s after it: the shot)
 PAST_LOOK_S = .35
+SHADOW_S = 1.0              # a 'spell' this short through which the ball kept its course (as PAST_S), a player of the other
+SHADOW_NEAR_S = .3          # team on the ball within SHADOW_NEAR_S before it and SHADOW_AFTER_S after it and beside it during
+SHADOW_AFTER_S = .6         # it: he ran alongside that player's ball, it stayed that player's (BAR-RMA 89:26: a defender beside
+                            # the runner for 0.6 s read as an interception of the through ball and a challenge won back)
 MISS_PLAYED_MS = 4.0        # a ball that left its player this fast was played (judged as a pass: passing.behind)
 OBSERVED_SHARE = .6         # the ball seen on this share of an action's frames: observed
 PLAYED_MS = 6.0             # a ball leaving a player this fast was played (a pass, a shot, a clearance)
@@ -131,6 +136,39 @@ LOOSE_S = .6                # the ball free this long between two teams' spells:
 SLOW_LEAVE_MS = 5.0         # a ball leaving its holder slower than this (no pass): it got away from him
 CONTEST_SPELL_S = .6        # the other team at the ball this briefly ...
 CONTEST_BACK_S = 1.0        # ... and the ball back with the first team (or struck by it) this soon: a contest
+KEEPER_HELD_S = 1.5         # ... from a goalkeeper: the other team at the ball this briefly, the ball back with the first
+KEEPER_BACK_S = 2.0         # team this soon (_contests)
+KEEPER_NEAR_S = .5          # ... the other team's spell starting this soon after the keeper's
+REACH_H = 1.0               # a player of the scoring team this close to a ball a defender was 'at' (in heights) in the
+                            # last STRIKE_REACH_FRAMES of the defender's spell could have struck it: in a crowded box the
+                            # nearest feet need not be whose ball it was (Bosnia 99:04: the Bosnia player who hit it first
+                            # time 0.8 of a body height from the ball, a Qatar defender beside it for 1.5 s)
+STRIKE_REACH_FRAMES = 3
+PLAYED_ON_FRAMES = 3        # someone's spell this long after a 'strike' and well before the goal: that ball did not go in
+REDIRECT_DEG = 35.0         # after one of the scoring team's spells the ball's heading turned this much ...
+REDIRECT_MS = 6.0           # ... at this speed or faster before and after the turn (each read over REDIRECT_LOOK_S) ...
+REDIRECT_LOOK_S = .3
+REDIRECT_WITHIN_M = 16.0    # ... this close to the goal, heading wide of the goal mouth before the turn and into it after
+REDIRECT_REACH_M = 1.5      # ... with a scoring-team player this close to the turn: his finish, the ball before it his
+                            # team-mate's pass (Bosnia 39:01: a cut-back across the six-yard box finished by a player the
+                            # tracker had lost behind a defender; redirect_spells)
+MOUTH_HALF_M = 3.66+1.0     # the goal mouth's half width, with a metre's margin
+BOX_DEPTH_M, BOX_HALF_W = 16.5, 20.16   # the penalty area: this deep from the goal line, this wide either side of the middle
+CROSS_ZONE_M = 30.0         # a pass from outside the penalty area, this close to the goal line and CROSS_WIDE_M or more from
+CROSS_WIDE_M = 18.0         # the middle, to a team-mate in it: a cross (Bosnia 39:00, from the far touchline across the box)
+CUTBACK_M = 9.0             # a pass from this close to the goal line, no more than CUTBACK_FWD_M nearer it, to a team-mate in
+CUTBACK_FWD_M = 2.0         # the penalty area within CUTBACK_MID_M of the middle and CUTBACK_IN_M or more nearer the middle
+CUTBACK_MID_M = 9.0         # than the passer: a cut-back (Bosnia 39:01; BAR-RMA 40:57, pulled back from the corner of the
+CUTBACK_IN_M = 4.0          # six-yard box to the penalty spot)
+DELIVERY_S = .6             # a cross or a cut-back leaves the passer at PLAYED_MS or faster within this (amateur 76:15: a ball
+                            # rolled at 3 m/s through a crowd in the box is neither)
+CROSS_GOAL_S = 4.0          # a goal no shooter was seen for, this soon after the scoring team's ball into the box from wide or
+                            # from near the goal line: that ball is how the goal came (Bosnia 30:45, an own goal)
+GOOD_SPOT_M = 12.0          # a finish from this close to the goal ...
+GOOD_SPOT_W = 6.0           # ... and this close to the middle: from the right place
+SCRAMBLE_S = 3.0            # the ball this long in the penalty area before the strike (out of it on fewer than 3 sightings
+SCRAMBLE_HOLD_S = 2.0       # running), both teams at it, nobody holding it longer than this: a scramble (Bosnia 99:04)
+SCRAMBLE_NEAR_H = 1.0       # a defender this close to the ball (in heights) while a player had it in the scramble: around him
 CARRY_M = 5.0               # a spell in which the holder moved this far: a carry
 KEPT_UNPLACED_S = 2.0       # a spell this long where the pitch was not placed: kept the ball (how far is not measured)
 BEAT_LANE_M = 4.0           # a defender goal-side of a carrier within this across the pitch was in his way
@@ -139,7 +177,11 @@ BEAT_PROGRESS_M = 3.0       # ... in a carry that went this far towards goal
 STRIKE_MS = 8.0             # the strike: the ball leaving the scoring team's last holder this fast towards goal
 STRIKE_WITHIN_M = 35.0      # ... from this close to it
 STRIKE_LOOK_S = 3.0         # ... looked for this long before the 5 Hz estimate of the strike
+STRIKE_WIDE_M = 6.0         # ... heading for the goal line no farther than this outside a post (a curling or deflected shot
+                            # stays inside it; a cross from the wing heads well wide of the far post)
 SHOT_HOLD_S = 1.0           # the shooter is the holder of a spell ending this close to the strike
+FIRST_TIME_S = .3           # the shooter's own spell no longer than this (one touch) and none before it in FIRST_LOOK_S:
+FIRST_LOOK_S = 2.0          # he hit it first time
 RUN_M, RUN_S, RUN_MS = 8.0, 3.0, 4.0
 HUMAN_MAX_MS = 9.5          # faster than this, start to end, over a run or a carry: the track jumped (a footballer's top
                             # sprint is about 9-10 m/s, and only for a moment), so the distance is not trusted
@@ -151,6 +193,21 @@ DEAD_GAP_S = 1.5            # ... out of sight no longer than this at a time
 DEAD_SEEN = .6              # ... and seen on this share of its frames
 TAKER_S = 1.0               # the taker: a player at the ball in its last still second (none: not read as a restart)
 DIRECT_S = 1.5              # the strike this soon after the dead ball was played, nobody else having it: scored directly
+HANDS_S = .6                # a throw-in: the ball in an outfield player's hands this long or more, on HANDS_FRAMES or more
+HANDS_FRAMES = 4            # ... frames (its image in the upper part of his box: no more than HANDS_SIDE_H of his height
+HANDS_SIDE_H = .45          # ... to the side of the box's middle, from HANDS_TOP_H above its top to HANDS_UP_H of his
+HANDS_TOP_H = .25           # ... height below it: in his hands, at his chest or over his head), the player THROW_LINE_M or
+HANDS_UP_H = .45            # ... closer to a touchline (or beyond it) at some frame of it, and the ball next seen
+THROW_LINE_M = 2.0          # ... THROW_AFTER_S or sooner after it, played (PLAYED_MS) or THROW_AWAY_M from him (PSG v
+THROW_AFTER_S = 2.0         # ... Bayern 76:57: a PSG player walked the ball to the line in his hands, at .00-.34 of his
+THROW_AWAY_M = 4.0          # ... height, to .4 m beyond the line; the tracking gave it to the Bayern player beside him, so
+                            # the throw-in read as Bayern's ball getting away. Bosnia 25:16, not a throw-in: a bouncing
+                            # ball controlled at the hip, .54-.64 of the height, 3-5 m in from the line)
+OFF_PITCH_M = .2            # a still 'ball' beyond a touch or goal line by this much, EXCURSION_S or less, reached and left
+EXCURSION_S = 15.0          # by jumps of the track (ISLAND_M at over MAX_BALL_MS) with the ball's sightings either side of
+EXCURSION_STILL_M = 2.0     # it joining up at a possible speed, moving no more than EXCURSION_STILL_M: a spare ball by the
+                            # pitch, not the ball (PSG v Bayern 85:44: 5.5 s on a ball beyond the far touchline while the
+                            # free kick was taken; the dead ball and its kick were lost)
 SPACE_M = 4.0
 SUPPORT_M = 15.0
 DEF_MS = 6.5                # a defender's speed when judging whether he could reach the carrier's path in time
@@ -169,6 +226,14 @@ ISLAND_S = 1.0              # a stretch of ball sightings this short that the tr
                             # the track at the far touchline for 0.3 s made a 50 m 'through ball' of a 17 m pass
                             # (Frames._drop_islands, actions.ball_islands)
 ISLAND_M = 5.0
+KEEPER_GOAL_M = 30.0        # a goalkeeper without a team this close to a goal line keeps that goal (Frames._keeper_team)
+CORRIDOR_M = 15.0           # a defender goal-side of a ball carrier within this of his straight line to goal was in his way
+DANGER_M = 35.0             # a carry ending this close to goal or closer threatened it (the defending judgements of a carry
+                            # farther out are not key moments of the goal: 'nobody goal-side', 'not pressed')
+KEPT_PRESS_M = 2.0          # 'kept the ball under pressure': an opponent this close (metres) ...
+KEPT_PRESS_S = 1.0          # ... for this long in all of a spell, and his team still had the ball after it (Sequence._n_carry:
+                            # Bosnia 98:52, a carrier alone for 3.5 s and then tackled was 'kept under pressure' from the
+                            # tackle's 1.5 m at the spell's end)
 TIERS = ('observed', 'inferred', 'ambiguous')
 
 
@@ -277,12 +342,18 @@ class Frames:
         d = self.data
         out = []
         for p in f.get('people') or []:
-            if p.get('role') not in ('PLAYER', 'GOALKEEPER') or p.get('team') not in ('A', 'B'):
+            if p.get('role') not in ('PLAYER', 'GOALKEEPER'):
                 continue
+            team = p.get('team')
+            if team not in ('A', 'B'):
+                # a goalkeeper whose kit the views did not read is the keeper of the goal he stands in front of
+                team = self._keeper_team(p, float(f.get('time') or 0.0)) if p.get('role') == 'GOALKEEPER' else None
+                if team is None:
+                    continue
             if p.get('evidence') in md.UNSEEN:
                 continue                                    # carried by the tracker, not seen: no position
             pid_name = p.get('id') if p.get('id') is not None else (
-                f"{p['team']}-?s{seg}t{p.get('track')}" if p.get('track') is not None else None)
+                f"{team}-?s{seg}t{p.get('track')}" if p.get('track') is not None else None)
             if pid_name is None:
                 continue
             aliases = getattr(d, 'aliases', None) or {}
@@ -293,11 +364,31 @@ class Frames:
             xy = p.get('pitch')
             placed = isinstance(xy, list) and len(xy) == 2 and (p.get('pitchConfidence') or 0) >= md.MIN_PITCH_CONF
             box = p.get('box')
-            out.append({'key': pid if pid is not None else pid_name, 'pid': pid, 'team': p['team'], 'role': p['role'],
+            out.append({'key': pid if pid is not None else pid_name, 'pid': pid, 'team': team, 'role': p['role'],
                         'x': float(xy[0])*d.length if placed else None, 'y': float(xy[1])*d.width if placed else None,
                         'box': (box[0]*W, box[1]*H, box[2]*W, box[3]*H) if isinstance(box, list) and len(box) == 4 else None,
                         'idConf': float(p.get('identityConfidence') or 0.0)})
         return out
+
+    def _keeper_team(self, p, t):
+        """The team of a goalkeeper the views left without one: the team defending the goal he stands within KEEPER_GOAL_M
+        of (the periods' attacking directions), or None (no direction known, or he is out in the field). Without it his
+        ball was nobody's: Bosnia 30:25, a defender's back-pass to his keeper read as a ball that got away to the other
+        team."""
+        d = self.data
+        xy = p.get('pitch')
+        if not (isinstance(xy, list) and len(xy) == 2 and _num(xy[0])):
+            return None
+        x = float(xy[0])*d.length
+        if min(x, d.length-x) > KEEPER_GOAL_M:
+            return None
+        s = d.sample_at(t)
+        for team in ('A', 'B'):
+            sign = int(d.direction(team, s))
+            if sign:
+                own_goal_low = sign > 0            # attacking towards x = length: its own goal is at x = 0
+                return team if (x < d.length/2) == own_goal_low else _other(team)
+        return None
 
     def _ball(self, f, W, H):
         d = self.data
@@ -339,12 +430,22 @@ class Frames:
     def _drop_islands(self):
         """Ball sightings the ball cannot have made (ISLAND_S, actions.ball_islands: read in time order, a short stretch the
         track kept so far cannot reach without a jump of ISLAND_M or more at over MAX_BALL_MS is another object): its
-        frames are unseen. Returns the number of frames dropped."""
-        from .actions import ball_islands
+        frames are unseen; so are the spikes left after them (actions.ball_spikes: a short excursion to another object
+        reached at a possible speed, the jump on the way back). Returns the number of frames dropped."""
+        from .actions import ball_islands, ball_spikes
         idx = np.flatnonzero(np.isfinite(self.ball[:, 0]))
         if len(idx) < 2:
             return 0
-        drop = idx[ball_islands(self.t[idx], self.ball[idx], ISLAND_S, ISLAND_M, MAX_BALL_MS)]
+        isl = ball_islands(self.t[idx], self.ball[idx], ISLAND_S, ISLAND_M, MAX_BALL_MS)
+        kept = idx[~isl]
+        drop = idx[isl]
+        if len(kept) >= 3:
+            spikes = ball_spikes(self.t[kept], self.ball[kept], ISLAND_S, ISLAND_M, MAX_BALL_MS)
+            drop = np.concatenate([drop, kept[spikes]])
+            kept = kept[~spikes]
+        if len(kept) >= 3:
+            exc = off_pitch_excursions(self.t[kept], self.ball[kept], float(self.data.length), float(self.data.width))
+            drop = np.concatenate([drop, kept[exc]])
         self.ball[drop] = np.nan
         self.ball_img[drop] = np.nan
         self.ball_ms[drop] = np.nan
@@ -512,19 +613,46 @@ def _ball_velocity(F, t0, t1):
     return (float(F.ball[ks[-1], 0]-F.ball[ks[0], 0])/dt, float(F.ball[ks[-1], 1]-F.ball[ks[0], 1])/dt)
 
 
-def _went_past(F, sp):
-    """Whether the ball went on past the spell's player untouched (PAST_S): it kept its course from before the spell to
-    after it (its heading, and its speed: not stopped, not struck) and passed the player faster than they moved with it."""
+def _kept_course(F, sp):
+    """The ball's velocities (before, after) the spell (PAST_LOOK_S each side) when it kept its course through it: its
+    heading, and its speed (not stopped, not struck); None when it did not."""
     a = _ball_velocity(F, sp['t0']-PAST_LOOK_S, sp['t0'])
     b = _ball_velocity(F, sp['t1'], sp['t1']+PAST_LOOK_S)
     if a is None or b is None:
-        return False
+        return None
     sa, sb = math.hypot(*a), math.hypot(*b)
     if sa < 2.0 or sb < PAST_KEEP*sa or sb > PAST_GAIN*sa+PAST_GAIN_MS:
-        return False
+        return None
     turn = abs((math.atan2(b[1], b[0])-math.atan2(a[1], a[0])+math.pi) % (2*math.pi)-math.pi)
     if math.degrees(turn) > PAST_TURN_DEG:
+        return None
+    return a, b
+
+
+def _shadowed(F, hold, sp, team_of, keepers):
+    """The key of the player of the other team whose ball the spell's player only ran alongside (SHADOW_S): on it just
+    before the spell and just after it, beside it during it, the ball keeping its course through it; None otherwise."""
+    if sp['t1']-sp['t0'] > SHADOW_S or sp.get('keeper') or _kept_course(F, sp) is None:
+        return None
+
+    def on_ball(t0, t1):
+        k0, k1 = F.frame_at(t0-1e-6), F.frame_at(t1+1e-6)
+        return {hold[k][0] for k in range(k0, k1+1) if t0-1e-6 <= F.t[k] <= t1+1e-6 and hold[k][0] is not None}
+    before = on_ball(sp['t0']-SHADOW_NEAR_S, sp['t0']-1e-3)-{sp['key']}
+    after = on_ball(sp['t1']+1e-3, sp['t1']+SHADOW_AFTER_S)-{sp['key']}
+    beside = {hold[k][4] for k in range(sp['k0'], sp['k1']+1) if hold[k][0] == sp['key']}
+    rivals = [r for r in before & after & beside
+              if r is not None and team_of.get(r) not in (None, sp['team']) and r not in keepers]
+    return rivals[0] if len(rivals) == 1 else None
+
+
+def _went_past(F, sp):
+    """Whether the ball went on past the spell's player untouched (PAST_S): it kept its course from before the spell to
+    after it (its heading, and its speed: not stopped, not struck) and passed the player faster than they moved with it."""
+    v = _kept_course(F, sp)
+    if v is None:
         return False
+    a, b = v
     pv = F.velocity(sp['key'], (sp['k0']+sp['k1'])//2, half_s=.3)
     if pv is None:
         return False
@@ -534,10 +662,12 @@ def _went_past(F, sp):
 def spells(F, hold):
     """[{key, team, k0, k1, t0, t1, frames, contested}]: one holder's frames closer than SPAN_GAP_S (a holder of the
     other team between them ends it)."""
-    team_of = {}
+    team_of, keepers = {}, set()
     for people in F.people:
         for p in people:
             team_of[p['key']] = p['team']
+            if p.get('role') == 'GOALKEEPER':
+                keepers.add(p['key'])
     out = []
     cur = None
     for k, (key, contested, free, dn, rival) in enumerate(hold):
@@ -552,6 +682,8 @@ def spells(F, hold):
         if cur is not None and cur['frames'] >= MIN_SPELL_FRAMES:
             out.append(cur)
         cur = {'key': key, 'team': team_of.get(key), 'k0': k, 'k1': k, 't0': t, 't1': t, 'frames': 1, 'contested': int(contested)}
+        if key in keepers:
+            cur['keeper'] = True
     if cur is not None and cur['frames'] >= MIN_SPELL_FRAMES:
         out.append(cur)
     # a ball going past a player at speed for a frame or two was near him, not his: kept apart as a brush; so is a short
@@ -561,12 +693,21 @@ def spells(F, hold):
         ms = F.ball_ms[sp['k0']:sp['k1']+1]
         ms = ms[np.isfinite(ms)]
         if sp['frames'] <= BRUSH_FRAMES and len(ms) and float(np.median(ms)) >= BRUSH_MS:
-            sp['brush'] = True
+            # ... unless the ball came to him slowly (at someone's feet): leaving him fast it was struck there, his touch
+            # (Bosnia 98:56, a defender's clearance off an attacker's feet read as the ball going past him)
+            before = _ball_velocity(F, sp['t0']-PAST_LOOK_S, sp['t0'])
+            if before is None or math.hypot(*before) >= KICK_FROM_MS:
+                sp['brush'] = True
         elif sp['t1']-sp['t0'] <= PAST_S and _went_past(F, sp):
             sp['brush'] = True
         kept.append(sp)
     out = [sp for sp in kept if not sp.get('brush')]
     F.brushes = [sp for sp in kept if sp.get('brush')]
+    # a player who only ran alongside another's ball (_shadowed): the spell is that player's
+    for sp in out:
+        r = _shadowed(F, hold, sp, team_of, keepers)
+        if r is not None:
+            sp['shadow'], sp['key'], sp['team'] = sp['key'], r, team_of.get(r)
     # one holder's spells split only by frames of nobody at the ball are one
     merged = []
     for sp in out:
@@ -627,6 +768,112 @@ def _jumps(xy, tt):
         return np.zeros(0, bool)
     steps = np.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
     return steps > JUMP_M+HUMAN_MAX_MS*np.abs(np.diff(tt))
+
+
+def off_pitch_excursions(t, xy, L, W):
+    """Per placed sighting of the ball (times t, positions xy, in time order): whether it belongs to a still stretch beyond
+    a touch or goal line (OFF_PITCH_M) that the track jumped to and back from (ISLAND_M at over MAX_BALL_MS, both ways),
+    EXCURSION_S or shorter, with the sightings either side of it within a possible speed of each other: a spare ball by
+    the pitch while the ball was out of sight (module constants)."""
+    n = len(t)
+    out = np.zeros(n, bool)
+
+    def dist(i, j):
+        return math.hypot(float(xy[j][0]-xy[i][0]), float(xy[j][1]-xy[i][1]))
+
+    def jump(i, j):
+        d = dist(i, j)
+        return d >= ISLAND_M and d > MAX_BALL_MS*max(1e-3, float(t[j]-t[i]))
+
+    def off(i):
+        x, y = float(xy[i][0]), float(xy[i][1])
+        return x < -OFF_PITCH_M or x > L+OFF_PITCH_M or y < -OFF_PITCH_M or y > W+OFF_PITCH_M
+    jumps = [i for i in range(n-1) if jump(i, i+1)]
+    for a, b in zip(jumps, jumps[1:]):
+        s, e = a+1, b                                    # the stretch between two jumps
+        if float(t[e]-t[s]) > EXCURSION_S or not all(off(i) for i in range(s, e+1)):
+            continue
+        if max(dist(s, i) for i in range(s, e+1)) > EXCURSION_STILL_M:
+            continue
+        if dist(a, b+1) > MAX_BALL_MS*max(1e-3, float(t[b+1]-t[a])):
+            continue
+        out[s:e+1] = True
+    return out
+
+
+def _in_hands(F, k):
+    """(key, team) of the outfield player whose hands the ball is in at frame k (HANDS_SIDE_H, HANDS_TOP_H, HANDS_UP_H:
+    its image in the upper part of his box, nearest his box's middle), or None."""
+    if not (F.ball_seen[k] and np.all(np.isfinite(F.ball_img[k]))):
+        return None
+    bx, by = float(F.ball_img[k][0]), float(F.ball_img[k][1])
+    best = None
+    for p in F.people[k]:
+        if p['team'] not in ('A', 'B') or p.get('role') == 'GOALKEEPER' or p['box'] is None:
+            continue
+        x, y, w, h = p['box']
+        if h <= 1:
+            continue
+        side, up = abs(bx-(x+w/2.0))/h, (by-y)/h
+        if side <= HANDS_SIDE_H and -HANDS_TOP_H <= up <= HANDS_UP_H and (best is None or side < best[0]):
+            best = (side, p['key'], p['team'])
+    return None if best is None else (best[1], best[2])
+
+
+def throw_ins(F, t0, t1, width):
+    """The throw-ins of [t0, t1] (HANDS_S ... THROW_AWAY_M): [{'key', 'team', 'k0', 'k1', 't0', 'tThrow'}], in time
+    order; k0..k1 the frames the ball was in the thrower's hands, tThrow when it left them (from the first sighting of the
+    ball in flight, as for a set piece's kick)."""
+    n = len(F.t)
+    hands = [_in_hands(F, k) if t0-2.0 <= F.t[k] <= t1 else None for k in range(n)]
+    spans, cur = [], None
+    for k in range(n):
+        h = hands[k]
+        if h is None:
+            if cur is not None and F.ball_seen[k] and np.all(np.isfinite(F.ball_img[k])):
+                cur['miss'] += 1                               # one frame elsewhere is let pass
+                if cur['miss'] > 1:
+                    spans.append(cur)
+                    cur = None
+            continue
+        if cur is not None and (h[0] != cur['key'] or F.t[k]-F.t[cur['k1']] > DEAD_GAP_S):
+            spans.append(cur)
+            cur = None
+        if cur is None:
+            cur = {'key': h[0], 'team': h[1], 'k0': k, 'k1': k, 'n': 1, 'miss': 0}
+        else:
+            cur['k1'], cur['n'], cur['miss'] = k, cur['n']+1, 0
+    if cur is not None:
+        spans.append(cur)
+    out = []
+    for s in spans:
+        k0, k1 = s['k0'], s['k1']
+        if s['n'] < HANDS_FRAMES or F.t[k1]-F.t[k0] < HANDS_S:
+            continue
+        line = False
+        for k in range(k0, k1+1):
+            pos = F.at(s['key'], k, .3)
+            if pos is not None and -2.0 <= pos[1] <= width+2.0 and min(pos[1], width-pos[1]) <= THROW_LINE_M:
+                line = True
+                break
+        if not line:
+            continue
+        me = F.at(s['key'], k1, .6)
+        seen = [k for k in range(k1+1, n) if F.ball_seen[k] and np.isfinite(F.ball[k, 0]) and hands[k] is None
+                and F.t[k]-F.t[k1] <= THROW_AFTER_S][:3]
+        if not seen or me is None:
+            continue
+        fast = next((k for k in seen if np.isfinite(F.ball_ms[k]) and PLAYED_MS <= F.ball_ms[k] <= MAX_BALL_MS), None)
+        away = next((k for k in seen if _dist(F.ball[k], me) >= THROW_AWAY_M), None)
+        if fast is None and away is None:
+            continue                                         # put down at his feet: a free kick or a corner, not a throw
+        t_throw = float(F.t[k1])
+        if fast is not None:
+            v = float(F.ball_ms[fast])
+            t_throw = max(t_throw, float(F.t[fast])-_dist(F.ball[fast], me)/v)
+        out.append({'key': s['key'], 'team': s['team'], 'k0': int(k0), 'k1': int(k1), 't0': float(F.t[k0]),
+                    'tThrow': round(t_throw, 2), 'carriedS': round(float(F.t[k1]-F.t[k0]), 1)})
+    return out
 
 
 def dead_balls(F, t0, t1):
@@ -811,7 +1058,9 @@ def actions(F, sp, hold, geo, strike_t=None, scoring=None, refine=True):
         # missed sighting): no pass, no turnover is read from it
         b_rel, b_rec = F.ball[k_rel], F.ball[k_rec]
         hop = _dist(b_rel, b_rec) if np.all(np.isfinite(b_rel)) and np.all(np.isfinite(b_rec)) else None
-        jumped = hop is not None and hop >= ISLAND_M and hop/max(dt, 1e-3) > MAX_BALL_MS
+        # ... or it jumped on the way (Bosnia 30:32: a false sighting at a defender's feet, then 31 m in a frame to the
+        # keeper's long kick coming down at halfway: no pass of his, nothing intercepted)
+        jumped = (hop is not None and hop >= ISLAND_M and hop/max(dt, 1e-3) > MAX_BALL_MS) or _ball_jumped(F, k_rel, k_rec)
         if a['team'] == b['team']:
             if a['key'] == b['key']:
                 continue
@@ -888,6 +1137,21 @@ def actions(F, sp, hold, geo, strike_t=None, scoring=None, refine=True):
     return _contests(ev, sp)
 
 
+def _ball_jumped(F, k0, k1):
+    """Whether the seen ball moved ISLAND_M or more faster than MAX_BALL_MS between two of its consecutive sightings in
+    frames k0..k1: the track went to another object, or the camera's fit moved."""
+    prev = None
+    for k in range(k0, k1+1):
+        if not (F.ball_seen[k] and np.isfinite(F.ball[k, 0])):
+            continue
+        if prev is not None:
+            d = math.hypot(float(F.ball[k, 0]-F.ball[prev, 0]), float(F.ball[k, 1]-F.ball[prev, 1]))
+            if d >= ISLAND_M and d > MAX_BALL_MS*max(float(F.t[k]-F.t[prev]), 1e-3):
+                return True
+        prev = k
+    return False
+
+
 def _contests(ev, sp):
     """A change to the other team whose new spell lasted CONTEST_SPELL_S or less before the ball came back to the first
     team (or was struck by it) within CONTEST_BACK_S: a challenge that did not win the ball (kind 'contest', the
@@ -899,9 +1163,19 @@ def _contests(ev, sp):
             continue
         if e['kind'] in ('challenge', 'won', 'loose', 'interception', 'change'):
             mine = next((s for s in sp if s['key'] == e['actor'] and abs(s['t0']-e['t1']) < .02), None)
-            if mine is not None and mine['t1']-mine['t0'] <= CONTEST_SPELL_S:
+            held, back_s = CONTEST_SPELL_S, CONTEST_BACK_S
+            j_mine = next((j for j, s in enumerate(sp) if s is mine), None)
+            prev = sp[j_mine-1] if j_mine else None
+            if prev is not None and prev.get('keeper') and prev['key'] == e.get('opponent') and mine is not None and \
+                    mine['t0']-prev['t1'] <= KEEPER_NEAR_S:
+                # a goalkeeper's ball, his again soon after: in his hands the ball is at his chest in the image, and an
+                # opponent's feet beside him can be nearer it (or the track takes a spare ball by the post): no turnover
+                # (Bosnia 30:29, Qatar's keeper holding the ball with a Bosnia forward jogging past); only at the keeper's
+                # ball (straight after his spell): a long kick won 3 s later in midfield is won (PSG v Bayern 22:39)
+                held, back_s = KEEPER_HELD_S, KEEPER_BACK_S
+            if mine is not None and mine['t1']-mine['t0'] <= held:
                 back = next((j for j in range(i+1, len(ev)) if ev[j]['kind'] not in ('carry',) and
-                             ev[j]['t'] <= mine['t1']+CONTEST_BACK_S and
+                             ev[j]['t'] <= mine['t1']+back_s and
                              ((ev[j]['team'] == e['opponent_team'] if 'opponent_team' in e else ev[j]['team'] != e['team']))), None)
                 if back is not None:
                     c = dict(e, kind='contest', tier='inferred' if e['tier'] != 'ambiguous' else 'ambiguous')
@@ -956,16 +1230,19 @@ def _carry(F, geo, s):
         if ahead0 > .5 and lane <= BEAT_LANE_M+abs(p1[1]-p0[1]) and geo.depth(team, a1[0]) < d1-BEATEN_M \
                 and d1-d0 >= abs(geo.depth(team, a1[0])-geo.depth(team, q['x'])):
             passed.append(q['key'])
+    pressed_s = 0.0               # how long an opponent was tight on him (KEPT_PRESS_M), frame by frame
     for k in range(s['k0'], s['k1']+1):
         d = _nearest_other(F, k, s['key'], team)
         if d is not None and (pressure is None or d < pressure):
             pressure = d
+        if d is not None and d <= KEPT_PRESS_M and k < s['k1']:
+            pressed_s += float(F.t[k+1]-F.t[k])
     return {'kind': 'carry', 't': float(F.t[s['k0']]), 't0': float(F.t[s['k0']]), 't1': float(F.t[s['k1']]), 'team': team,
             'actor': s['key'], 'receiver': None, 'opponent': None,
             'tier': 'observed' if s['frames']/max(1, s['k1']-s['k0']+1) >= OBSERVED_SHARE else 'inferred',
             'facts': {'metres': round(moved, 1), 'forwardM': round(d1-d0, 1), 'seconds': round(dur, 2),
                       'speedMs': round(moved/max(dur, .2), 1), 'passed': passed,
-                      'pressureM': None if pressure is None else round(pressure, 1),
+                      'pressureM': None if pressure is None else round(pressure, 1), 'pressedS': round(pressed_s, 2),
                       'from': [round(p0[0], 1), round(p0[1], 1)], 'to': [round(p1[0], 1), round(p1[1], 1)],
                       'fromThird': geo.third(team, p0[0]), 'toGoalM': round(geo.to_goal(team, p1), 1)}}
 
@@ -973,11 +1250,16 @@ def _carry(F, geo, s):
 def refine_strike(F, sp, geo, scoring, hint):
     """The strike read again on the frames: the first time after one of the scoring team's spells (within SHOT_HOLD_S of
     its end, STRIKE_WITHIN_M of the goal) that the ball moved STRIKE_MS or faster towards the goal it attacks, from
-    STRIKE_LOOK_S before the 5 Hz estimate `hint` to just after it; `hint` when none is found."""
+    STRIKE_LOOK_S before the 5 Hz estimate `hint` to just after it; `hint` when none is found. A spell of the scoring
+    team after which the ball was out of sight counts from its last two frames too: the ball seen leaving the player
+    at its very end (PSG v Bayern 77:13: a cut-back met first time in a crowded box, the ball hidden from the moment it
+    left the scorer; the 5 Hz estimate 0.1 s before his touch, so the strike had no striker)."""
     if hint is None or scoring is None:
         return hint
     lo, hi = hint-STRIKE_LOOK_S, hint+.6
     ends = sorted(s['t1'] for s in sp if lo-SHOT_HOLD_S <= s['t1'] <= hi)
+    hidden_after = {s['k1'] for s in sp if s['team'] == scoring and lo-SHOT_HOLD_S <= s['t1'] <= hi and s['k1'] > s['k0']
+                    and not any(F.ball_seen[q] for q in range(s['k1']+1, min(len(F.t), s['k1']+4)))}
     goal = geo.goal(scoring)
     for k in range(F.frame_at(lo), min(len(F.t)-1, F.frame_at(hi)+1)):
         j = k+1
@@ -987,8 +1269,14 @@ def refine_strike(F, sp, geo, scoring, hint):
         if dt <= 0 or dt > .3 or math.hypot(F.ball[k, 0]-goal[0], F.ball[k, 1]-goal[1]) > STRIKE_WITHIN_M:
             continue
         v = (geo.depth(scoring, F.ball[j, 0])-geo.depth(scoring, F.ball[k, 0]))/dt
-        if STRIKE_MS <= v <= MAX_BALL_MS and any(0 <= float(F.t[k])-e <= SHOT_HOLD_S for e in ends):
-            return float(F.t[k])
+        if not (STRIKE_MS <= v <= MAX_BALL_MS and (any(0 <= float(F.t[k])-e <= SHOT_HOLD_S for e in ends) or j in hidden_after)):
+            continue
+        # heading at the goal: a cross moves towards the goal line too (the amateur-style test of a cross from the wing
+        # read as the strike 1.2 s before the ball went in off a defender)
+        y = _mouth_y(geo, scoring, F.ball[k], ((F.ball[j, 0]-F.ball[k, 0])/dt, (F.ball[j, 1]-F.ball[k, 1])/dt))
+        if y is not None and abs(y-geo.W/2) > MOUTH_HALF_M+STRIKE_WIDE_M:
+            continue
+        return float(F.t[k])
     return hint
 
 
@@ -1008,6 +1296,11 @@ def _shot(F, sp, geo, strike_t, scoring):
         k_seen = max(last['k1'], k_strike)       # the ball seen leaving him (after the strike when it was out of sight)
         seen = any(F.ball_seen[k] for k in range(k_seen, min(len(F.t), k_seen+4)))
         tier = 'observed' if seen else 'inferred'
+        if last.get('redirect'):
+            # read from the ball's turn into the goal (redirect_spells): never seen as a spell of his
+            tier = 'inferred'
+            if last['redirect'].get('challenger') is not None:
+                contested, challenger = True, last['redirect']['challenger']
     elif last is not None:
         # a defender at the ball just before it: struck by the attacker challenging him (who touched it last is not
         # visible), or off the defender
@@ -1017,20 +1310,31 @@ def _shot(F, sp, geo, strike_t, scoring):
             r = _rival_of(F, kk, last['key'], scoring)
             if r is not None:
                 rival = r
+        if rival is None:
+            # an attacker within reach of it as the defender's spell ended (REACH_H): his strike from beside the defender
+            rival = _reach_rival(F, last, scoring)
         if rival is not None:
             actor, tier, contested, challenger = rival, 'inferred', True, last['key']
         else:
             challenger = last['key']
     # where he struck it from: his position at the strike (he may have run on with the ball out of sight)
     pos = (F.at(actor, k_strike, .3) or F.at(actor, last['k1'], .6)) if actor is not None else None
+    # first time: no spell of his own longer than one touch before the strike (the ball came to him and he hit it)
+    first = None
+    if actor is not None:
+        own = [s for s in sp if s['key'] == actor and strike_t-FIRST_LOOK_S <= s['t1'] <= strike_t+.1]
+        first = not own or (len(own) == 1 and own[0] is last and (last.get('inferred') or last['t1']-last['t0'] <= FIRST_TIME_S))
+    lateral = None if pos is None else round(abs(pos[1]-geo.W/2), 1)
     return {'kind': 'shot', 't': float(strike_t), 't0': float(strike_t), 't1': float(strike_t), 'team': scoring, 'actor': actor,
             'receiver': None, 'opponent': challenger, 'tier': tier,
             'facts': {'fromGoalM': None if pos is None else round(geo.to_goal(scoring, pos), 1), 'contested': contested,
-                      'lastTouchUnclear': last is not None and last['team'] != scoring}}
+                      'lastTouchUnclear': last is not None and last['team'] != scoring, 'firstTime': first,
+                      'lateralM': lateral, 'redirect': bool(last is not None and last.get('redirect')),
+                      'depthM': None if pos is None else round(geo.depth(scoring, pos[0]), 1)}}
 
 
-def _rival_of(F, k, key, team):
-    """A player of `team` within KEEP_H of the ball at frame k while `key` had it, or None."""
+def _rival_of(F, k, key, team, reach=KEEP_H):
+    """A player of `team` within `reach` (heights) of the ball at frame k while `key` had it, or None."""
     if not F.ball_seen[k]:
         return None
     best = None
@@ -1038,8 +1342,21 @@ def _rival_of(F, k, key, team):
         if p['team'] != team or p['key'] == key:
             continue
         dn = _distance_of(F, k, p['key'])
-        if dn is not None and dn <= KEEP_H and (best is None or dn < best[0]):
+        if dn is not None and dn <= reach and (best is None or dn < best[0]):
             best = (dn, p['key'])
+    return best[1] if best else None
+
+
+def _reach_rival(F, s, team):
+    """The player of `team` nearest the ball within REACH_H in the last STRIKE_REACH_FRAMES frames of spell s (another
+    team's), or None."""
+    best = None
+    for k in range(max(s['k0'], s['k1']-STRIKE_REACH_FRAMES+1), s['k1']+1):
+        r = _rival_of(F, k, s['key'], team, REACH_H)
+        if r is not None:
+            dn = _distance_of(F, k, r)
+            if best is None or dn < best[0]:
+                best = (dn, r)
     return best[1] if best else None
 
 
@@ -1052,6 +1369,62 @@ STRIKE_GAP_S = .2           # the ball unseen this long between the shooter's la
                             # the strike is placed in the gap (_strike_in_gap), not at the last frame it was seen
 GAP_FIT_S = .4              # ... from the shooter's track only when it fits the ball's flight this well (else someone
                             # else may have struck it out of sight: from where the ball was last seen)
+FROM_CHECK_M = 3.0          # a flight first seen this far or farther from a place: whether it came from there is read from
+FROM_COS = .5               # ... its heading: within 60 degrees of the line from the place (a lofted ball's image on the
+                            # pitch bends its path; one heading back towards the place did not come from it)
+CORNER_SPOT_M = 2.0         # a dead ball this close to a corner flag: a corner kick
+
+
+def _flew_from(F, k, p):
+    """Whether the ball seen flying at frame k can have come from the point p in one flight: its heading there (to its
+    next sighting, .4 s or less later) within FROM_COS of the line from p. True when it is nearer p than FROM_CHECK_M
+    or its heading is not read."""
+    if p is None or not np.all(np.isfinite(np.asarray(p, float))) or not np.isfinite(F.ball[k, 0]):
+        return True
+    dx, dy = float(F.ball[k, 0]-p[0]), float(F.ball[k, 1]-p[1])
+    n = math.hypot(dx, dy)
+    if n < FROM_CHECK_M:
+        return True
+    for j in range(k+1, min(len(F.t), k+8)):
+        if not (F.ball_seen[j] and np.isfinite(F.ball[j, 0])):
+            continue
+        dt = float(F.t[j]-F.t[k])
+        vx, vy = float(F.ball[j, 0]-F.ball[k, 0]), float(F.ball[j, 1]-F.ball[k, 1])
+        m = math.hypot(vx, vy)
+        if dt <= 0 or dt > .4 or m < 1e-6:
+            return True
+        return (dx*vx+dy*vy)/(n*m) >= FROM_COS
+    return True
+
+
+def _kick_through_noise(F, k_last, spot, t_end):
+    """The kick of a dead ball last seen still at `spot` (frame k_last) when what was seen after it was not the ball (a
+    boot or a head in a crowded box while the ball waited at the corner flag out of sight): the first flight seen after
+    k_last and before t_end (two sightings .4 s or less apart and a metre or more, PLAYED_MS to MAX_BALL_MS, the smoothed
+    speed PLAYED_MS or more too), nothing seen moving that fast
+    before it, that cannot have come from where the ball was seen just before it (_flew_from) but can have come from the
+    spot, in the time since k_last: the kick at the time the flight needed from the spot. None otherwise (the sightings
+    before it were the ball: a short pass, a ball received; or the first sighting was the flight itself)."""
+    ks = [k for k in range(k_last+1, len(F.t)) if F.t[k] <= t_end and F.ball_seen[k] and np.isfinite(F.ball[k, 0])]
+    for i in range(1, len(ks)):
+        a, b = ks[i-1], ks[i]
+        dt = float(F.t[b]-F.t[a])
+        if dt <= 0 or dt > .4:
+            continue
+        v = _dist(F.ball[b], F.ball[a])/dt
+        # a flight, not a sighting's jitter: the smoothed speed too, and a metre or more covered
+        if not (PLAYED_MS <= v <= MAX_BALL_MS and _dist(F.ball[b], F.ball[a]) >= 1.0 and
+                (not np.isfinite(F.ball_ms[a]) or F.ball_ms[a] >= PLAYED_MS)):
+            continue
+        if i < 2 or _dist(F.ball[a], spot) < FROM_CHECK_M:
+            return None
+        if _flew_from(F, a, F.ball[ks[i-2]]) or not _flew_from(F, a, spot):
+            return None
+        t_kick = float(F.t[a])-_dist(F.ball[a], spot)/v
+        if t_kick < float(F.t[k_last])-1.0:
+            return None
+        return max(float(F.t[k_last]), t_kick)
+    return None
 
 
 def _strike_in_gap(F, s, k_fast, t_last):
@@ -1080,22 +1453,25 @@ def _strike_in_gap(F, s, k_fast, t_last):
     return t_last
 
 
-def goal_timing(F, sp, geo, team, t_from, t_to):
+def goal_timing(F, sp, geo, team, t_from, t_to, t_goal=None):
     """The strike of the goal `team` scored, read on the frames, between t_from and t_to (see the module doc): the end
     of one of the scoring team's spells followed within FAST_AFTER_S by the ball moving STRIKE_MS or faster towards the
     goal it attacks (from STRIKE_WITHIN_M or closer), the ball then near the goal line (NEAR_GOAL_M) within NEAR_GOAL_S
-    or out of sight, and nobody at the ball for IN_NET_S after it (a save or a ball played on is someone's spell). The
-    last such strike; None when the frames do not show one. The match state's time stays the goal's identity."""
+    or out of sight, and nobody at the ball for IN_NET_S after it (a save or a ball played on is someone's spell), nor
+    for PLAYED_ON_FRAMES or more in the field before a second before the goal's time t_goal (when given: the ball came
+    back into play). The last such strike; None when the frames do not show one. The match state's time stays the
+    goal's identity."""
     g = geo.goal(team)
     n = len(F.t)
     best = None
     for i, s in enumerate(sp):
         if not (t_from <= s['t1'] <= t_to):
             continue
-        # the scoring team's spell, or a defender's brief contest of it (the attacker struck it out of the challenge)
+        # the scoring team's spell, or a defender's brief contest of it (the attacker struck it out of the challenge),
+        # or a defender's spell an attacker was within reach of at its end (REACH_H)
         contest = s['team'] != team and s['t1']-s['t0'] <= CONTEST_SPELL_S and i > 0 and sp[i-1]['team'] == team \
             and s['t0']-sp[i-1]['t1'] <= CONTEST_BACK_S
-        if s['team'] != team and not contest:
+        if s['team'] != team and not contest and _reach_rival(F, s, team) is None:
             continue
         k_fast = None
         for k in range(s['k1']+1, n):          # after it left him (at his feet it moves as fast as he runs)
@@ -1115,6 +1491,11 @@ def goal_timing(F, sp, geo, team, t_from, t_to):
                 break
         if k_fast is None:
             continue
+        # struck out of sight, the ball flies on from where it was struck: one seen heading back towards where the spell
+        # ended came from somewhere else (PSG v Bayern 32:35: a corner crossing the box was read as struck 1.2 s before
+        # from false sightings of the ball at a player's feet in the six-yard box, while it waited at the corner flag)
+        if not _flew_from(F, k_fast, F.ball[s['k1']]):
+            continue
         near, out_of_sight = False, True
         for k in range(k_fast, n):
             if F.t[k]-F.t[k_fast] > NEAR_GOAL_S:
@@ -1132,15 +1513,123 @@ def goal_timing(F, sp, geo, team, t_from, t_to):
         nxt = next((o for o in sp if o['t0'] > t_strike+.05 and o is not s), None)
         if nxt is not None and nxt['t0']-t_strike < IN_NET_S:
             continue
+        if t_goal is not None and any(o['t0'] > t_strike+.05 and o['t0'] < t_goal-1.0 and o['frames'] >= PLAYED_ON_FRAMES and
+                                      _in_field(F, geo, team, o) for o in sp):
+            # played again in the field well before the goal (Bosnia 98:56: a defender's block went towards his goal,
+            # 8 s of scramble in the six-yard box followed before the goal)
+            continue
         best = t_strike
     return best
 
 
+def _heading(F, ks):
+    """The ball's velocity (m/s) from the first to the last of seen frames ks; None with fewer than two."""
+    if len(ks) < 2:
+        return None
+    dt = float(F.t[ks[-1]]-F.t[ks[0]])
+    if dt <= 0:
+        return None
+    return (float(F.ball[ks[-1], 0]-F.ball[ks[0], 0])/dt, float(F.ball[ks[-1], 1]-F.ball[ks[0], 1])/dt)
+
+
+def _mouth_y(geo, team, p, v):
+    """Where across the pitch the ball at p moving with velocity v reaches the goal line `team` attacks (y, m), or None
+    when it is not moving towards that line."""
+    gx = geo.goal(team)[0]
+    if v[0] == 0 or (gx-p[0])/v[0] <= 0:
+        return None
+    return p[1]+v[1]*(gx-p[0])/v[0]
+
+
+def redirect_spells(F, sp, geo, team, t_from, t_to):
+    """The spells with a finish read from the ball's turn (see REDIRECT_DEG): after one of `team`'s spells and before
+    anyone else's, the ball heading wide of the goal mouth (a cross, a cut-back) turned REDIRECT_DEG or more into it,
+    REDIRECT_WITHIN_M or closer to the goal: the team's player nearest the turn (REDIRECT_REACH_M, not the passer)
+    touched it there, out of sight or not held long enough to be a spell. Added as a spell of one frame at the turn,
+    {'inferred': True, 'redirect': {'turnDeg', 'challenger', 'reachM'}}; the last such turn only."""
+    gx, gy = geo.goal(team)
+    found = None
+    for i, s in enumerate(sp):
+        if s['team'] != team or not (t_from <= s['t1'] <= t_to):
+            continue
+        k_end = sp[i+1]['k0'] if i+1 < len(sp) else len(F.t)
+        seen = [k for k in range(s['k1']+1, min(k_end, len(F.t))) if F.ball_seen[k] and np.isfinite(F.ball[k, 0])
+                and F.t[k]-s['t1'] <= 3.0]
+        best = None
+        for a, b in zip(seen, seen[1:]):
+            before = [k for k in seen if F.t[a]-REDIRECT_LOOK_S <= F.t[k] <= F.t[a]]
+            after = [k for k in seen if F.t[b] <= F.t[k] <= F.t[b]+REDIRECT_LOOK_S]
+            v0, v1 = _heading(F, before), _heading(F, after)
+            if v0 is None or v1 is None:
+                continue
+            s0, s1 = math.hypot(*v0), math.hypot(*v1)
+            if not (REDIRECT_MS <= s0 <= MAX_BALL_MS and REDIRECT_MS <= s1 <= MAX_BALL_MS):
+                continue
+            turn = math.degrees(math.acos(max(-1.0, min(1.0, (v0[0]*v1[0]+v0[1]*v1[1])/(s0*s1)))))
+            if turn < REDIRECT_DEG:
+                continue
+            pa, pb = F.ball[a], F.ball[b]
+            # the turn: where the line in meets the line out (between the two sightings when they are near parallel)
+            det = v0[0]*(-v1[1])-v0[1]*(-v1[0])
+            if abs(det) > 1e-6:
+                u = ((pb[0]-pa[0])*(-v1[1])-(pb[1]-pa[1])*(-v1[0]))/det
+                turn_at = (float(pa[0]+v0[0]*u), float(pa[1]+v0[1]*u))
+                if math.hypot(turn_at[0]-pa[0], turn_at[1]-pa[1]) > math.hypot(pb[0]-pa[0], pb[1]-pa[1])+1.0:
+                    turn_at = (float(pa[0]+pb[0])/2, float(pa[1]+pb[1])/2)
+            else:
+                turn_at = (float(pa[0]+pb[0])/2, float(pa[1]+pb[1])/2)
+            if math.hypot(turn_at[0]-gx, turn_at[1]-gy) > REDIRECT_WITHIN_M:
+                continue
+            y_in, y_out = _mouth_y(geo, team, turn_at, v0), _mouth_y(geo, team, turn_at, v1)
+            if (y_in is not None and abs(y_in-gy) <= MOUTH_HALF_M) or y_out is None or abs(y_out-gy) > MOUTH_HALF_M:
+                continue                     # a shot already on target (a deflection keeps its shooter), or not into it
+            if best is None or turn > best[0]:
+                # when the ball reached the turn, at the speed it came in
+                t_turn = min(float(F.t[b]), float(F.t[a])+math.hypot(turn_at[0]-pa[0], turn_at[1]-pa[1])/max(s0, 1e-3))
+                best = (turn, turn_at, t_turn)
+        if best is None:
+            continue
+        turn, turn_at, t_turn = best
+        k_turn = F.frame_at(t_turn)
+        mates, rivals = [], []
+        for p in F.people[k_turn]:
+            if p['key'] == s['key'] or p['team'] not in ('A', 'B'):
+                continue
+            q = F.at(p['key'], k_turn, .3)
+            if q is None:
+                continue
+            dm = math.hypot(q[0]-turn_at[0], q[1]-turn_at[1])
+            if dm <= REDIRECT_REACH_M:
+                (mates if p['team'] == team else rivals).append((dm, p['key']))
+        if not mates:
+            continue
+        dm, key = min(mates)
+        found = {'key': key, 'team': team, 'k0': k_turn, 'k1': k_turn, 't0': float(F.t[k_turn]), 't1': float(F.t[k_turn]),
+                 'frames': 1, 'contested': int(bool(rivals)), 'inferred': True,
+                 'redirect': {'turnDeg': round(turn, 0), 'reachM': round(dm, 1), 'passer': s['key'],
+                              'challenger': min(rivals)[1] if rivals else None}}
+    if found is None:
+        return sp
+    out = [s for s in sp if not (s['k0'] <= found['k0'] <= s['k1'])]+[found]
+    out.sort(key=lambda s: (s['k0'], s['k1']))
+    return out
+
+
+def _in_field(F, geo, team, s):
+    """Whether the ball was in the field of play (short of the goal line `team` attacks) during spell s."""
+    xs = [F.ball[k, 0] for k in range(s['k0'], s['k1']+1) if np.isfinite(F.ball[k, 0])]
+    return bool(xs) and geo.depth(team, float(np.median(xs))) < geo.L-.5
+
+
 # ======================================================================================== the sequence
 TURNOVERS = ('interception', 'challenge', 'loose', 'won', 'change')
+AT_STRIKE_S = .1            # a ball the conceding team 'won' that reached them this close to the strike or after it
 DECISIVE_S = 5.0            # a pass to the shooter this soon before the strike set the chance up
 EXPOSED_M = 20.0            # at the turnover, no defender goal-side of the ball within this: exposed
 SHOT_CLOSE_M = 3.0          # the shooter with no defender this close was not closed down
+STRIKE_AROUND_S = .12       # ... at the strike: a defender not tracked on the strike's own frame at the nearest frame this
+                            # close to it (his track missing on that one frame left the shooter 'not closed down' with a
+                            # defender 1.9 m from him: PSG v Bayern 79:38)
 PROGRESSIVE_M = 8.0         # a pass or a carry this far towards goal moved the attack on
 TIER_WORDS = {'observed': 'observed (the ball and the players seen through the action)',
               'inferred': 'strongly inferred (seen before and after, not all the way)',
@@ -1158,7 +1647,8 @@ HIGH_LINE_M = 35.0          # the losing team's deepest outfield player this far
                             # full-size pitch's metres, scaled by counter.scale)
 FEW_BEHIND = 5              # this many or fewer of the losing team's outfield players goal-side of the ball ...
 BEHIND_SEEN = 8             # ... of this many in view or more: few behind the ball (goals.FEW_GOAL_SIDE, GOAL_SIDE_SEEN)
-MOMENT_GAP_FINISH_S = .8    # ... the finish at least this far from the moment before it (a quick goal keeps its finish)
+MOMENT_GAP_FINISH_S = .6    # ... the finish at least this far from the moment before it (a quick goal keeps its finish; Bosnia
+                            # 39:01, a cut-back and the finish 0.7 s apart, both moments)
 TRANSITION_S = 1.5          # a counter's transition (_transition): a run off the ball that began this soon after the regain
 TRANSITION_GAIN_M = 6.0     # ... gaining this much towards goal ...
 TRANSITION_MS = 3.5         # ... at this speed or faster, start to end ...
@@ -1181,9 +1671,10 @@ CLAUSE = {'pass_not_received': 'a pass not kept', 'pass_intercepted': 'an interc
           'the ball kept under pressure', 'kept_ball': 'the ball kept at the feet until the shot', 'run': 'a run off the ball',
           'no_goal_side': 'nobody goal-side of the ball carrier', 'beaten_no_cover': 'a defender beaten with no cover',
           'carrier_not_pressed': 'the ball carrier not pressed', 'penalty_won': 'a penalty won',
-          'set_piece': 'a set piece', 'combination': 'a run and a pass into it', 'move': 'a run off the ball',
+          'set_piece': 'a set piece', 'throw_in': 'a throw-in', 'combination': 'a run and a pass into it', 'move': 'a run off the ball',
           'line_pass': 'a line-breaking pass', 'run_not_tracked': 'a run not tracked', 'stepped_out': 'a defender stepping out',
-          'no_cover': 'no cover behind the line', 'transition': 'a quick run in transition'}
+          'no_cover': 'no cover behind the line', 'transition': 'a quick run in transition', 'cross': 'a cross into the box',
+          'cross_goal': 'a cross into the box', 'scramble': 'the ball kept alive in the box'}
 MIN_MOMENT_VALUE = .45      # a moment below this value is not paused on
 TIER_W = {'observed': 1.0, 'inferred': .85, 'ambiguous': .4}
 PHASE_W = {'creation': 1.0, 'decisive': 1.0, 'development': .8, 'finish': .7, 'initial': .4}
@@ -1204,6 +1695,15 @@ POINTERS = {
     'set_piece': {'development': 'Practise free kicks and corners: a dead ball near the goal is a real chance.',
                   'intermediate': 'Rehearse set pieces: the taker\'s routine, and team-mates ready for the rebound.',
                   'advanced': 'Vary set-piece routines (a direct strike, a dummy run, a short pass) by the wall and the keeper.'},
+    'corner': {'development': 'Practise corners: a ball delivered into the box is a real chance.',
+               'intermediate': 'Rehearse corner routines: where the delivery goes and who attacks it.',
+               'advanced': 'Vary the corner delivery (near post, far post, short) and the runs that attack it.'},
+    'cross': {'development': 'Get the ball into the box from wide: crosses and balls pulled back make goals.',
+              'intermediate': 'From wide, deliver into the space between the keeper and the defenders, or pull it back from the goal line.',
+              'advanced': 'Wide delivery: attack the zone between the six-yard box and the penalty spot; vary early crosses and cut-backs by the line.'},
+    'box_presence': {'development': 'Follow the ball into the box: loose balls near the goal make goals.',
+                     'intermediate': 'Attack the box with numbers and react first to loose balls in front of goal.',
+                     'advanced': 'Box occupation: arrive between the posts in numbers, timed for second balls and cut-backs.'},
     'finish': {'development': 'Shoot when you get the chance!',
                'intermediate': 'Stay composed and strike early when a defender is closing.',
                'advanced': 'Finish early under pressure: pick the corner before the defender recovers.'},
@@ -1304,7 +1804,8 @@ class Sequence:
         self.F = frames if covers else Frames(data, folder, self.t0-1.0, self.end+1.5)
         self.geo = Geo(data, self.end, self.team)
         self.hold = holders(self.F)
-        self.sp = am.flight_spells(self.F, spells(self.F, self.hold), self.hold)
+        self.sp = redirect_spells(self.F, am.flight_spells(self.F, spells(self.F, self.hold), self.hold), self.geo, self.team,
+                                  self.t0, self.end+2.0)
         hint = (strike if strike is not None else goal.t_strike) if goal.kind != 'penalty' else None
         ev = actions(self.F, self.sp, self.hold, self.geo, strike_t=hint, scoring=self.team, refine=strike is None)
         shot = next((e for e in ev if e['kind'] == 'shot'), None)
@@ -1316,6 +1817,12 @@ class Sequence:
         self.ev = [e for e in ev if (self.t0-.05 <= e['t'] or (e['kind'] == 'carry' and e['t1']-self.t0 >= .5*(e['t1']-e['t0'])))
                    and (e['t0'] < self.t_strike-.3 or e is shot) and not self._stopped(e['t'])]
         self.shot = shot if shot in self.ev else None
+        # a ball the conceding team 'won' that reached them only at the strike (AT_STRIKE_S) was never theirs before the
+        # goal (BAR-RMA 40:57: the cut-back and the finish went past the goalkeeper, read as 'Team B's goalkeeper won the
+        # ball' as the goal went in); a win before it stands, even when the strike took the ball straight back off a
+        # defender (Bosnia 99:02-99:04, a scramble)
+        self.ev = [e for e in self.ev if not (e['kind'] in TURNOVERS[:4] and e['team'] != self.team
+                                              and e['t1'] >= self.t_strike-AT_STRIKE_S)]
         self.restart = self._restart()
         self.counter_origin = None                 # the regain a counter-attack started from, when it is not the last change
         self.creation = self._creation()
@@ -1354,6 +1861,9 @@ class Sequence:
         if self.g.kind == 'penalty':
             return None
         spans = [s for s in dead_balls(self.F, self.t0, self.t_strike) if s['t1'] < self.t_strike-.05]
+        throws = [w for w in throw_ins(self.F, self.t0, self.t_strike, float(self.geo.W)) if w['tThrow'] < self.t_strike-.3]
+        if throws and (not spans or throws[-1]['tThrow'] > spans[-1]['t1']):
+            return self._throw_in(throws[-1])
         if not spans:
             return None
         s = spans[-1]
@@ -1369,19 +1879,74 @@ class Sequence:
             team = next((sp['team'] for sp in self.sp if sp['key'] == taker), None) if taker is not None else None
         if taker is None or team != self.team:
             return None
-        others = [sp for sp in self.sp if s['t1']+.1 < sp['t0'] < self.t_strike-.05 and sp['key'] != taker]
-        direct = self.shot is not None and self.t_strike-s['t1'] <= DIRECT_S and not others
+        # when the ball was out of sight from its last still frame until it was seen in flight, it was played when that
+        # flight left the spot (PSG v Bayern 85:49: next seen 6 s later, 6 m from the spot at 24 m/s)
+        F = self.F
+        t_kick = s['t1']
+        spot, k_last, seen = F.ball[s['k1']], s['k1'], []
+        for k in range(s['k1']+1, len(F.t)):
+            if not (F.ball_seen[k] and np.isfinite(F.ball[k, 0])):
+                continue
+            if not seen and _dist(F.ball[k], spot) <= 1.0:
+                k_last = k                                   # still seen at the spot
+                continue
+            seen.append(k)
+            if len(seen) == 2:
+                break
+        flown = False
+        if len(seen) == 2 and F.t[seen[0]]-F.t[k_last] > DEAD_GAP_S and F.t[seen[1]]-F.t[seen[0]] <= .4:
+            v = _dist(F.ball[seen[1]], F.ball[seen[0]])/max(1e-3, float(F.t[seen[1]]-F.t[seen[0]]))
+            if PLAYED_MS <= v <= MAX_BALL_MS:
+                t_kick = max(float(F.t[k_last]), float(F.t[seen[0]])-_dist(F.ball[seen[0]], spot)/v)
+                flown = True
+        if not flown:
+            # what was seen after it may not have been the ball: the corner at PSG v Bayern 32:34 waited out of sight
+            # at the flag for 5 s while boots in the six-yard box were taken for it (its kick read 5 s early, and the
+            # ball 'kept alive in the box' before the corner was taken)
+            t_noise = _kick_through_noise(F, k_last, spot, self.t_strike+.5)
+            if t_noise is not None:
+                t_kick = t_noise
+        corner = min(math.hypot(float(spot[0])-cx, float(spot[1])-cy) for cx in (0.0, float(self.geo.L))
+                     for cy in (0.0, float(self.geo.W))) <= CORNER_SPOT_M
+        others = [sp for sp in self.sp if t_kick+.1 < sp['t0'] < self.t_strike-.05 and sp['key'] != taker]
+        direct = self.shot is not None and self.t_strike-t_kick <= DIRECT_S and not others
         keeper = any(p['key'] == taker and p['role'] == 'GOALKEEPER' for p in self.F.people[s['k1']])
-        e = {'kind': 'restart', 't': s['t1'], 't0': s['t0'], 't1': s['t1'], 'team': team, 'actor': taker, 'receiver': None,
+        e = {'kind': 'restart', 't': t_kick, 't0': s['t0'], 't1': t_kick, 'team': team, 'actor': taker, 'receiver': None,
              'opponent': None, 'tier': 'inferred',
-             'facts': {'stillS': s['seconds'], 'how': 'goalkeeper' if keeper else 'set_piece', 'direct': bool(direct)}}
+             'facts': {'stillS': s['seconds'], 'how': 'goalkeeper' if keeper else 'set_piece', 'direct': bool(direct),
+                       'corner': bool(corner and not keeper)}}
         # around the dead ball nothing happened: what the frames seemed to show there goes (the strike stays)
         self.ev = [x for x in self.ev if x is self.shot or not (
-            s['t0']-.2 <= x['t'] <= s['t1']+.2 or
+            s['t0']-.2 <= x['t'] <= t_kick+.2 or
             (x['kind'] == 'carry' and min(x['t1'], s['t1'])-max(x['t0'], s['t0']) > .5*max(.1, x['t1']-x['t0'])))]
         self.ev.append(e)
         self.ev.sort(key=lambda x: x['t'])
         return e
+
+    def _throw_in(self, w):
+        """A throw-in (throw_ins) as the last restart before the strike: an event 'restart' ('how': 'throw_in') in place of
+        what the frames seemed to show while the ball was in the thrower's hands (a player beside him is not winning it).
+        Returned when the scoring team took it; a throw-in of the other team's stays in the events (a turnover after it
+        is the creation) and None is returned."""
+        t_throw = float(w['tThrow'])
+        into_box = self.t_strike-t_throw <= CROSS_GOAL_S and self._delivered_into_box(t_throw, w['key'])
+        e = {'kind': 'restart', 't': t_throw, 't0': w['t0'], 't1': t_throw, 'team': w['team'], 'actor': w['key'],
+             'receiver': None, 'opponent': None, 'tier': 'inferred',
+             'facts': {'how': 'throw_in', 'carriedS': w['carriedS'], 'direct': False, 'intoBox': bool(into_box)}}
+        self.ev = [x for x in self.ev if x is self.shot or not (
+            w['t0']-.2 <= x['t'] <= t_throw+.2 or
+            (x['kind'] == 'carry' and min(x['t1'], t_throw)-max(x['t0'], w['t0']) > .5*max(.1, x['t1']-x['t0'])))]
+        self.ev.append(e)
+        self.ev.sort(key=lambda x: x['t'])
+        return e if w['team'] == self.team else None
+
+    def counter(self):
+        """The goal's counter-attack (goals.Goal.counter) unless the play began with the scoring team's own restart, which
+        is never a counter (counter.py): the match state missed it (PSG v Bayern 76:57: a throw-in read as a ball lost)."""
+        c = self.creation
+        if c is not None and c['kind'] == 'restart' and c['team'] == self.team:
+            return None
+        return getattr(self.g, 'counter', None)
 
     def _creation(self):
         """The turnover that gave the scoring team the ball it scored with (or its restart of a dead ball): the last
@@ -1564,7 +2129,8 @@ class Sequence:
                 recovering.append({'key': c['key'], 'backM': round(back, 1), 'goalSideEnd': c['goalSideEnd']})
         out = {'kind': 'responses', 'carrier': carrier, 't0': t0, 't1': t1, 'tier': carry['tier'],
                'facts': {'forwardM': carry['facts'].get('forwardM'), 'metres': carry['facts'].get('metres'),
-                         'passed': list(carry['facts'].get('passed') or [])}}
+                         'passed': list(carry['facts'].get('passed') or []), 'toGoalM': round(geo.to_goal(team, c1), 1)}}
+        out['facts'].update(self._between_goal(c0, k0))
         if first is not None:
             beaten = first['key'] in (carry['facts'].get('passed') or [])
             closed = first['d0']-first['dmin']
@@ -1581,6 +2147,31 @@ class Sequence:
         out['recovering'] = recovering
         return out
 
+    def _between_goal(self, c0, k):
+        """Who of the conceding team stood between a ball carrier at c0 and the goal at frame k: {'goalSideInView': the
+        outfield players in view goal-side of him within CORRIDOR_M of the straight line to the goal's centre,
+        'goalSideNearestM': the nearest of them (None), 'corridorInView': whether that corridor was in the camera's view
+        (a claim that nobody was there needs it: one outside the frame is not known)}."""
+        from . import attack_moves as am
+        geo, team = self.geo, self.team
+        gx, gy = geo.goal(team)
+        L = _dist(c0, (gx, gy))
+        n, nearest = 0, None
+        for p in self._defenders(k):
+            q = (p['x'], p['y'])
+            if geo.depth(team, q[0]) <= geo.depth(team, c0[0])+.5:
+                continue                                   # level with him or behind him: not in his way
+            vx, vy = gx-c0[0], gy-c0[1]
+            u = 0.0 if L < 1e-6 else ((q[0]-c0[0])*vx+(q[1]-c0[1])*vy)/(L*L)
+            off = _dist(q, (c0[0]+u*vx, c0[1]+u*vy))
+            if off <= CORRIDOR_M:
+                n += 1
+                d = _dist(q, c0)
+                nearest = d if nearest is None or d < nearest else nearest
+        probe = [(c0[0]+(gx-c0[0])*f, c0[1]+(gy-c0[1])*f) for f in (.25, .5, .75)]
+        return {'goalSideInView': n, 'goalSideNearestM': None if nearest is None else round(nearest, 1),
+                'corridorInView': am.in_view(self.F, k, probe)}
+
     def _at_strike(self):
         """The shooter at the strike: the nearest defender, and whether one who could have closed him did not."""
         F, team = self.F, self.team
@@ -1589,8 +2180,16 @@ class Sequence:
         sp_ = F.at(sh['actor'], k, .6)
         if sp_ is None:
             return None
-        defs = self._defenders(k)
-        nearest = min(((p['key'], _dist(sp_, (p['x'], p['y']))) for p in defs), key=lambda r: r[1], default=(None, None))
+        near = {p['key']: (0.0, _dist(sp_, (p['x'], p['y']))) for p in self._defenders(k)}
+        for kk in range(F.frame_at(sh['t']-STRIKE_AROUND_S), F.frame_at(sh['t']+STRIKE_AROUND_S)+1):
+            dt = abs(float(F.t[kk]-F.t[k]))
+            me = None if kk == k else F.at(sh['actor'], kk, .3)
+            if me is None:
+                continue
+            for p in self._defenders(kk):
+                if p['key'] not in near or dt < near[p['key']][0]:
+                    near[p['key']] = (dt, _dist(me, (p['x'], p['y'])))
+        nearest = min(((key, v[1]) for key, v in near.items()), key=lambda r: r[1], default=(None, None))
         k_lo = F.frame_at(sh['t']-2.0)
         path = [(kk, F.at(sh['actor'], kk, .4)) for kk in range(k_lo, k+1, 2)]
         could = []
@@ -2035,10 +2634,25 @@ class Sequence:
             getattr(self, '_r_'+r['kind'], self._n_skip)(r)
         if self.g.kind == 'penalty':
             self._n_penalty()
+        elif self.shot is None or self.shot.get('actor') is None:
+            self._n_cross_goal()
+        else:
+            self._n_scramble()
         if self.creation is None or (self.creation['kind'] == 'change' and
                                      abs(float((self.attack or {}).get('t0') or -1e9)-self.creation['t']) <= 3.0):
             self._n_estimated_start()
         self.nodes.sort(key=lambda n: (n['t'], n['side'] != 'scoring'))
+        # the play before the conceding team last won the ball, the scoring team's regain after it not seen, is another
+        # passage of play: never a moment, never in the account (PSG v Bayern 22:48: PSG's interception at 22:32 was
+        # followed by their keeper's long kick, won by Bayern at 22:39; the goal came from the ball won back after that)
+        if self.creation is None:
+            lost = [e['t0'] for e in self.ev if e['kind'] in TURNOVERS and e['team'] == self.opp and e['t'] < self.t_strike-.05]
+            if lost:
+                self.lost_at = max(lost)
+                for n in self.nodes:
+                    if n['t'] < self.lost_at-.05:
+                        n['pausable'] = False
+                        n['beforeLoss'] = True
         for i, n in enumerate(self.nodes):
             n['id'] = f'n{i+1}'
             n['phase'] = self._phase(n)
@@ -2257,29 +2871,222 @@ class Sequence:
                    value=.3, players=[e['actor']], related=[e['opponent']], pausable=False, tier='ambiguous')
 
     # ---- the attack
+    # ---- crosses, cut-backs and the box
+    def _wing(self, p):
+        """' from the right' / ' from the left' of the scoring team (the half of the pitch's width p is in); '' when p is
+        not placed or near the middle."""
+        if p is None:
+            return ''
+        W = self.geo.W
+        if abs(p[1]-W/2) < 3.0:
+            return ''
+        near = p[1] > W/2                       # the touchline at y = W: the right of a team attacking towards x = L
+        right = near if self.geo.sign[self.team] > 0 else not near
+        return ' from the right' if right else ' from the left'
+
+    def _in_box(self, p):
+        L, W = self.geo.L, self.geo.W
+        # on the pitch side of the goal line (a ball in the net is not in the box)
+        return p is not None and L-BOX_DEPTH_M <= self.geo.depth(self.team, p[0]) <= L+.3 and abs(p[1]-W/2) <= BOX_HALF_W
+
+    def _delivered_into_box(self, t_kick, taker):
+        """Whether the ball a restart put in play (at t_kick, by taker) went into the penalty area on its own flight: seen in
+        the box before anyone else's spell began (with .3 s for the ball reaching his feet), or before the strike."""
+        F = self.F
+        nxt = min([s['t0'] for s in self.sp if s['t0'] > t_kick+.1 and s['key'] != taker] + [self.t_strike])
+        t_end = min(nxt+.3, self.t_strike)
+        return any(F.ball_seen[j] and np.isfinite(F.ball[j, 0]) and self._in_box(F.ball[j])
+                   for j in range(F.frame_at(t_kick), F.frame_at(t_end)+1))
+
+    def _left_fast(self, t_rel):
+        """Whether the ball was seen moving PLAYED_MS or faster within DELIVERY_S after t_rel."""
+        F = self.F
+        k0 = F.frame_at(t_rel)
+        ms = [float(F.ball_ms[k]) for k in range(k0, len(F.t)) if F.t[k]-t_rel <= DELIVERY_S and np.isfinite(F.ball_ms[k])]
+        return bool(ms) and max(ms) >= PLAYED_MS
+
+    def _delivery(self, p, q):
+        """'cutback' or 'cross' for a ball from p to a team-mate at q in the penalty area (_pass_shape), or None."""
+        if p is None or q is None or not self._in_box(q):
+            return None
+        L, W = self.geo.L, self.geo.W
+        dp, dq = self.geo.depth(self.team, p[0]), self.geo.depth(self.team, q[0])
+        lp, lq = abs(p[1]-W/2), abs(q[1]-W/2)
+        if dp >= L-CUTBACK_M and dq <= dp+CUTBACK_FWD_M and lq <= CUTBACK_MID_M and lq <= lp-CUTBACK_IN_M:
+            return 'cutback'
+        if not self._in_box(p) and dp >= L-CROSS_ZONE_M and lp >= CROSS_WIDE_M and math.hypot(q[0]-p[0], q[1]-p[1]) >= 10.0:
+            return 'cross'
+        return None
+
+    def _pass_shape(self, e):
+        """'cutback' (from within CUTBACK_M of the goal line, no more than CUTBACK_FWD_M nearer it, to a team-mate in the
+        penalty area near the middle and nearer it than the passer), 'cross' (from outside the penalty area, CROSS_WIDE_M or
+        more from the middle in the last CROSS_ZONE_M, to a team-mate in it) or None, from where the passer and the receiver
+        were placed; either one leaves the passer at pace (_left_fast)."""
+        if e.get('receiver') is None:
+            return None
+        shape = self._delivery(self.pos(e['actor'], e['t0']), self.pos(e['receiver'], e['t1']))
+        return shape if shape is not None and self._left_fast(e['t0']) else None
+
+    def _n_cross_goal(self):
+        """A goal no shooter was seen for (an own goal, a touch in a crowd at the post): when the scoring team's last ball
+        left a player fast from wide (or from near the goal line), CROSS_GOAL_S or less before the goal, and went into the
+        penalty area with nobody of the team at it after, that ball is how the goal came; who touched it last is not said
+        (Bosnia 30:45: a cross from the left turned in by a defender, a Bosnia forward beside him)."""
+        F, geo, team = self.F, self.geo, self.team
+        last = next((s for s in reversed(self.sp) if s['team'] == team and s['t1'] <= self.t_strike+.1), None)
+        if last is None or self.t_strike-last['t1'] > CROSS_GOAL_S or last['t1'] < self.t0:
+            return
+        p = F.at(last['key'], last['k1'], .6)
+        if p is None or not self._left_fast(last['t1']):
+            return
+        if any(s['team'] != team and s['t0'] > last['t1'] and s['t0'] < self.t_strike-.05 and s['t1']-s['t0'] > CONTEST_SPELL_S
+               for s in self.sp):
+            return                                        # the defence had it in between: the goal came from something else
+        after = [k for k in range(last['k1']+1, min(len(F.t)-1, F.frame_at(self.t_strike))+1)
+                 if F.ball_seen[k] and np.isfinite(F.ball[k, 0])]
+        inside = [k for k in after if self._in_box(F.ball[k])]
+        if not inside:
+            return
+        # the word from where the ball went (its last place in the box before the strike, the shot's flight left out): pulled
+        # back towards the middle from near the goal line, or crossed in from wide
+        before = [k for k in inside if F.t[k] < self.t_strike-.05] or inside
+        shape = self._delivery(p, tuple(F.ball[before[-1]]))
+        if shape is None:
+            return
+        a = last['key']
+        e = {'t': last['t1'], 't0': last['t1'], 't1': self.t_strike, 'tier': 'inferred', 'kind': shape,
+             'facts': {'fromGoalM': round(geo.to_goal(team, p), 1), 'secondsToGoal': round(self.t_strike-last['t1'], 1),
+                       'delivery': shape}}
+        unclear = "who touched the ball last isn't clear in the tracking"
+        if shape == 'cutback':
+            title = 'The cut-back that led to the goal'
+            obs = f"{self._who(a, start=True)} pulled the ball back from near the goal line into the middle, and the goal came from it ({unclear})."
+            interp = 'Pulling it back from the goal line put the ball in front of goal, with the defenders facing their own goal.'
+        else:
+            title = 'The cross that led to the goal'
+            obs = f"{self._who(a, start=True)} crossed{self._wing(p)} into the box, and the goal came from it ({unclear})."
+            interp = 'A ball into that area makes defenders deal with it facing their own goal.'
+        self._node(e, 'scoring', 'cross_goal', title, 'SUCCESSFUL_TACTICAL_ACTION', obs, interpretation=interp,
+                   pointer='cross', value=.75, players=[a], draw={'focus': [(a, 'strength')], 'ballPath': last['t1']-.2},
+                   details=[f"{'Pulled back' if shape == 'cutback' else 'Crossed'} from {geo.L-geo.depth(team, p[0]):.0f} m off the "
+                            f"goal line{'' if shape == 'cutback' else ', out wide'}; the goal {self.t_strike-last['t1']:.1f} s later."])
+
+    def _n_scramble(self):
+        """A goal out of a scramble in the box (SCRAMBLE_S or more of the ball in the penalty area before the strike, both
+        teams at it, nobody holding it longer than SCRAMBLE_HOLD_S): the scoring team kept it alive, paused on the last of its
+        players other than the shooter to have it there, with the defenders around him (Bosnia 99:02: a Bosnia player kept
+        the ball among three defenders in the six-yard box before it fell to the scorer). Who touched it last before the
+        shooter is not said: in a crowd the tracking's holder is the nearest feet."""
+        if self.shot is None or self.shot.get('actor') is None:
+            return
+        F, team = self.F, self.team
+        k_s = F.frame_at(self.t_strike)
+        k_from, outside = None, 0
+        # never before a restart was played: the ball was dead (sightings in the box while it waited were not it)
+        t_lo = self.t0 if self.restart is None else max(self.t0, float(self.restart['t1']))
+        for k in range(k_s, max(0, F.frame_at(t_lo))-1, -1):
+            if F.t[k] < t_lo:
+                break
+            if not (F.ball_seen[k] and np.isfinite(F.ball[k, 0])):
+                continue
+            if not self._in_box(F.ball[k]):
+                outside += 1
+                if outside >= 3:
+                    break
+                continue
+            outside = 0
+            k_from = k
+        if k_from is None or self.t_strike-float(F.t[k_from]) < SCRAMBLE_S:
+            return
+        t_a = float(F.t[k_from])
+        inside = [s for s in self.sp if s['t1'] > t_a and s['t0'] < self.t_strike-.05]
+        if any(s['t1']-s['t0'] > SCRAMBLE_HOLD_S for s in inside):
+            return
+        shooter = self.shot['actor']
+        mine = [s for s in inside if s['team'] == team and s['key'] != shooter and not s.get('inferred')]
+        # both teams at the ball before it left the last of the scoring team's players to have it: a ball delivered
+        # across a crowded box in one go is not a scramble, whoever it ran past (PSG v Bayern 77:13: a cut-back from the
+        # right of the box ran past two defenders to the scorer at the far side)
+        t_key = mine[-1]['t1'] if mine else self.t_strike
+        teams = {s['team'] for s in inside if s['t0'] < t_key-.05} | {
+            b['team'] for b in getattr(F, 'brushes', []) if t_a <= b['t0'] < t_key-.05}
+        if teams != {'A', 'B'}:
+            return
+        secs = round(self.t_strike-t_a)
+        tw = self.tw(team)
+        if mine:
+            m = mine[-1]
+            around = set()
+            for k in range(m['k0'], m['k1']+1):
+                for q in F.people[k]:
+                    if q['team'] == self.opp:
+                        dn = _distance_of(F, k, q['key'])
+                        if dn is not None and dn <= SCRAMBLE_NEAR_H:
+                            around.add(q['key'])
+            key, t = m['key'], m['t1']
+            obs = (f"{tw} kept the ball alive in a crowded box: for about {secs} seconds it stayed among players of both teams. "
+                   f"{self._who(key, start=True)} held on to it" + (f" among {vc.count(len(around), 'defender')}" if len(around) >= 2 else '')
+                   + f", and it then fell to {self._who(shooter)}.")
+            players, related = [key], [shooter]
+            interp = ('Stayed composed with defenders all around and kept the ball instead of giving it up: the chance came '
+                      'from it.' if len(around) >= 2 else 'Kept hold of the ball in a crowded box instead of giving it up: the '
+                      'chance came from it.')
+        else:
+            around, key, t = set(), shooter, t_a+1.0
+            obs = (f"{tw} kept the ball alive in a crowded box: for about {secs} seconds it stayed among players of both teams "
+                   f"until it fell to {self._who(shooter)}.")
+            players, related = [], [shooter]
+            interp = 'Kept going for the loose ball in the box instead of letting the defence clear it: the chance came from it.'
+        e = {'t': t, 't0': t_a, 't1': self.t_strike, 'tier': 'inferred', 'kind': 'scramble',
+             'facts': {'seconds': secs, 'defendersAround': len(around)}}
+        self._node(e, 'scoring', 'scramble', 'Kept the ball alive in the box', 'SUCCESSFUL_TECHNICAL_ACTION', obs,
+                   interpretation=interp, pointer='box_presence', value=.7, players=players, related=related, t=t,
+                   draw={'focus': [(key, 'strength')], 'opponents': sorted(around, key=str)[:3]},
+                   details=[f"The ball in the penalty area for {self.t_strike-t_a:.1f} s before the shot, both teams at it."])
+
     def _n_pass(self, e):
         if e['team'] != self.team or (self.creation is not None and e['t'] < self.creation['t0']):
             return None
-        if self.moves is not None and (id(e) in self.moves.combo_events or any(p['event'] is e for p in self.moves.lone_passes())):
+        shape = self._pass_shape(e)
+        if self.moves is not None and (id(e) in self.moves.combo_events or
+                                       (shape != 'cross' and any(p['event'] is e for p in self.moves.lone_passes()))):
             return None                                   # told with its run, or as a line-breaking pass (attack_moves)
         f = e['facts']
         fwd = f.get('forwardM')
         decisive = self._decisive is e
-        if not decisive and (fwd is None or fwd < PROGRESSIVE_M):
+        if not decisive and shape != 'cross' and (fwd is None or fwd < PROGRESSIVE_M):
             return None
         a, r = e['actor'], e['receiver']
-        title = 'The pass that set up the shot' if decisive else 'Forward pass'
         to = self.name(r) if self._known(r) else 'a team-mate'
-        if decisive:
+        kind, pointer, value = 'pass_decisive' if decisive else 'pass_forward', 'line_break', .8 if decisive else .6
+        if shape == 'cross':
+            # from wide into the penalty area: the ball into the danger area (Bosnia 39:00)
+            title = 'The cross that set up the shot' if decisive else 'Cross into the box'
+            obs = (f"{self._who(a, start=True)} crossed{self._wing(self.pos(a, e['t0']))} into the box to {to}"
+                   + (', who went on to shoot.' if decisive else '.'))
+            interp = 'That cross set up the shot.' if decisive else 'Got the ball into the box from wide, where the chance came from.'
+            kind, pointer, value = ('pass_decisive' if decisive else 'cross'), 'cross', .8 if decisive else .75
+        elif shape == 'cutback' and decisive:
+            title = 'Cut-back that set up the shot'
+            obs = f"{self._who(a, start=True)} pulled the ball back from near the goal line to {to} in the middle, who went on to shoot."
+            interp = 'Pulling it back from the goal line gave a team-mate the ball in front of goal.'
+            pointer = 'cross'
+        elif decisive:
+            title = 'The pass that set up the shot'
             obs = f"{self._who(a, start=True)} found {to}, who went on to shoot."
             interp = 'That pass set up the shot.'
         else:
+            title = 'Forward pass'
             obs = f"{self._who(a, start=True)} played the ball forward to {to}."
             interp = 'That pass moved the attack up the pitch quickly.'
-        self._node(e, 'scoring', 'pass_forward' if not decisive else 'pass_decisive', title, 'SUCCESSFUL_TACTICAL_ACTION', obs,
-                   interpretation=interp, pointer='line_break', value=.8 if decisive else .6, players=[a], related=[r],
+        self._node(e, 'scoring', kind, title, 'SUCCESSFUL_TACTICAL_ACTION', obs,
+                   interpretation=interp, pointer=pointer, value=value, players=[a], related=[r],
                    draw={'focus': [(a, 'strength')], 'support': [r], 'ballPath': e['t0']-.2, 'relations': [(a, r, 'support', True)]},
-                   details=[f"Pass: {f.get('metres') or 0:.0f} m, {fwd:.0f} m towards goal." if fwd is not None else None])
+                   details=[f"Cross: {f.get('metres') or 0:.0f} m, into the penalty area." if shape == 'cross' else
+                            f"Cut-back: {f.get('metres') or 0:.0f} m, from {self.geo.to_goal(self.team, self.pos(a, e['t0'])):.0f} m "
+                            f"from goal." if shape == 'cutback' and decisive else
+                            f"Pass: {f.get('metres') or 0:.0f} m, {fwd:.0f} m towards goal." if fwd is not None else None])
 
     def _n_carry(self, e):
         if e['team'] != self.team or (self.creation is not None and e['t1'] < self.creation['t0']):
@@ -2312,13 +3119,32 @@ class Sequence:
                        draw={'focus': [(c, 'strength')], 'opponents': list(passed)[:2], 'arrowsFrom': [(c, e['t0'])]},
                        details=[f"Carry: {metres:.0f} m ({fwd:.0f} m towards goal) in {secs:.1f} s, ending about "
                                 f"{f.get('toGoalM', 0):.0f} m from goal."])
-        elif pr is not None and pr <= 1.5 and secs >= 1.5:
+        elif pr is not None and secs >= 1.5 and self._kept_after(e) and \
+                ((f.get('pressedS') or 0) >= KEPT_PRESS_S or (pr <= 1.5 and self._rode_challenge(e))):
+            # an opponent tight on him for a good part of the spell (not only the challenge that ended it), or a challenge
+            # he rode just before it (Bosnia 25:35: the defender got to the ball, Player 4 kept it and went on to shoot),
+            # and the ball still his team's afterwards
             close = 'right on them' if pr < 1.0 else 'close by'
             self._node(e, 'scoring', 'kept_under_pressure', 'Kept the ball under pressure', 'SUCCESSFUL_TECHNICAL_ACTION',
                        f"{self._who(c, start=True)} held on to the ball with an opponent {close}.",
                        interpretation='Protected the ball until the next action was on.', pointer='protect', value=.6,
                        players=[c], t=e['t0'], draw={'focus': [(c, 'strength')]},
-                       details=[f"Kept the ball {secs:.1f} s with the nearest opponent {pr:.1f} m away."])
+                       details=[f"Kept the ball {secs:.1f} s, an opponent within {KEPT_PRESS_M:.0f} m for {f['pressedS']:.1f} s "
+                                f"of it (the nearest {pr:.1f} m away)."])
+
+    def _kept_after(self, e):
+        """Whether the carrier's team still had the ball after the spell of carry e: the strike came from him, or the
+        next spell is the team's."""
+        if self.shot is not None and self.shot.get('actor') == e['actor'] and -.3 <= self.t_strike-e['t1'] <= SHOT_HOLD_S+.5:
+            return True
+        nxt = next((s for s in self.sp if s['t0'] > e['t1']+.05), None)
+        return nxt is not None and nxt['team'] == e['team'] and nxt['t0'] < self.t_strike+.3
+
+    def _rode_challenge(self, e):
+        """Whether an opponent's challenge on the carrier of carry e (a contest: the other team at the ball briefly, the
+        ball back with him) came just before or during it."""
+        return any(x['kind'] == 'contest' and x['team'] != e['team'] and x.get('opponent') == e['actor'] and
+                   e['t0']-1.0 <= x['t'] <= e['t1'] for x in self.ev)
 
     def _n_contest(self, e):
         if e['team'] == self.team:
@@ -2351,23 +3177,36 @@ class Sequence:
                        value=.7, players=[s], draw={'focus': [(s, 'strength')], 'ballPath': e['t']-.2}, details=[shot_detail])
             return
         near_detail = None
+        first = ' first time' if f.get('firstTime') else ''
         if f.get('contested'):
-            obs = f"{self._who(s, start=True)}{lead} scored{wh} while {self._who(e.get('opponent'), func='defender')} was challenging."
+            obs = f"{self._who(s, start=True)}{lead} scored{first}{wh} while {self._who(e.get('opponent'), func='defender')} was challenging."
             interp = 'Kept their composure and finished while a defender was closing them down.'
         else:
             at = next((r['facts'] for r in self.responses if r['kind'] == 'strike'), {})
             if at.get('nearestM') is not None and at['nearestM'] <= SHOT_CLOSE_M and at.get('nearest') is not None:
-                obs = f"{self._who(s, start=True)}{lead} scored{wh} with {self._who(at['nearest'], func='defender')} {vc.near(at['nearestM'])} them."
+                obs = f"{self._who(s, start=True)}{lead} scored{first}{wh} with {self._who(at['nearest'], func='defender')} {vc.near(at['nearestM'])} them."
                 interp = 'Got the shot away with a defender close by.'
                 near_detail = f"Nearest defender at the strike {at['nearestM']:.1f} m."
             else:
-                obs = f"{self._who(s, start=True)}{lead} scored{wh}."
+                obs = f"{self._who(s, start=True)}{lead} scored{first}{wh}."
                 interp = (f"Arrived at speed and finished it{wh}." if run is not None else f"Stayed composed and finished it{wh}.")
+        # from the right place: close to the goal and near the middle (Bosnia 99:04, 39:01: first time from in front of goal)
+        spot = f.get('fromGoalM') is not None and f['fromGoalM'] <= GOOD_SPOT_M and f.get('lateralM') is not None and \
+            f['lateralM'] <= GOOD_SPOT_W
+        spot_detail = None
+        if spot:
+            interp = ('Was in the right place, in front of goal, and hit it first time before the defence could block it.'
+                      if first else 'Got into the right place, in front of goal, to finish.')
+            spot_detail = (f"From {f['fromGoalM']:.0f} m out, "
+                           + ('straight in front of goal' if f['lateralM'] < 2.0 else f"{f['lateralM']:.0f} m off the middle of the goal")
+                           + (', first time.' if first else '.'))
+            shot_detail = None
         self._node(e, 'scoring', 'finish', 'The finish', 'SUCCESSFUL_TECHNICAL_ACTION', obs, interpretation=interp,
-                   pointer='finish', value=.6, players=[s], related=[e.get('opponent')],
+                   pointer='finish' if not spot else 'box_presence', value=.65 if spot else .6, players=[s], related=[e.get('opponent')],
                    draw={'focus': [(s, 'strength')], 'opponents': [e.get('opponent')] if e.get('opponent') is not None else [],
                          'ballPath': e['t']-.2},
-                   details=[shot_detail, near_detail, f"Run before the shot: {run['gainM']:.0f} m towards goal." if run is not None else None])
+                   details=[shot_detail, spot_detail, near_detail,
+                            f"Run before the shot: {run['gainM']:.0f} m towards goal." if run is not None else None])
 
     def _n_estimated_start(self):
         """The frames did not show the change of possession: the possession estimate's start of the attack, said as an
@@ -2398,17 +3237,48 @@ class Sequence:
         f = e['facts']
         k = e['actor']
         pair = f"r{e['t']:.2f}"
+        if f.get('how') == 'throw_in':
+            # a throw-in starts the play; told as a moment only when it went into the box and the goal came from it
+            if f.get('intoBox'):
+                self._node(e, 'scoring', 'throw_in', 'Long throw into the box', 'UNDETERMINED',
+                           f"{self._who(k, start=True)} threw the ball into the box, and the goal came from it.",
+                           interpretation='A long throw into the box works like a set piece: the goal came from it.',
+                           pointer='set_piece', value=.6, players=[k], pair=pair, tier='inferred',
+                           draw={'focus': [(k, 'strength')]})
+            else:
+                self._node(e, 'scoring', 'throw_in', 'Throw-in', 'UNDETERMINED',
+                           f"{self._who(k, start=True)} took a throw-in.", value=.3, players=[k], pair=pair, pausable=False,
+                           tier='inferred', details=[f"The ball in the thrower's hands for {f['carriedS']:.1f} s before the throw."])
+            return
         still = f"The ball was still for {f['stillS']:.0f} s before it was played."
         if f.get('how') == 'goalkeeper':
             self._node(e, 'scoring', 'keeper_restart', 'Goalkeeper restart', 'UNDETERMINED',
                        f"{self._who(k, start=True)} held the ball and then restarted play.",
                        value=.4, players=[k], pair=pair, pausable=False, tier='inferred', details=[still])
             return
+        # delivered into the box, the goal soon after (not scored directly): how the goal came (PSG v Bayern 85:49)
+        into_box = not f.get('direct') and self.t_strike-e['t1'] <= CROSS_GOAL_S and self._delivered_into_box(e['t1'], k)
+        f['intoBox'] = bool(into_box)
         # paused on the set-up (the ball still, the players in place), before the kick that the finish shows
+        if f.get('corner'):
+            # the ball at a corner flag: a corner kick (what won it is outside the play the review shows)
+            self._node(e, 'scoring', 'set_piece', 'Corner', 'UNDETERMINED',
+                       (f"{self._who(k, start=True)} took a corner"
+                        + (" and put it into the box, where the goal came from it." if into_box else '.')),
+                       interpretation=('A corner delivered into the box: the goal came from it, not from open play.' if into_box
+                                       else 'The goal came from a corner, not from open play.'), pointer='corner', value=.6,
+                       players=[k], pair=pair, tier='inferred', draw={'focus': [(k, 'strength')]}, t=max(e['t0'], e['t1']-2.0),
+                       details=[still])
+            self._node(e, 'conceding', 'set_piece_against', 'Corner against', 'UNDETERMINED',
+                       f"{self.tw(self.opp)} defended a corner, and the goal came from it; the marking in the box isn't "
+                       f"measured.", value=.4, pair=pair, pausable=False, tier='inferred')
+            return
         self._node(e, 'scoring', 'set_piece', 'Set piece', 'UNDETERMINED',
-                   f"Play had stopped and the ball was still before {self.name(k)} took the set piece; what stopped play "
-                   f"(a foul or the ball going out) isn't visible.",
-                   interpretation='The goal came from a set piece, not from open play.', pointer='set_piece', value=.6,
+                   (f"Play had stopped and the ball was still before {self.name(k)} took the set piece"
+                    + (" and played it into the box, where the goal came from it" if into_box else '')
+                    + "; what stopped play (a foul or the ball going out) isn't visible."),
+                   interpretation=('A set piece delivered into the box: the goal came from it, not from open play.' if into_box
+                                   else 'The goal came from a set piece, not from open play.'), pointer='set_piece', value=.6,
                    players=[k], pair=pair, tier='inferred', draw={'focus': [(k, 'strength')]}, t=max(e['t0'], e['t1']-2.0),
                    details=[still])
         self._node(e, 'conceding', 'set_piece_against', 'Set piece against', 'UNDETERMINED',
@@ -2445,6 +3315,7 @@ class Sequence:
         self._node({'t': r['t0'], 't0': r['t0'], 't1': r['t1'], 'tier': 'observed', 'facts': r}, 'scoring', 'run', title,
                    'SUCCESSFUL_TACTICAL_ACTION', obs, interpretation=interp, pointer='run', value=.55+.15*r['received']+.1*r['beyond'],
                    players=[k], t=r['t1'], draw={'focus': [(k, 'strength')], 'arrowsFrom': [(k, r['t0'])]},
+                   pausable=bool(r['received']),          # a run the ball never came to: not a moment of the goal (_n_move)
                    details=[f"Run: {r['gainM']:.0f} m towards goal at {r['speedMs']:.1f} m/s."])
 
     # ---- Goal Analysis V4: attacking movement (attack_moves.py)
@@ -2481,10 +3352,15 @@ class Sequence:
                        players=dt['players'], related=[r['key']], t=p['tRel'], draw={'opponents': dt['players']}, pair=c['key'], tier=tier)
 
     def _n_move(self, r):
-        """A run no pass found: praised for what it did (a good run can go unrewarded), paused where it mattered."""
+        """A run no pass found: praised for what it did (a good run can go unrewarded), and paused only when it changed
+        the play (it drew a defender whose space a team-mate then used, or the runner got the ball straight after): a run
+        that neither got the ball nor moved a defender did not lead to the goal (Bosnia 25:22, a full back's run between
+        two defenders that the ball never went near; 38:44, a run before two passes back)."""
         from . import attack_moves as am
         tx = am.move_texts(self, r)
         f = r['facts']
+        got = any(s['key'] == r['key'] and r['t1']-.1 <= s['t0'] <= r['t1']+1.5 for s in self.sp)
+        effect = 'drew' in r['kinds'] or got
         opp = list(f.get('between') or [])+[x for x in (f.get('marker'), f.get('drew')) if x is not None]
         t = f.get('betweenT') or r['t1']
         draw = {'focus': [(r['key'], 'strength')], 'opponents': list(dict.fromkeys(opp))[:3], 'arrowsFrom': [(r['key'], r['t0'])],
@@ -2494,12 +3370,16 @@ class Sequence:
                                                                             'markerStartM': f.get('markerStartM'),
                                                                             'markerEndM': f.get('markerEndM')}}
         n = self._node(e, 'scoring', 'move', tx['title'], 'SUCCESSFUL_TACTICAL_ACTION', tx['observed'], interpretation=tx['why'],
-                       pointer=tx['pointer'], value=am.run_value(r), players=[r['key']], t=t, draw=draw)
+                       pointer=tx['pointer'], value=am.run_value(r) if effect else min(am.run_value(r), .4), players=[r['key']],
+                       t=t, draw=draw, pausable=effect)
         n['attack'] = {'details': am.move_details(self, r), 'heading': 'Positive attacking action'}
 
     def _n_line_pass(self, p):
-        """A through ball or a line-breaking pass with no run linked to it, paused at the release."""
+        """A through ball or a line-breaking pass with no run linked to it, paused at the release (a cross is told as a
+        cross: _n_pass)."""
         from . import attack_moves as am
+        if p.get('event') is not None and self._pass_shape(p['event']) == 'cross':
+            return
         tx = am.line_pass_texts(self, p)
         draw = {'focus': [(p['passer'], 'strength'), (p['receiver'], 'strength')], 'opponents': list(p['bypassed'])[:3],
                 'passLine': (tuple(p['from']), tuple(p['to'])), 'defLine': list(p['lineKeys'])[:5], 'pauseBefore': True}
@@ -2521,6 +3401,11 @@ class Sequence:
         if first is None:
             rec = r.get('recovering') or []
             if fwd < PROGRESSIVE_M:
+                return
+            # said only when it was so (nobody of theirs in the corridor to goal, that corridor in view) and it mattered (the
+            # carry ended within DANGER_M of goal): Bosnia 38:54, 'nobody goal-side' of a midfielder near halfway with
+            # five defenders between him and the goal
+            if f.get('goalSideInView') or f.get('corridorInView') is False or (f.get('toGoalM') or 0) > DANGER_M:
                 return
             back = [x for x in rec if x['goalSideEnd']]
             nearest = r.get('nearest') or {}
@@ -2572,7 +3457,8 @@ class Sequence:
                        interpretation='Without pressure the carrier could keep running at the defence.',
                        alternative='The nearest defender steps out to slow the carrier down while team-mates recover, with a '
                                    'second player covering behind.', pointer='press_carrier', value=.75, players=[fd], related=[c],
-                       t=self._carry_pause(r), draw={'focus': [(fd, 'review'), (c, 'strength')], 'relations': [(fd, c, 'opponent', False)]},
+                       t=self._carry_pause(r), pausable=(f.get('toGoalM') or 0) <= DANGER_M,
+                       draw={'focus': [(fd, 'review'), (c, 'strength')], 'relations': [(fd, c, 'opponent', False)]},
                        details=[f"Carried {fwd:.0f} m towards goal; the nearest goal-side defender came no closer than "
                                 f"{first['nearestM']:.0f} m."])
 
@@ -2665,8 +3551,10 @@ class Sequence:
         return best
 
     def _phase(self, n):
-        if n['kind'] == 'finish' or n['kind'] in ('shot_not_closed',):
+        if n['kind'] == 'finish' or n['kind'] in ('shot_not_closed', 'cross_goal'):
             return 'finish'
+        if n['kind'] == 'scramble':
+            return 'decisive' if self._decisive is None else 'development'
         c = self.creation
         d = self._decisive
         if c is not None and n['t'] < c['t0']-.05:
@@ -2687,9 +3575,22 @@ class Sequence:
             return 'creation'
         return 'development'
 
+    def _clause(self, n):
+        """A node as a clause of the overview ('a through ball', 'the cut-back that set up the shot')."""
+        if n['kind'] == 'line_pass':
+            return {'through': 'a through ball', 'between_lines': 'a pass between the lines'}.get(n['facts'].get('passKind'),
+                                                                                                 'a line-breaking pass')
+        if n['kind'] == 'pass_decisive' and n['title'].startswith('Cut-back'):
+            return 'the cut-back that set up the shot'
+        if n['kind'] == 'pass_decisive' and n['title'].startswith('The cross'):
+            return 'the cross that set up the shot'
+        if n['kind'] == 'cross_goal' and n['facts'].get('delivery') == 'cutback':
+            return 'a ball pulled back from near the goal line'
+        return CLAUSE.get(n['kind'], n['title'].lower())
+
     def phase_label(self, key):
         """A phase's label; a goal from a counter-attack starts 'How the counter-attack started'."""
-        c = getattr(self.g, 'counter', None)
+        c = self.counter()
         if key == 'creation' and c and c.get('kind') in ct.KINDS:
             return 'How the counter-attack started' if c['kind'] == 'counter_attack' else 'How the ball was won back'
         return PHASE_LABELS.get(key, key)
@@ -2745,6 +3646,7 @@ class Sequence:
         groups = []
         used = set()
         # the play before a dead ball the scoring team restarted is another passage of play (a stoppage between): not paused on
+        # (nor is the play before the conceding team last won the ball: build)
         cut = self.creation['t0']-.05 if self.creation is not None and self.creation['kind'] == 'restart' else None
         pausable = [n for n in self.nodes if n['pausable'] and (cut is None or n['t'] >= cut)]
         for n in pausable:
@@ -2777,7 +3679,7 @@ class Sequence:
         # a counter's transition (_transition): how the counter got going, straight after how it started
         take(next((g for g in by if any(m['kind'] == 'transition' for m in g['members'])), None))
         take(next((g for g in by if g['phase'] == 'decisive'), None))
-        take(next((g for g in by if any(m['kind'] == 'finish' and m['tier'] != 'ambiguous' and m['category'] != 'UNDETERMINED'
+        take(next((g for g in by if any(m['kind'] in ('finish', 'cross_goal') and m['tier'] != 'ambiguous' and m['category'] != 'UNDETERMINED'
                                          for m in g['members'])), None))
         take(next((g for g in by if any(m['side'] == 'conceding' and CATEGORY_POLARITY.get(m['category']) == 'negative'
                                          for m in g['members'])), None))
@@ -2787,7 +3689,7 @@ class Sequence:
             if g['value'] >= MIN_MOMENT_VALUE:
                 take(g)
         # the finish, when there is room and something about it was seen (the shooter at least)
-        fin = next((g for g in by if any(m['kind'] == 'finish' and m['tier'] != 'ambiguous' for m in g['members'])), None)
+        fin = next((g for g in by if any(m['kind'] in ('finish', 'cross_goal') and m['tier'] != 'ambiguous' for m in g['members'])), None)
         take(fin)
         chosen.sort(key=lambda g: g['t'])
         return chosen
@@ -2815,7 +3717,7 @@ class Sequence:
         # the overview: the chain in a few sentences, by the nodes' clauses (the sections and the moments carry the detail)
         est_c = next((n for n in by_phase['creation'] if n['kind'] == 'lost_estimate'), None)
         est_s = next((n for n in by_phase['creation'] if n['kind'] == 'won_estimate'), None)
-        cnt = getattr(self.g, 'counter', None)
+        cnt = self.counter()
         if cnt and cnt.get('kind') in ct.KINDS:
             # a counter-attack (counter.py) is named first: what the attack was, then how it started
             out = [f"{tw(self.team)} scored from {ct.describe(cnt, tw(self.team), tw(self.opp))} at {ck(self.t_strike)}, "
@@ -2823,8 +3725,14 @@ class Sequence:
         else:
             out = [f"{tw(self.team)} scored at {ck(self.t_strike)}."]
         cs = (crea_c or {}).get('facts', {}).get('counterStart') if crea_c is not None else None
+        thr = next((n for n in by_phase['creation'] if n['kind'] == 'throw_in' and n['side'] == 'scoring'), None)
         if crea_s is not None and crea_s['kind'] == 'set_piece':
-            out.append(f"It came from a set piece taken at {ck(crea_s['t1'])}; what stopped play isn't visible.")
+            if self.restart is not None and self.restart['facts'].get('corner'):
+                out.append(f"It came from a corner taken at {ck(crea_s['t1'])}.")
+            else:
+                out.append(f"It came from a set piece taken at {ck(crea_s['t1'])}; what stopped play isn't visible.")
+        elif thr is not None:
+            out.append(f"It came from a throw-in taken at {ck(thr['t'])}.")
         elif cs:
             # a counter's start (_counter_start): the loss it came from, where and how
             out.append(f"It started at {ck(crea_c['t'])}, when {tw(self.opp)} lost the ball"
@@ -2834,7 +3742,7 @@ class Sequence:
                        + '.')
         elif crea_c is not None and CATEGORY_POLARITY.get(crea_c['category']) == 'negative':
             out.append(f"It started at {ck(crea_c['t'])}, when {tw(self.opp)} lost the ball: "
-                       f"{CLAUSE.get(crea_c['kind'], crea_c['title'].lower())}.")
+                       f"{self._clause(crea_c)}.")
         elif crea_any is not None and crea_any['kind'] == 'change_unseen' and est_c is None:
             out.append(f"It started when {tw(self.team)} won the ball around {ck(crea_any['t'])}, though the moment itself "
                        f"wasn't visible.")
@@ -2844,7 +3752,11 @@ class Sequence:
             out.append(f"It started when {tw(self.opp)} lost the ball around {ck(est_c['t'])}, by PitchIQ's estimate; the "
                        f"moment itself wasn't visible.")
         else:
-            out.append(f"{tw(self.team)} already had the ball when the replay begins.")
+            # a stoppage in the replay with nothing seen after it but the scoring team's attack: it began at the restart
+            # (Bosnia 99:04, a short corner after a long wait the match state was unsure of)
+            back = max((float(b) for a, b in self.stoppages if float(b) <= self.t_strike-.3), default=None)
+            out.append(f"It started when play restarted around {ck(back)}; which restart it was isn't clear from the tracking."
+                       if back is not None else f"{tw(self.team)} already had the ball when the replay begins.")
         tr = getattr(self, 'transition', None)
         if cs and tr:
             # a counter's transition (_transition): how it got going, in one sentence
@@ -2860,14 +3772,19 @@ class Sequence:
         if dev_top:
             by_clause = {}
             for n in sorted(dev_top, key=lambda n: n['t']):
-                by_clause.setdefault(CLAUSE.get(n['kind'], n['title'].lower()), []).append(ck(n['t']))
+                by_clause.setdefault(self._clause(n), []).append(ck(n['t']))
             parts = [f"{c} ({ts[0]})" if len(ts) == 1 else f"{PLURAL.get(c, c+' (more than once)')} ({', '.join(dict.fromkeys(ts))})"
                      for c, ts in by_clause.items()]
             out.append('The attack went on with ' + (', '.join(parts[:-1])+' and '+parts[-1] if len(parts) > 1 else parts[0]) + '.')
         if deci is not None:
-            extra = f", with {CLAUSE.get(deci_c['kind'], deci_c['title'].lower())}" if deci_c is not None and deci_c is not deci else ''
-            out.append(f"It was decided by {CLAUSE.get(deci['kind'], deci['title'].lower())} ({ck(deci['t'])}){extra}.")
-        if fin is not None and fin['category'] != 'UNDETERMINED' and fin['facts'].get('contested'):
+            extra = f", with {self._clause(deci_c)}" if deci_c is not None and deci_c is not deci else ''
+            dc = self._clause(deci)
+            if dev_top and dc in by_clause and dc.startswith('a '):
+                dc = 'another '+dc[2:]          # BAR-RMA 63:09: 'a run and a pass into it' in both sentences
+            out.append(f"It was decided by {dc} ({ck(deci['t'])}){extra}.")
+        if fin is not None and fin['kind'] == 'cross_goal':
+            out.append(f"The goal came from {self._clause(fin)} ({ck(fin['t'])}).")
+        elif fin is not None and fin['category'] != 'UNDETERMINED' and fin['facts'].get('contested'):
             out.append('The shot was taken under a challenge.')
         overview = ' '.join(out)
         # how it started: the turnover's two sides as seen; when the change itself was out of sight, one account of it
@@ -2922,7 +3839,11 @@ class Sequence:
             improve_txt.append(text)
         if not improve_txt:
             unclear = next((n for n in attack if n['side'] == 'conceding' and n['category'] == 'UNDETERMINED'), None)
-            if unclear is not None and unclear['kind'] == 'set_piece_against':
+            if unclear is not None and unclear['kind'] == 'set_piece_against' and self.restart is not None and \
+                    self.restart['facts'].get('corner'):
+                improve_txt = ['How the corner was conceded is outside the replay, and the marking in the box is not measured: '
+                               'check it on the video.']
+            elif unclear is not None and unclear['kind'] == 'set_piece_against':
                 improve_txt = ['How the set piece was given away is not visible, and the wall and the goalkeeper are not '
                                'measured: check them on the video.']
             elif unclear is not None:

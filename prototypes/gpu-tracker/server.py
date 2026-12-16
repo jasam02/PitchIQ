@@ -384,6 +384,10 @@ def main():
     def attacking_script():
         return send_file(ROOT/'attacking.js', mimetype='application/javascript')
 
+    @app.get('/matchstats.js')
+    def matchstats_script():
+        return send_file(ROOT/'matchstats.js', mimetype='application/javascript')
+
     @app.get('/home.js')
     def home_script():
         return send_file(ROOT/'home.js', mimetype='application/javascript')

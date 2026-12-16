@@ -53,8 +53,9 @@ points are the landmarks the homography puts inside the image, in the server's c
 is the decoder's own timestamp of the frame (the pipeline applies a keyframe within .12 s of a frame's stamp).
 
 Refused, with no keyframe at all, when the pinhole anchors do not agree on one camera (CONSENSUS_SHARE of them within
-the tolerances: CAN-ISL .86, the broadcast .87; a moving or a multi-camera production splits them) or no kept anchor
-reaches MIN_OBS and the low-observability tier below keeps none either: the plain reason tells the user to add keyframes.
+the tolerances: CAN-ISL .86, the broadcast .87; a moving or a multi-camera production splits them; from PAINT_SHARE up
+the paint may confirm the camera's place instead, _paint_confirms) or no kept anchor reaches MIN_OBS and the
+low-observability tier below keeps none either: the plain reason tells the user to add keyframes.
 
 The low-observability tier (tier 'low-observability' in the index), for footage whose anchors never reach MIN_OBS at
 all (a Veo: observability .20-.58, median .29, so rule 3 refused every one of its 523 anchors): when the camera
@@ -101,7 +102,8 @@ POS_TOL_M = 6.0        # an anchor's camera ground position this close to the ma
 HEIGHT_TOL_M = 2.5     # ... and its height (good <= 1.45 m p95)
 AGREE_M = 1.0          # a neighbour's carried anchor within this (median metres over the frame) agrees (good: .05 m median)
 MIN_OBS = .6           # midfield's observability an anchor needs (false ones .21-.40; amateur and Veo <= .58)
-CONSENSUS_SHARE = .6   # pinhole anchors within the tolerances of the consensus, at least (CAN-ISL .86, broadcast .87)
+CONSENSUS_SHARE = .6   # pinhole anchors within the tolerances of the consensus, at least (CAN-ISL .86, broadcast .87) ...
+PAINT_SHARE = .4       # ... or this many when the paint confirms the camera's place (_paint_confirms; a 360p copy .557)
 LOW_OBS_SHARE = .85    # the low-observability tier (no anchor reaches MIN_OBS): the consensus share it needs (the Veo .916)
 LOW_POS_TOL_M, LOW_HEIGHT_TOL_M = 4.0, 1.5   # ... its camera rule, tighter than POS_TOL_M / HEIGHT_TOL_M (Veo anchors .87 m
                        # from the consensus at the median, 2.11 m at the 75th percentile; it costs 5 of 404 there)
@@ -503,10 +505,38 @@ def _valid(points, width, height, size):
     return True
 
 
-def discover(rows, pairs, segments, fps, width, height, size=None, manual=()):
+def _paint_confirms(out, kept, share, confirm):
+    """Is a consensus too weak for the anchors alone (share under CONSENSUS_SHARE, PAINT_SHARE or more) kept on the
+    paint's word? confirm(tentative index) (the scheduler's match_camera) places the camera from it on the kept anchors'
+    frames at CAMERA_MIN_PRECISION or more. Its place goes in out['matchCamera'], 'paint' in out['confirmedBy']; when it
+    fails, its reason in out['matchCameraNote'].
+
+    Why: a lower resolution makes the anchors noisier, not wrong. The 360p copy of a 720p match (Barcelona's tactical
+    camera, 95 min) agreed at .557 against .633 at 720p and was refused, while its consensus camera was the 720p one to
+    .1 m (25.9 against 25.8 m high) and, placed on 40 of its 51 kept anchors' frames, fitted the paint at .71 (the 720p
+    match .75), its fits .6 m from the anchors' own (place_verdict). A production that really cuts between cameras keeps
+    its main camera's anchors only: the others fall outside the tolerances, and its other views are left to the
+    per-tick fits, which find nothing to fit in them."""
+    if confirm is None or share < PAINT_SHARE or not kept:
+        return False
+    tentative = {'camera': out['camera'], 'refused': None,
+                 'keptAnchors': [[i, round(float(kept[i]['observability']), 3), int(kept[i]['agreements'])] for i in sorted(kept)]}
+    found = confirm(tentative)
+    if found is None or found.get('precision', 0.0) < CAMERA_MIN_PRECISION:
+        out['matchCameraNote'] = tentative.get('matchCameraNote') or (
+            f"the paint does not confirm a weak camera consensus (median precision {found['precision']:.2f}, "
+            f'{CAMERA_MIN_PRECISION:.2f} needed)' if found is not None else 'the paint does not confirm a weak camera consensus')
+        return False
+    out['matchCamera'], out['confirmedBy'] = found, 'paint'
+    return True
+
+
+def discover(rows, pairs, segments, fps, width, height, size=None, manual=(), confirm=None):
     """The match calibration index from the discovery jobs' rows and pairs (all chunks together): the camera consensus,
     the kept anchors, up to PER_SEGMENT synthetic keyframes per segment (fullmatch.plan.Segment: inside its processed
-    frames [proc0, proc1)), the user's keyframes (manual: {time, points}) winning within MANUAL_REACH_S. JSON-able."""
+    frames [proc0, proc1)), the user's keyframes (manual: {time, points}) winning within MANUAL_REACH_S. JSON-able.
+    confirm(tentative index): the match camera from a consensus too weak for the anchors alone (_paint_confirms); without
+    it such a consensus is refused, as before."""
     size = size or field.PitchSize()
     fps = float(fps)
     by = {}
@@ -558,7 +588,7 @@ def discover(rows, pairs, segments, fps, width, height, size=None, manual=()):
                 out['rules'].update(lowObsShare=LOW_OBS_SHARE, lowPosTolM=LOW_POS_TOL_M, lowHeightTolM=LOW_HEIGHT_TOL_M, lowMinObs=LOW_MIN_OBS,
                                     lonePosTolM=LONE_POS_TOL_M, loneHeightTolM=LONE_HEIGHT_TOL_M)
                 out['lone'] = sum(1 for a in kept.values() if a['agreements'] == 0)
-        if share < CONSENSUS_SHARE:
+        if share < CONSENSUS_SHARE and not _paint_confirms(out, kept, share, confirm):
             out['refused'] = (f'The automatic anchors do not agree on one camera (only {share:.0%} of them within {POS_TOL_M:.0f} m and '
                               f'{HEIGHT_TOL_M} m of the most common position): not one fixed camera, or the automatic calibration '
                               'fails on this footage. Add calibration keyframes.')
@@ -643,13 +673,45 @@ def _choose(segment, kept, G, neighbours, width, height, size, fps, manual_times
 
 CAMERA_FRAMES = 40         # kept anchors' frames the match camera's place is refined on (spread over the match; 30 and 60 agree)
 CAMERA_MIN_PRECISION = .5  # median paint precision of those frames for the place to be handed to the segments (BAR-RMA .74)
+CAMERA_AGREE_PRECISION = .4   # ... or at least this, when the place's fits agree with the anchors' own homographies ...
+CAMERA_AGREE_M = 1.0       # ... to this median ground distance (place_verdict)
+
+
+def place_verdict(camera, precision, seen, homographies, size):
+    """Is a refined camera place handed to the segments? (ok, median precision, agreement in metres, note). The median
+    paint precision of its frames reaches CAMERA_MIN_PRECISION, or reaches CAMERA_AGREE_PRECISION while each frame
+    fitted at the place (camera_fit.settle from its anchor) lies within CAMERA_AGREE_M of the anchor's own homography on
+    the ground (median over the frames, registration._disagreement): the anchors were solved without the place (the
+    keyless midfield route) and kept by the discovery's rules, so a place they confirm is right however little of the
+    paint the frames show. Measured on the 40 frames of six matches (the frames' own paint, pitch.paint_thresholds):
+    the right places agree to .26-.63 m (Bosnia .98: its long zoom leaves the place free along the line of sight) at
+    precisions of .63-.95; places moved 8 or 15 m back, 6 m sideways or 4 m up agree only to 1.4-7.0 m (precisions of
+    .13-.47 where the precision rule does not take them), and moved 8 m closer and 3 m lower, along the line of sight,
+    to .81-1.15 m (the amateur's 4.2 m) at .25-.36 (PSG v Barcelona's .84 m at .33).
+    Why the second way: PSG v Barcelona's right place scored .44 on its dim evening paint with the fixed paint
+    thresholds and was refused, which left 63.5% of its play unplaced and every goal's kick-off unseen; the frames' own
+    paint lifts it to .63, and footage darker still may need the anchors' word."""
+    from soccer import camera_fit
+    median = float(np.median(precision)) if len(precision) else 0.0
+    d = []
+    for (ev, _, _), H in zip(seen, homographies):
+        H = np.asarray(H, np.float64)
+        fitted = camera_fit.settle(camera, ev, H)
+        anchor = field.orient(H, camera.width, camera.height)
+        d.append(math.inf if fitted is None or anchor is None else registration._disagreement(fitted, anchor, camera.width, camera.height, size))
+    agreement = float(np.median(d)) if d else math.inf
+    if median >= CAMERA_MIN_PRECISION or (median >= CAMERA_AGREE_PRECISION and agreement <= CAMERA_AGREE_M):
+        return True, median, agreement, None
+    shown = f'{agreement:.2f} m' if math.isfinite(agreement) else 'none'
+    return False, median, agreement, f'the camera place does not fit the paint (median precision {median:.2f}; agreement with the anchors {shown})'
 
 
 def match_camera(index, rows, source, width, height, size=None, frames=CAMERA_FRAMES, cancelled=None):
     """The place the match's camera stands, for the segments' per-tick fits (soccer/camera_fit.py), or None: refined on
     the paint of up to `frames` kept anchors' frames (spread over the match; rows: the discovery rows discover() was
     given, which hold the anchors' homographies) from the consensus camera
-    (camera_fit.refine_place), and kept when the frames' median paint precision reaches CAMERA_MIN_PRECISION. Only for
+    (camera_fit.refine_place), and kept when place_verdict accepts it (the frames' median paint precision reaches
+    CAMERA_MIN_PRECISION, or a lower one with the anchors confirming the place on the ground). Only for
     an index that was not refused; the low-observability tier too (the user's Veo match: its picture is a pinhole
     camera's after all, the place (52.4, 71.4) 5.0 m high fits 40 kept frames at a median precision of .79; simulated
     on its worst segment, 73:38-76:32, the fits were right on 214 of 216 s at .86 where the run's own were wrong on
@@ -688,6 +750,7 @@ def match_camera(index, rows, source, width, height, size=None, frames=CAMERA_FR
     finally:
         capture.release()
     anchors = {int(r['index']): r for r in rows if r.get('ok') and r.get('H') is not None}
+    homographies = []
     for i, frame in images.items():
         H = anchors.get(i, {}).get('H')
         if H is None:
@@ -699,6 +762,7 @@ def match_camera(index, rows, source, width, height, size=None, frames=CAMERA_FR
         if ev.count < 40:
             continue
         seen.append((ev, start[0], start[1]))
+        homographies.append(H)
     if len(seen) < 5:
         index['matchCameraNote'] = f'too few readable anchor frames to place the camera ({len(seen)})'
         return None
@@ -707,12 +771,13 @@ def match_camera(index, rows, source, width, height, size=None, frames=CAMERA_FR
         index['matchCameraNote'] = 'the camera place did not converge'
         return None
     refined, precision = done
-    median = float(np.median(precision))
-    if median < CAMERA_MIN_PRECISION:
-        index['matchCameraNote'] = f'the camera place does not fit the paint (median precision {median:.2f})'
+    ok, median, agreement, note = place_verdict(refined, precision, seen, homographies, size)
+    if not ok:
+        index['matchCameraNote'] = note
         return None
     out = refined.to_json()
     return {'position': out['position'], 'height': out['height'], 'frames': len(seen), 'precision': round(median, 3),
+            'agreement': round(agreement, 2) if math.isfinite(agreement) else None,
             'consensus': {'position': cam['position'], 'height': cam['height']}}
 
 
@@ -728,8 +793,9 @@ def window_camera(source, start, finish, width, height, size=None, cancelled=Non
     """Where the camera stands for a single run (no full-match discovery: the page's segment mode), or None: frames
     WINDOW_STEP_S apart over [start, finish] solved by the keyless midfield route (solve_frame), the consensus of the
     well-observed pinhole anchors (MIN_OBS; at least MIN_PINHOLE of them, CONSENSUS_SHARE within the tolerances), the
-    place refined on the kept frames' paint (camera_fit.refine_place) and kept when their median precision reaches
-    CAMERA_MIN_PRECISION. While fewer than MIN_PINHOLE well-observed anchors are found the span widens (widen: seconds
+    place refined on the kept frames' paint (camera_fit.refine_place) and kept when place_verdict accepts it (a share
+    from PAINT_SHARE up only at CAMERA_MIN_PRECISION, as discover's _paint_confirms). While fewer than MIN_PINHOLE
+    well-observed anchors are found the span widens (widen: seconds
     on each side); with enough of them that do not agree or do not fit, widening would not help and it stops. Footage
     whose anchors never reach MIN_OBS (a Veo, a pole camera) gets none, as in match_camera. Measured on 60 s windows
     (6-8 s each): BAR-RMA 16:05 and CAN-ISL 30:00 found within .45 m of the match's place, the Veo none.
@@ -767,7 +833,7 @@ def window_camera(source, start, finish, width, height, size=None, cancelled=Non
                 rows.append(row)
                 if row.get('ok') and (row.get('observability') or 0.0) >= MIN_OBS:
                     m = pitch.line_masks(frame)
-                    masks[index] = {'h_line': m['h_line'], 'v_line': m['v_line']}
+                    masks[index] = {k: m[k] for k in ('h_line', 'v_line', 'h_paint', 'v_paint')}
             pinhole = [r for r in rows if r.get('ok') and r.get('route') == 'pinhole' and r.get('camera')]
             observed = [r for r in pinhole if (r.get('observability') or 0.0) >= MIN_OBS]
             if len(observed) >= MIN_PINHOLE:
@@ -791,30 +857,32 @@ def _window_place(rows, observed, masks, width, height, size):
     if found is None:
         return None
     centre, elevation, share, n = found
-    if share < CONSENSUS_SHARE:
+    if share < PAINT_SHARE:
         return None
     kept = [a for a in observed if _camera_ok(a, centre, elevation) and a['index'] in masks]
     if len(kept) < MIN_PINHOLE:
         return None
     camera = camera_fit.MatchCamera(centre[0], centre[1], elevation, width, height, size)
     picks = [kept[int(round(i))] for i in np.linspace(0, len(kept)-1, min(WINDOW_PLACE_FRAMES, len(kept)))]
-    seen = []
+    seen, homographies = [], []
     for a in picks:
         start_params = camera.params(np.asarray(a['H'], np.float64))
         ev = camera_fit.Evidence(masks[a['index']], width, height)
         if start_params is not None and ev.count >= 40:
             seen.append((ev, start_params[0], start_params[1]))
+            homographies.append(a['H'])
     if len(seen) < MIN_PINHOLE:
         return None
     done = camera_fit.refine_place(camera, seen)
     if done is None:
         return None
     refined, precision = done
-    median = float(np.median(precision))
-    if median < CAMERA_MIN_PRECISION:
+    ok, median, agreement, _ = place_verdict(refined, precision, seen, homographies, size)
+    if not ok or (share < CONSENSUS_SHARE and median < CAMERA_MIN_PRECISION):   # a weak consensus needs the paint's word
         return None
     out = refined.to_json()
-    return {'position': out['position'], 'height': out['height'], 'frames': len(seen), 'precision': round(median, 3)}
+    return {'position': out['position'], 'height': out['height'], 'frames': len(seen), 'precision': round(median, 3),
+            'agreement': round(agreement, 2) if math.isfinite(agreement) else None}
 
 
 KNOWN_CAMERA_FILE = 'camera.json'   # in a video's runs folder: the place a single run of it found (window_camera)

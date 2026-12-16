@@ -363,6 +363,8 @@ def assemble(manifest, progress=None, deep=True, intel_stage=True):
                              'discovery': {k: (manifest.data.get('discovery') or {}).get(k) for k in ('state', 'summary', 'seconds', 'sampled')}},
              'assembledAt': mf.now(), 'assemblySeconds': round(time.time()-started, 1),
              'assemblyTimings': {k: round(v, 1) for k, v in timings.items()}, 'rosterVersion': 1}
+    if manifest.data.get('hydration'):     # the plan's hydration breaks (fullmatch/halftime.py reads them from here)
+        index['hydration'] = [[float(a), float(b)] for a, b in manifest.data['hydration']]
     mf.write_json(out_dir/'match.json', index, compact=True)
     manifest.data['assembly'] = {'state': 'complete', 'index': 'assembly/match.json', 'seconds': index['assemblySeconds'],
                                  'rosterVersion': 1, 'at': index['assembledAt']}

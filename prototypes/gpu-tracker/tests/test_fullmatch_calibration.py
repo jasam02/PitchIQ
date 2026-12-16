@@ -1,7 +1,7 @@
 """Full Match Mode's calibration discovery (fullmatch/calibration.py) on synthetic cameras, without a video.
 
 camera_of recovers a pinhole camera; the consensus ignores a minority of wrong cameras; discovery refuses without a
-majority camera and without an anchor that reaches MIN_OBS (unless one clear camera and agreeing neighbours keep them in
+majority camera (a weak one is kept only when the paint confirms its place) and without an anchor that reaches MIN_OBS (unless one clear camera and agreeing neighbours keep them in
 the low-observability tier, which never applies where an anchor reaches MIN_OBS); the temporal rule drops an anchor that sits at the match
 camera but that no neighbour agrees with (and one with no neighbour at all), and a wrong registration never enters a
 keyframe's fusion; the keyframes lie inside their segment's
@@ -141,6 +141,69 @@ class RefusalTests(unittest.TestCase):
         self.assertLess(index['camera']['share'], cal.LOW_OBS_SHARE)
         self.assertIn('constrained well enough', index['refused'])
         self.assertEqual(index['keyframes'], [])
+
+
+def scattered_rows(n, wrong):
+    """match_rows with the frames in `wrong` anchored by cameras scattered over and around the pitch (other cameras of a
+    production, or wrong solutions), not one cluster."""
+    rows, pairs, truth = match_rows(n)
+    for k in wrong:
+        rows[k] = anchor_row(k*STEP, homography((20+(k*37) % 70, 40+(k*13) % 30, 2+(k*7) % 18), (52.5, 34), 900))
+    return rows, pairs, truth
+
+
+class WeakConsensusTests(unittest.TestCase):
+    """A camera consensus under CONSENSUS_SHARE but at least PAINT_SHARE is kept when the paint confirms the camera's
+    place (discover's confirm: the scheduler's match_camera, at CAMERA_MIN_PRECISION), and refused otherwise, as before."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rows, cls.pairs, _ = scattered_rows(60, {k for k in range(60) if k % 20 < 9})   # 33 of 60 frames the camera's
+
+    def place(self, precision):
+        return {'position': [CAMERA[0], CAMERA[1]], 'height': CAMERA[2], 'frames': 20, 'precision': precision}
+
+    def test_the_fixture_is_a_weak_consensus_of_the_right_camera(self):
+        (x, y), h, share, _ = cal.consensus([r for r in self.rows if r.get('ok')])
+        self.assertTrue(cal.PAINT_SHARE <= share < cal.CONSENSUS_SHARE, share)
+        self.assertLess(math.hypot(x-CAMERA[0], y-CAMERA[1]), .5)
+        self.assertLess(abs(h-CAMERA[2]), .5)
+
+    def test_without_the_paint_it_is_refused_as_before(self):
+        index = cal.discover(self.rows, self.pairs, segments_for(60), FPS, W, H)
+        self.assertIn('do not agree on one camera', index['refused'])
+        self.assertEqual(index['keyframes'], [])
+        self.assertNotIn('confirmedBy', index)
+
+    def test_the_paint_confirms_it(self):
+        asked = []
+
+        def confirm(tentative):
+            asked.append(tentative)
+            return self.place(.71)
+        index = cal.discover(self.rows, self.pairs, segments_for(60), FPS, W, H, confirm=confirm)
+        self.assertIsNone(index['refused'])
+        self.assertEqual(index['confirmedBy'], 'paint')
+        self.assertEqual(index['matchCamera'], self.place(.71))
+        self.assertGreater(index['kept'], 0)
+        self.assertTrue(index['keyframes'])
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(asked[0]['camera'], index['camera'])
+        self.assertEqual(asked[0]['keptAnchors'], index['keptAnchors'])
+
+    def test_a_paint_that_does_not_confirm_it_leaves_it_refused(self):
+        for answer in (self.place(cal.CAMERA_MIN_PRECISION-.05), None):
+            index = cal.discover(self.rows, self.pairs, segments_for(60), FPS, W, H, confirm=lambda tentative: answer)
+            self.assertIn('do not agree on one camera', index['refused'])
+            self.assertIn('paint does not confirm', index['matchCameraNote'])
+            self.assertNotIn('matchCamera', index)
+            self.assertEqual(index['keyframes'], [])
+
+    def test_under_paint_share_the_paint_is_not_asked(self):
+        rows, pairs, _ = scattered_rows(60, {k for k in range(60) if k % 20 < 14})   # 18 of 60
+        self.assertLess(cal.consensus([r for r in rows if r.get('ok')])[2], cal.PAINT_SHARE)
+        index = cal.discover(rows, pairs, segments_for(60), FPS, W, H, confirm=lambda tentative: self.fail('the paint was asked'))
+        self.assertIn('do not agree on one camera', index['refused'])
 
 
 class LowObservabilityTier(unittest.TestCase):

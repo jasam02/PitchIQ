@@ -255,6 +255,19 @@ class CounterAttackTests(unittest.TestCase):
                             for t in words(g, data, 'scored')))
         self.assertTrue(any(f"{named(data, pid['b8'])} had it last" in t for t in words(g, data, 'conceded')))
 
+    def test_a_short_possible_stoppage_does_not_split_the_scoring_teams_possession(self):
+        # BAR-RMA 62:55: a defender sat on the grass while play went on, read as a possible stoppage of 2.2 s; the card
+        # said the scoring team 'had the ball for twelve seconds' of a 30 s spell
+        s, _, pid = counter_attack()
+
+        def spell(maybe_s):
+            r = rec2([(5, 30, 'A', pid['a7']), (30, 30+maybe_s, None, None), (30+maybe_s, 47, 'A', pid['a7'])])
+            r['timeline']['state'][1] = gl.POSSIBLE_STOP
+            (g,), _ = analyse(s, match_state([(47.0, 'A')]), r)
+            return g.start_kind, g.start
+        self.assertEqual(spell(2.2), ('possession', 5.0))
+        self.assertEqual(spell(4.0), ('possession', 34.0), 'a longer one still ends it')
+
     def test_an_untracked_ball_carrier_gives_no_box_count(self):
         s, record, _ = counter_attack(carrier_tracked=False)
         (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
@@ -285,6 +298,80 @@ class RestartTests(unittest.TestCase):
         self.assertIn('Scored five seconds after a corner.', words(g, data, 'scored'))
         self.assertIn('Conceded five seconds after defending a corner.', words(g, data, 'conceded'))
         self.assertEqual(findings(g, data, 'scored')[0]['detail'], 'Goal 5 s after the corner at 00:50.')
+
+    def test_a_corner_the_match_state_missed_is_taken_from_the_goal_review(self):
+        # PSG v Bayern 32:34: players walking into the box for a corner were read as play; the review saw the ball still
+        # at the flag and the corner taken (its creation): the goal is that corner, not open play
+        s, a, b = set_piece_scene()
+        s.ball[s.k(44):s.k(50)] = [104.0, 1.0]
+        s.ball_state[s.k(44):s.k(50)] = 1
+        (g,), data = analyse(s, match_state([(55.0, 'A')]))
+        self.assertNotEqual(g.kind, 'set_piece')
+        made = {'how': 'set_piece', 't': 50.0, 'team': 'A', 'corner': True}
+        self.assertFalse(g._from_restart({'restartCreation': dict(made, team='B')}), "the other team's restart")
+        self.assertFalse(g._from_restart({'restartCreation': dict(made, how='goalkeeper')}))
+        self.assertFalse(g._from_restart({'restartCreation': None}))
+        self.assertFalse(g._from_restart({'restartCreation': dict(made, t=56.0)}), 'after the goal')
+        self.assertTrue(g._from_restart({'restartCreation': made}))
+        self.assertEqual((g.kind, g.start, g.start_kind, g.gain, g.counter), ('set_piece', 50.0, 'restart', None, None))
+        self.assertEqual(g.restart, {'t': 50.0, 'type': 'CORNER_KICK', 'team': 'A', 'how': 'frames'})
+        self.assertFalse(g._from_restart({'restartCreation': made}), 'once')
+        f = findings(g, data, 'scored')[0]
+        self.assertEqual((f['text'], f['source']), ('Scored five seconds after a corner.', 'tracking'))
+        self.assertEqual(f['detail'], 'Goal 5 s after the corner at 00:50 (seen on the frames: the match state missed the stop).')
+
+    def test_a_throw_in_read_as_a_ball_won_is_no_counter_attack(self):
+        # PSG v Bayern 76:58: a throw-in the match state missed was read as Bayern losing the ball, and the goal 16 s
+        # later was told as a counter-attack: the attack began with the scoring team's own throw-in (open play after it,
+        # more than SET_PIECE_S before the goal)
+        s, a, b = set_piece_scene()
+        (g,), data = analyse(s, match_state([(55.0, 'A')]))
+        g.kind, g.counter = 'counter_attack', {'kind': 'counter_attack'}
+        self.assertTrue(g._from_restart({'restartCreation': {'how': 'throw_in', 't': 39.0, 'team': 'A', 'corner': False}}))
+        self.assertEqual((g.kind, g.start, g.start_kind, g.counter), ('open_play', 39.0, 'restart', None))
+        self.assertEqual(g.restart['type'], 'THROW_IN')
+        f = findings(g, data, 'scored')[0]
+        self.assertEqual((f['text'], f['source']), ("The goal came about 15 seconds after Team A's own throw-in.", 'tracking'))
+        # within SET_PIECE_S of the goal: a set piece
+        (g,), data = analyse(s, match_state([(55.0, 'A')]))
+        self.assertTrue(g._from_restart({'restartCreation': {'how': 'throw_in', 't': 45.0, 'team': 'A', 'corner': False}}))
+        self.assertEqual(g.kind, 'set_piece')
+        self.assertIn('Scored ten seconds after a throw-in.', words(g, data, 'scored'))
+
+    def test_record_is_made_again_when_the_review_finds_the_set_piece(self):
+        from soccer.moments import goal_review as grv
+        s, a, b = set_piece_scene()
+        (g,), data = analyse(s, match_state([(55.0, 'A')]))
+        calls, real = [], grv.review
+
+        def fake(goal, story, *args, **kw):
+            calls.append((goal.kind, story.attack['kind'] if story.attack else None))
+            return {'restartCreation': {'how': 'set_piece', 't': 50.0, 'team': 'A', 'corner': False}}
+        grv.review = fake
+        try:
+            names = lg.Names(data, 'A', {'A': 'white', 'B': 'red'}, {})
+            r = g.record(names, lg.clock)
+        finally:
+            grv.review = real
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1], ('set_piece', 'restart'))
+        self.assertEqual((r['kind'], r['start'], r['restart']['type']), ('set_piece', 50.0, 'FREE_KICK'))
+        self.assertEqual(r['breakdown']['phases'][0]['text'], 'The attack began with a Team A free kick at 00:50.')
+
+    def test_no_pressure_on_the_ball_is_claimed_for_a_set_piece_kick(self):
+        # nobody may stand near the ball at a corner: the pressure over a set piece's build-up starts after the kick
+        s, a, b = set_piece_scene()
+        s.ball[s.k(45):s.k(50)] = [104.0, 1.0]                     # at the flag, then crossed into the box
+        fly = slice(s.k(50), s.k(51.8))
+        s.ball[fly] = np.linspace([104.0, 1.0], [99.0, 32.0], fly.stop-fly.start)
+        s.ball_state[s.k(45):s.k(51.8)] = 1
+        timeline = [{'t0': 10.0, 't1': 40.0, 'state': 'IN_PLAY'}, {'t0': 40.0, 't1': 50.0, 'state': 'OUT_OF_PLAY'},
+                    {'t0': 50.0, 't1': 70.0, 'state': 'IN_PLAY'}]
+        corner = {'type': 'CORNER_KICK', 't': 50.0, 'team': 'A', 'status': 'detected'}
+        (g,), data = analyse(s, match_state([(51.8, 'A')], timeline, [corner]))
+        self.assertEqual(g.kind, 'set_piece')
+        self.assertNotIn('pressureM', g.facts, 'four samples after the kick: too few')
+        self.assertFalse([w for w in words(g, data, 'conceded') if w.startswith('Little pressure on the ball')])
 
     def test_the_opponents_corner_before_a_goal_is_no_set_piece(self):
         s, a, b = set_piece_scene()
@@ -343,6 +430,110 @@ def penalty_scene(held=(40.0, 45.0), defender_in_box=False):
     if defender_in_box:
         s.place(b['LCB'], held[0], 8, 12)
     return s, a, b
+
+
+class Moving:
+    """Ten outfield players a side at 5 Hz from 0 to 200 s, each at `speed(t)` m/s; the ball at `ball(t)`; possession v2's
+    carrier `carrier(t)` (a person index or -1)."""
+
+    def __init__(self, speed, ball=lambda t: (50.0, 34.0), carrier=lambda t: -1):
+        self.t = np.arange(0.0, 200.0, .2)
+        n, k = len(self.t), 20
+        self._rows = [slice(i*k, (i+1)*k) for i in range(n)]
+        self.pid = np.tile(np.arange(k), n)
+        sp = np.repeat([speed(t) for t in self.t], k)
+        self.vx, self.vy = sp, np.zeros_like(sp)
+        self.is_keeper = np.zeros(k, bool)
+        self.team_of = np.array([1]*10+[2]*10)
+        self.people = [{'id': f"{'A' if i < 10 else 'B'}-P{i:03d}", 'display': None} for i in range(k)]
+        self.ball = np.array([ball(t) for t in self.t], float)
+        self.calibrated = np.ones(n, bool)
+        self.possCarrier = np.array([carrier(t) for t in self.t], int)
+        self.length, self.width = 105.0, 68.0
+
+    def rows(self, s):
+        return self._rows[s]
+
+    def sample_at(self, t):
+        return int(np.clip(round(float(t)/.2), 0, len(self.t)-1))
+
+
+class QuietStopTests(unittest.TestCase):
+    """goals.quiet_timeline: players standing in a 'possible stoppage' of the match state (Bosnia 98:28-98:50, a corner
+    set up after a save, read as a regain in the box)."""
+
+    TIMELINE = [{'t0': 0.0, 't1': 120.0, 'state': 'IN_PLAY'}, {'t0': 120.0, 't1': 150.0, 'state': 'POSSIBLE_STOPPAGE'},
+                {'t0': 150.0, 't1': 200.0, 'state': 'IN_PLAY'}]
+
+    def test_a_spell_of_standing_players_in_a_possible_stoppage_is_a_dead_ball(self):
+        d = Moving(lambda t: .3 if 128.0 <= t <= 146.0 else 2.2)
+        rows = gl.quiet_timeline(d, self.TIMELINE)
+        quiet = [r for r in rows if r.get('quiet')]
+        self.assertEqual(len(quiet), 1)
+        self.assertAlmostEqual(quiet[0]['t0'], 128.0, delta=.5)
+        self.assertAlmostEqual(quiet[0]['t1'], 146.0, delta=.5)
+        self.assertEqual([r['state'] for r in rows], ['IN_PLAY', 'POSSIBLE_STOPPAGE', 'POSSIBLE_STOPPAGE', 'POSSIBLE_STOPPAGE',
+                                                      'IN_PLAY'])
+        self.assertEqual(gl._restart_before(rows, [], 160.0, 60.0), (quiet[0]['t1'], None))
+        self.assertEqual(gl._restart_before(self.TIMELINE, [], 160.0, 60.0), (None, None), 'the match state alone: play')
+
+    def test_players_moving_in_it_or_standing_too_briefly_are_not(self):
+        for speed in (lambda t: 2.0, lambda t: .3 if 130.0 <= t <= 134.0 else 2.2):
+            self.assertFalse([r for r in gl.quiet_timeline(Moving(speed), self.TIMELINE) if r.get('quiet')])
+
+    def test_standing_in_play_is_left_to_the_match_state(self):
+        rows = [{'t0': 0.0, 't1': 200.0, 'state': 'IN_PLAY'}]
+        self.assertEqual(gl.quiet_timeline(Moving(lambda t: .3 if 128.0 <= t <= 146.0 else 2.2), rows), rows)
+
+
+class LongBallTests(unittest.TestCase):
+    """goals.Goal._settled: a change of possession across a long kick is won where the scoring team first had the ball
+    (Bosnia 30:30: Qatar's keeper kicking long from his six-yard box, read as Bosnia winning it 8 m from goal)."""
+
+    def goal(self, d):
+        g = gl.Goal.__new__(gl.Goal)
+        g.data, g.team = d, 'B'
+        return g
+
+    def test_the_win_is_where_the_scoring_team_first_had_the_ball(self):
+        kick = lambda t: (100.0, 34.0) if t < 60.0 else (55.0, 10.0) if t >= 63.0 else (100.0-15*(t-60), 34.0-8*(t-60))  # noqa
+        d = Moving(lambda t: 2.0, kick, lambda t: 12 if t >= 64.0 else 1 if t < 60.0 else -1)
+        gain = {'lostAt': 60.0, 'wonAt': 60.4, 'lostBy': 'A-P001', 'wonBy': None, 'confidence': 'uncertain'}
+        out = self.goal(d)._settled(gain)
+        self.assertEqual((out['wonAt'], out['settled'], out['wonBy'], out['lostAt']), (64.0, True, 'B-P012', 60.0))
+
+    def test_a_change_where_it_was_lost_stays(self):
+        near = lambda t: (60.0, 34.0) if t < 60.0 else (66.0, 30.0)     # noqa: E731
+        d = Moving(lambda t: 2.0, near, lambda t: 12 if t >= 60.6 else 1 if t < 60.0 else -1)
+        self.assertIsNone(self.goal(d)._settled({'lostAt': 60.0, 'wonAt': 60.4, 'wonBy': None}))
+
+
+class LateWhistleTests(unittest.TestCase):
+    """goals.whistle_spans / stop_late_whistles: play stopped at the whistle, before the match state saw the stop (PSG v
+    Bayern 15:14 foul, its stop at 15:35; 87:12, at 87:30: a pressing win featured from the free kick's set-up)."""
+
+    def state(self, why, events=()):
+        return {'timeline': [{'t0': 0.0, 't1': 120.0, 'state': 'IN_PLAY'},
+                             {'t0': 120.0, 't1': 140.0, 'state': 'OUT_OF_PLAY', 'why': why},
+                             {'t0': 140.0, 't1': 200.0, 'state': 'IN_PLAY'}], 'events': list(events)}
+
+    def test_the_wait_after_a_whistle_is_no_open_play(self):
+        d = Moving(lambda t: .6 if 100.0 <= t < 140.0 else 2.2)
+        d.open_play = np.ones(len(d.t), bool)
+        spans = gl.stop_late_whistles(d, self.state('free kick'))
+        self.assertEqual(len(spans), 1)
+        self.assertAlmostEqual(spans[0][0], 100.0, delta=.5)
+        self.assertEqual(spans[0][1], 120.0)
+        self.assertFalse(d.open_play[(d.t >= 101.0) & (d.t < 120.0)].any())
+        self.assertTrue(d.open_play[d.t < 99.0].all() and d.open_play[d.t >= 120.0].all())
+        call = {'type': 'FOUL_OR_WHISTLE_STOPPAGE', 't': 120.0}
+        self.assertEqual(len(gl.whistle_spans(d, self.state('unknown restart', [call]))), 1, 'the whistle event')
+
+    def test_a_ball_out_or_play_up_to_the_stop_is_left_alone(self):
+        slow = Moving(lambda t: .6 if 100.0 <= t < 140.0 else 2.2)
+        self.assertEqual(gl.whistle_spans(slow, self.state('throw in')), [], 'the ball went out when the state says')
+        lively = Moving(lambda t: .6 if 120.0 <= t < 140.0 else 2.2)
+        self.assertEqual(gl.whistle_spans(lively, self.state('free kick')), [], 'they played until the stop')
 
 
 class PenaltyLayoutTests(unittest.TestCase):
@@ -429,6 +620,78 @@ class PenaltyLayoutTests(unittest.TestCase):
         self.assertEqual(gl.Goal._stop_before([{'t0': 0.0, 't1': 100.0, 'state': 'IN_PLAY'},
                                                {'t0': 100.0, 't1': 105.0, 'state': 'OUT_OF_PLAY'}], 106.0), None, 'too short')
 
+    def test_a_second_of_play_inside_the_stoppage_does_not_end_it(self):
+        # PSG v Bayern 15:59.6: 1 s the state called play in a 90 s wait for the penalty decision; 3 s still ends it
+        rows = [{'t0': 0.0, 't1': 100.0, 'state': 'IN_PLAY'}, {'t0': 100.0, 't1': 130.0, 'state': 'OUT_OF_PLAY'},
+                {'t0': 130.0, 't1': 131.0, 'state': 'IN_PLAY'}, {'t0': 131.0, 't1': 180.0, 'state': 'POSSIBLE_STOPPAGE'}]
+        self.assertEqual(gl.Goal._stop_before(rows, 175.0), 100.0)
+        rows[2]['t1'] = rows[3]['t0'] = 133.0
+        self.assertEqual(gl.Goal._stop_before(rows, 175.0), 133.0)
+
+    def _stood_still_from(self, t_still):
+        """The penalty scene with every outfield player running across (about 4 m/s) until t_still and standing after
+        it; the state calls it play until 27 s, the ball seen in B's penalty area until t_still and then 'seen' at a
+        spare ball by the touchline."""
+        s, a, b = penalty_scene()
+        for team, ids in (('A', a), ('B', b)):
+            for role, pid in ids.items():
+                if role == 'GK' or (team == 'A' and role in ('LS', 'RS')):
+                    continue
+                d, lat = ms.F442[role]
+                t, out = 10.0, True
+                while t < t_still-1e-6:                    # 8 m legs of 2 s, out and back
+                    s.move(pid, t, min(t+2.0, t_still), d+8.0 if out else d, lat)
+                    t, out = t+2.0, not out
+        s.ball[s.k(15):s.k(t_still)] = [97.0, 30.0]
+        s.ball_state[s.k(15):s.k(t_still)] = 1
+        s.ball[s.k(t_still):s.k(39)] = [50.0, 66.0]
+        s.ball_state[s.k(t_still):s.k(39)] = 1
+        return s, a, b
+
+    def test_the_foul_is_when_the_players_stopped_playing(self):
+        # PSG v Bayern 15:13: the foul in the box, the players standing from 15:15 while the match state read play until
+        # 15:35; a 'ball' after it is a spare ball by the touchline (the penalty is not won 53 m from goal)
+        timeline = [{'t0': 10.0, 't1': 27.0, 'state': 'IN_PLAY'}, {'t0': 27.0, 't1': 39.0, 'state': 'POSSIBLE_STOPPAGE'},
+                    {'t0': 39.0, 't1': 45.2, 'state': 'IN_PLAY'}, {'t0': 45.2, 't1': 70.0, 'state': 'OUT_OF_PLAY'}]
+        s, a, b = self._stood_still_from(20.0)
+        (g,), data = analyse(s, match_state([(45.8, 'A')], timeline))
+        self.assertEqual((g.foul['how'], g.foul['who']), ('stoppage', None))
+        self.assertAlmostEqual(g.foul['t'], 20.0, delta=.61)
+        self.assertEqual(g.foul['ball']['inBox'], True)
+        self.assertIn('Won a penalty: play stopped for it around 00:20 with the ball deep in the box.',
+                      words(g, data, 'scored'))
+        # play right up to the state's stop: the stop itself, as before
+        s, a, b = self._stood_still_from(27.0)
+        (g,), data = analyse(s, match_state([(45.8, 'A')], timeline))
+        self.assertAlmostEqual(g.foul['t'], 27.0, delta=.21)
+
+    def test_a_burst_of_movement_in_the_wait_is_not_play(self):
+        # amateur 76:02: players standing after the foul, a jog of under half a second at 76:16 (to the referee, a ball
+        # knocked back): the stop is still when play ended, not after the jog
+        timeline = [{'t0': 10.0, 't1': 27.0, 'state': 'IN_PLAY'}, {'t0': 27.0, 't1': 39.0, 'state': 'POSSIBLE_STOPPAGE'},
+                    {'t0': 39.0, 't1': 45.2, 'state': 'IN_PLAY'}, {'t0': 45.2, 't1': 70.0, 'state': 'OUT_OF_PLAY'}]
+        s, a, b = self._stood_still_from(20.0)
+        for team, ids in (('A', a), ('B', b)):
+            for role, pid in ids.items():
+                if role == 'GK' or (team == 'A' and role in ('LS', 'RS')):
+                    continue
+                d, lat = ms.F442[role]
+                s.move(pid, 24.0, 24.4, d+10.0, lat)    # 2 m in 0.4 s, then standing again
+        (g,), data = analyse(s, match_state([(45.8, 'A')], timeline))
+        self.assertAlmostEqual(g.foul['t'], 20.0, delta=.61)
+        self.assertEqual(g.foul['ball']['inBox'], True)
+
+    def test_a_ball_seen_off_the_pitch_is_not_where_the_foul_was(self):
+        # amateur 76:01: in a goalmouth scramble the camera could not follow, 'sightings' behind the goal line
+        timeline = [{'t0': 10.0, 't1': 27.0, 'state': 'IN_PLAY'}, {'t0': 27.0, 't1': 39.0, 'state': 'POSSIBLE_STOPPAGE'},
+                    {'t0': 39.0, 't1': 45.2, 'state': 'IN_PLAY'}, {'t0': 45.2, 't1': 70.0, 'state': 'OUT_OF_PLAY'}]
+        s, a, b = self._stood_still_from(20.0)
+        s.ball[s.k(19.0):s.k(20.0)] = [110.0, 25.0]           # 5 m behind B's goal line
+        (g,), data = analyse(s, match_state([(45.8, 'A')], timeline))
+        self.assertAlmostEqual(g.foul['t'], 20.0, delta=.61)
+        self.assertEqual(g.foul['ball']['inBox'], True)
+        self.assertGreater(g.foul['ball']['fromGoalM'], 0)
+
     def test_no_penalty_when_the_layout_is_short_or_a_defender_is_in_the_box(self):
         s, a, b = penalty_scene(held=(44.6, 45.0))
         (g,), data = analyse(s, match_state([(45.8, 'A')]))
@@ -490,6 +753,37 @@ class LimitTests(unittest.TestCase):
                                                       "a second after Team B lost control of the ball, by PitchIQ's estimate of "
                                                       "who had the ball; how Team A won it is not clear from the tracking.")
         self.assertTrue(words(g, data, 'conceded')[0].startswith('Lost control of the ball about a second before the goal'))
+
+    def test_a_ball_win_the_review_saw_starts_an_attack_the_card_saw_no_win_for(self):
+        # amateur 16:41: the card's start was Team A losing control 35 s before the goal, how Team B won it 'not clear';
+        # the goal review saw the tackle on the frames 8 s before it
+        from soccer.moments import goal_review as grv
+        s, record, pid = counter_attack()
+        loss = rec2([(10, 25, 'B', pid['b8']), (25, 47, None, None)], [])
+        (g,), data = analyse(s, match_state([(47.0, 'A')]), loss)
+        self.assertEqual((g.start_kind, g.start), ('loss', 25.0))
+        calls, real = [], grv.review
+
+        def fake(goal, story, *args, **kw):
+            calls.append((goal.start_kind, goal.start))
+            return {'wonCreation': {'how': 'challenge', 't': 40.0, 'team': 'A', 'by': pid['a7'], 'from': pid['b8']}}
+        grv.review = fake
+        try:
+            r = g.record(lg.Names(data, 'A', {'A': 'white', 'B': 'red'}, {}), lg.clock)
+        finally:
+            grv.review = real
+        self.assertEqual(calls, [('loss', 25.0), ('turnover', 40.0)])
+        self.assertEqual((r['start'], r['startKind'], r['facts']['gain']['wonAt'], r['facts']['gain']['confidence']),
+                         (40.0, 'turnover', 40.0, 'frames'))
+        self.assertEqual(r['kind'], 'counter_attack')               # won in midfield, scored 7 s later
+        self.assertFalse([f['text'] for f in r['scored'] if 'not clear' in f['text']])
+        # a win the review saw within WIN_LATER_S of the start, or a start that already saw the win: nothing changes
+        (g,), data = analyse(s, match_state([(47.0, 'A')]), loss)
+        self.assertFalse(g._from_win({'wonCreation': {'how': 'won', 't': 28.0, 'team': 'A'}}))
+        self.assertFalse(g._from_win({'wonCreation': {'how': 'won', 't': 40.0, 'team': 'B'}}))
+        (g,), data = analyse(s, match_state([(47.0, 'A')]), record)
+        self.assertEqual(g.start_kind, 'turnover')
+        self.assertFalse(g._from_win({'wonCreation': {'how': 'won', 't': 45.0, 'team': 'A'}}))
 
     def test_the_findings_read_as_prose_with_the_numbers_in_detail(self):
         scenes = [(counter_attack(), 47.0), (counter_attack(pushed_up=True), 47.0), (counter_attack(keeper_out=True), 47.0)]

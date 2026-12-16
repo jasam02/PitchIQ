@@ -202,6 +202,39 @@ def kickoff_layout(match, t0, t1, taker_team, taker=None):
     s.pos[pid][a:b] = [L/2, W/2]
 
 
+def penalty_setup(match, t0, t1, goal_x, taker_team):
+    """Law 14 between t0 and t1 for a penalty at the goal at x = goal_x: the keeper nearest that goal on its line, one
+    player of taker_team on the penalty mark, everyone else outside the penalty area and 9.15 m from the mark."""
+    s = match.scene
+    a, b = s.k(t0), s.k(t1)
+    sign = 1.0 if goal_x > L/2 else -1.0
+    mark = goal_x-sign*11.0
+    keepers = [i for i, p in enumerate(s.people) if p['role'] == 'GOALKEEPER' and np.isfinite(s.pos[i][a:b]).all()]
+    keeper = min(keepers, key=lambda i: abs(float(s.pos[i][a, 0])-goal_x))
+    s.pos[keeper][a:b] = [goal_x, W/2]
+    taker = next(i for i, p in enumerate(s.people) if p['team'] == taker_team and p['role'] != 'GOALKEEPER'
+                 and np.isfinite(s.pos[i][a:b]).all())
+    for pid, p in enumerate(s.people):
+        if pid in (keeper, taker) or pid in match.boxes or not np.isfinite(s.pos[pid][a:b]).all():
+            continue
+        x = s.pos[pid][a:b, 0]
+        s.pos[pid][a:b, 0] = np.minimum(x, goal_x-sign*19.0) if sign > 0 else np.maximum(x, goal_x-sign*19.0)
+    s.pos[taker][a:b] = [mark-sign*.5, W/2]
+
+
+def box_crowd(match, t0, t1, goal_x, n=12):
+    """n outfield players standing inside the penalty area of the goal at goal_x between t0 and t1 (a corner set-up)."""
+    s = match.scene
+    a, b = s.k(t0), s.k(t1)
+    sign = 1.0 if goal_x > L/2 else -1.0
+    moved = 0
+    for pid, p in enumerate(s.people):
+        if moved >= n or p['role'] == 'GOALKEEPER' or pid in match.boxes or not np.isfinite(s.pos[pid][a:b]).all():
+            continue
+        s.pos[pid][a:b] = [goal_x-sign*(4.0+(moved % 4)*3.0), W/2-12.0+(moved//4)*8.0]
+        moved += 1
+
+
 def ball_at(match, t0, t1, x, y):
     s = match.scene
     s.ball[s.k(t0):s.k(t1)] = [x, y]

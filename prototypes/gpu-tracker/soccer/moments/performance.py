@@ -46,6 +46,7 @@ Not measured (no data for it): passes and passing decisions, body orientation, c
 effort or intent; areas the camera did not show are never judged.
 """
 import math
+import re
 from collections import Counter
 
 import numpy as np
@@ -58,6 +59,7 @@ from .detectors import common as cm
 from .detectors import pressure as pr
 
 SCAN_VERSION = '3'
+CLOCK_RE = re.compile(r'(?<![\d:])(\d{1,3}:\d{2})(?![\d:])')   # a clock quoted in a sentence: '03:44', '102:18'
 PRESS_FROM_S = 1.0          # pressure after a loss counts from this long after it (the loser stands next to the ball)
 OBSERVED_MIN_S = .4         # a spell possession v2 observed (not only inferred) this long can be judged a cheap loss
 NEAR_GOAL_M = 25.0          # the ball nearer its goal than this: players in the penalty area, not goal-side, count
@@ -73,6 +75,8 @@ MIN_COVERAGE = .10          # a positional category judged over less than this s
 WIDE_INTERVAL = 30.0
 WILSON_Z = 1.2816           # 80%
 EXAMPLE_SPACING_S = 60.0
+TR_FORWARD_M = 20.0         # after a gain, 'moved the ball forward quickly': this far forward in 5 s, the ball kept (10 m,
+                            # walking pace, was praised as quick: BAR-RMA 08:45, 12 m in 5 s with play still in midfield)
 MAX_EXAMPLES = 3
 LABELS = ((90, 'Excellent'), (75, 'Strong'), (60, 'Solid'), (40, 'Inconsistent'), (0, 'Needs work'))
 CATEGORIES = (('team_shape', 'Team shape'), ('defensive_organisation', 'Defensive organisation'), ('team_balance', 'Team balance'),
@@ -140,7 +144,7 @@ RULES = {
                          'one at the advanced band); a concern with none while pressed (above the development band: one or none '
                          'while pressed, or none at all).',
     'transitions': 'After a loss (not judged when the ball went 20 m+ away from goal): positive when pressing the ball 1 to 3 s after it or {tr_goal_side_good}+ goal-side 5 s later; a concern with '
-                   '{tr_goal_side_bad} or fewer as the ball advances 15 m. After a gain: positive when the ball moves 10 m+ forward '
+                   '{tr_goal_side_bad} or fewer as the ball advances 15 m. After a gain: positive when the ball moves 20 m+ forward '
                    'in 5 s or two players run forward; a concern when lost again within 3 s in the own half.',
     'positional_coordination': 'Development band: positive with one to three team-mates within 8 m of the ball and space between '
                                'players; a concern with 5+ crowding it. Otherwise: the back line within {coord_spread_good} m '
@@ -529,6 +533,114 @@ MOMENT_WORDS = {
     'press_no_cover': ('who', 'pressed the ball with nobody covering behind'),
     'double_press_free': ('clause', "two {T} players pressed the same opponent and left another one free"),
 }
+# ---------------------------------------------------------------- the goals in the overview
+# Goals never change a rating, but the overview and a category's summary never contradict them: a category the breakdowns
+# of GOALS_NAMED_MIN or more of a team's conceded goals point to (or of its only one) is among its priorities and never
+# among its strengths, and what the goals had in common is said in words (amateur: 'no clear weakness' and transitions
+# 'excellent' for a team that lost 0-4, three of the goals straight after it lost a loose ball in midfield; Canada v
+# Iceland: Iceland's transitions 'too few to judge', both its goals from them).
+GOALS_NAMED_MIN = 2
+GOAL_NEUTRAL = ('organised_beaten', 'space_strike')     # 'credit the attack', 'space for the finish': no team action
+GOAL_THEMES = {     # by the breakdown finding's type; 'they' is the team
+    'scored': {
+        'won_loose_ball': 'began with a loose ball they won',
+        'quick_transition': 'came from going forward as soon as they won the ball',
+        'direct_progression': 'came from a direct attack',
+        'carry': 'had a player carrying the ball well forward',
+        'run_beyond': 'had a run beyond the defence',
+        'support_options': 'had team-mates open to pass to around the ball',
+        'numbers': 'had at least as many of their players around the ball as the defence',
+        'sustained': 'came from a long spell on the ball',
+        'width': 'used the width of the pitch',
+        'penalty_won': 'came from a penalty they won',
+    },
+    'conceded': {
+        'loose_ball_lost': 'began with a loose ball they did not keep or clear',
+        'rest_defence': 'came when they lost the ball with too few players behind it',
+        'caught_high': 'caught them too far forward',
+        'slow_recovery': 'came after recovery runs that did not catch up',
+        'no_pressure': 'came with little pressure on the ball',
+        'cover_beaten': 'got past their last cover',
+        'untracked_run': 'came from a run nobody followed',
+        'outnumbered': 'found them outnumbered around the ball',
+        'strike_not_closed': 'came from a shot nobody closed down',
+        'penalty_conceded': 'came from a penalty they gave away',
+    },
+}
+NO_WEAKNESS = ("PitchIQ's rules found no clear weakness in what they could measure; goals, chances and set pieces are not "
+               "part of these judgements.")
+NO_WEAKNESS_MOMENTS = ("PitchIQ's ratings found no clear weakness in the situations they measure, but the featured moments "
+                       "still show things to work on; goals, chances and set pieces are not part of the ratings.")
+
+
+def _goal_items(goals_section, group):
+    """[(goal id, category, finding type)] of the findings in the breakdowns of a team's scored goals (their positives) or
+    conceded goals (their improvements), without those that say nothing of the team's own play (GOAL_NEUTRAL)."""
+    side = 'positives' if group == 'scored' else 'improvements'
+    return [(g.get('id'), it['category'], it.get('type')) for g in (goals_section or {}).get(group) or []
+            for it in (g.get('breakdown') or {}).get(side) or [] if it.get('category') and it.get('type') not in GOAL_NEUTRAL]
+
+
+def _goals_named(goals_section, group):
+    """{category: how many of the team's scored or conceded goals point to it}, for the categories they name: by
+    GOALS_NAMED_MIN of them or more, or by the only one."""
+    n = len((goals_section or {}).get(group) or [])
+    by = {}
+    for gid, cat, _ in _goal_items(goals_section, group):
+        by.setdefault(cat, set()).add(gid)
+    return {cat: len(ids) for cat, ids in by.items() if n and len(ids) >= min(GOALS_NAMED_MIN, n)}
+
+
+def _goal_story(goals_section, group, team, cat=None):
+    """What the team's scored or conceded goals had in common, in one sentence: their two most common findings at most,
+    each in GOALS_NAMED_MIN of the goals or more (or in the only one); only the findings of category cat with one. ''
+    without."""
+    n, themes = len((goals_section or {}).get(group) or []), GOAL_THEMES[group]
+    by = {}
+    for gid, c, kind in _goal_items(goals_section, group):
+        if kind in themes and (cat is None or c == cat):
+            by.setdefault(kind, set()).add(gid)
+    order = list(themes)
+    top = sorted(((k, len(v)) for k, v in by.items() if len(v) >= min(GOALS_NAMED_MIN, n)),
+                 key=lambda kv: (-kv[1], order.index(kv[0])))[:2]
+    if not n or not top:
+        return ''
+    (k1, c1), rest = top[0], top[1:]
+    if n == 1:
+        return f"{'The goal '+team+' conceded' if group == 'conceded' else team+chr(39)+'s goal'} {themes[k1]}."
+    whole = 'both' if n == 2 else f'all {vc.count(n)}'
+    if group == 'conceded':
+        head = f"{vc.cap(whole)} goals {team} conceded" if c1 == n else f"{vc.cap(vc.count(c1))} of the {vc.count(n)} goals {team} conceded"
+    else:
+        head = f"{vc.cap(whole)} of {team}'s goals" if c1 == n else f"{vc.cap(vc.count(c1))} of {team}'s {vc.count(n)} goals"
+    text = f"{head} {themes[k1]}"
+    if rest:
+        k2, c2 = rest[0]
+        text += f", and {whole if c2 == n else vc.count(c2)} {themes[k2]}"
+    return text+'.'
+
+
+def _goal_said(cat, score, goals_section, team):
+    """What the goals say of a category, added to its summary: the conceded goals that name it ('Even so, ...' after a
+    good rating), then the scored ones; '' when they do not name it."""
+    out = []
+    for group in ('conceded', 'scored'):
+        if cat in _goals_named(goals_section, group):
+            text = _goal_story(goals_section, group, team, cat)
+            if text and group == 'conceded' and score is not None and score >= 60:
+                text = 'Even so, '+text[0].lower()+text[1:]
+            if text:
+                out.append(text)
+    return ' '.join(out)
+
+
+def with_moments(sec):
+    """The section with its 'no clear weakness' sentence saying that the featured moments still show things to work on
+    (the report calls it when it features improvements: BAR-RMA, 'no clear weakness' next to six of them)."""
+    ov = (sec or {}).get('overview') if isinstance(sec, dict) else None
+    if not isinstance(ov, dict) or NO_WEAKNESS not in (ov.get('text') or ''):
+        return sec
+    return dict(sec, overview=dict(ov, text=ov['text'].replace(NO_WEAKNESS, NO_WEAKNESS_MOMENTS)))
 
 
 def _band_index(band):
@@ -687,7 +799,12 @@ def _pressing_neutral(engine, team, s):
 
 def _spells(engine, team, rec2):
     """The team's possession spells (possession v2 runs joined over gaps of 3 s or less in which nobody is named) in
-    play: [t0, t1, named seconds, start depth, best progression, end ('lost' / 'stop' / 'end'), loss depth]."""
+    play: [t0, t1, named seconds, start depth, best progression, end ('lost' / 'stop' / 'end'), loss depth, observed
+    seconds, after a stop]. A spell is split into its open-play pieces (the context's DEAD phase: a stoppage, a set piece
+    being taken, the wait after a whistle the match state saw late): a piece that ends where play stopped ends 'stop', one
+    that began after a stop says so (it is never a ball won and lost at once: Barcelona v Real Madrid 03:03 was lost 8 s
+    after a free kick), and a spell with no open play is left out (PSG v Bayern 15:18: 'lost within moments' was the
+    ball picked up in the wait after a foul)."""
     from . import goals as gl
     p = gl._possession(rec2)
     if p is None:
@@ -721,15 +838,27 @@ def _spells(engine, team, rec2):
         b = float(t1[last])
         nxt = st[j] if j < n else None
         end = 'lost' if nxt == other else ('stop' if nxt is not None and nxt >= 5 else 'end')
-        deps = []
-        for s in range(d.sample_at(a), d.sample_at(b)+1, 2):
-            ball = cm.ball_at(d, s)
-            if ball and d.calibrated[s] and ctx.dir[s] != 0:
-                deps.append(float(ctx.depth(ball[0], s)))
-        if named >= 1.0:
-            out.append([round(a, 2), round(b, 2), round(named, 1), round(deps[0], 1) if deps else None,
-                        round(max(deps)-deps[0], 1) if len(deps) >= 2 else None, end, round(deps[-1], 1) if deps else None,
-                        round(seen, 2)])
+        s0, s1 = d.sample_at(a), d.sample_at(b)
+        live = (ctx.phase[s0:s1+1] != cx.DEAD).astype(np.int8)
+        edges = np.flatnonzero(np.diff(np.concatenate(([0], live, [0]))))
+        for p0, p1 in zip(edges[::2], edges[1::2]-1):       # each run of open play in the spell: its first, last sample
+            k0, k1 = s0+int(p0), s0+int(p1)
+            pa, pb = (a if k0 == s0 else max(a, float(d.t[k0]))), (b if k1 == s1 else min(b, float(d.t[k1])))
+            if k0 == s0 and k1 == s1:
+                pn, ps = named, seen
+            else:
+                pn = sum(max(0.0, min(float(t1[k]), pb)-max(float(t0[k]), pa)) for k in range(i, last+1) if st[k] == code)
+                ps = sum(max(0.0, min(float(t1[k]), pb)-max(float(t0[k]), pa)) for k in range(i, last+1)
+                         if st[k] == code and design[k] == 1)
+            deps = []
+            for s in range(k0, k1+1, 2):
+                ball = cm.ball_at(d, s)
+                if ball and d.calibrated[s] and ctx.dir[s] != 0:
+                    deps.append(float(ctx.depth(ball[0], s)))
+            if pn >= 1.0:
+                out.append([round(pa, 2), round(pb, 2), round(pn, 1), round(deps[0], 1) if deps else None,
+                            round(max(deps)-deps[0], 1) if len(deps) >= 2 else None, end if k1 == s1 else 'stop',
+                            round(deps[-1], 1) if deps else None, round(ps, 2), bool(k0 > s0)])
         i = j if j > i else i+1
     return out
 
@@ -918,8 +1047,10 @@ def _status_events(cat, cols, band):
         for t0, t1, named, d0, prog, end, d_end, *rest in cols.get('spells') or []:
             dur = t1-t0
             seen = rest[0] if rest else named
+            restarted = len(rest) > 1 and bool(rest[1])         # began after a stop: never 'won it and lost it at once'
             rel = 1.0 if named >= .7*dur else .7
-            if end == 'lost' and dur <= 3.0 and d_end is not None and d_end <= 52.5 and seen >= OBSERVED_MIN_S:
+            if (end == 'lost' and dur <= 3.0 and d_end is not None and d_end <= 52.5 and seen >= OBSERVED_MIN_S
+                    and not restarted):
                 st = -1
             elif dur >= th['bc_retain_s'] or (prog is not None and prog >= 15):
                 st = 1
@@ -941,7 +1072,7 @@ def _status_events(cat, cols, band):
             else:
                 if not m['kept'] and m['depth'] <= 52.5:
                     st = -1
-                elif (m['progress'] >= 10 and m['kept']) or m['movers'] >= 2:
+                elif (m['progress'] >= TR_FORWARD_M and m['kept']) or m['movers'] >= 2:
                     st = 1
                 else:
                     st = 0
@@ -1009,7 +1140,7 @@ def _example_text(cat, note, positive):
     if cat == 'ball_control':
         dur, prog, end, d_end = note[:4]
         p = f", {prog:.0f} m forward" if prog is not None and prog >= 5 else ''
-        e = {'lost': ', then lost', 'stop': ', until the ball went out of play', 'end': ''}[end]
+        e = {'lost': ', then lost', 'stop': ', until play stopped', 'end': ''}[end]
         where = f" {d_end:.0f} m from the own goal" if end == 'lost' and d_end is not None else ''
         return f"Possession kept {dur:.0f} s{p}{e}{where}."
     if cat == 'transitions':
@@ -1022,8 +1153,10 @@ def _example_text(cat, note, positive):
             return f"After losing the ball: {m['g5']} goal-side 5 s later {move}."
         if not m['kept']:
             return f"After winning the ball: lost again within 3 s, {m['depth']:.0f} m from the own goal."
-        return (f"After winning the ball: {m['progress']:.0f} m forward in 5 s, {m['movers']} player{'s' if m['movers'] != 1 else ''} "
-                f"running forward.")
+        prog = m['progress']
+        moved = (f"{prog:.0f} m forward in 5 s" if prog >= 1 else f"the ball {-prog:.0f} m back after 5 s" if prog <= -1 else
+                 'the ball no further forward after 5 s')
+        return f"After winning the ball: {moved}, {m['movers']} player{'s' if m['movers'] != 1 else ''} running forward."
     return ''
 
 
@@ -1078,7 +1211,7 @@ def _reason(cat, note, st, band):
         kind, m = note
         if kind == 'loss':
             return ('press' if m['press'] else 'recover') if st > 0 else 'slow'
-        return ('forward' if m['progress'] >= 10 and m['kept'] else 'support_run') if st > 0 else 'gave_back'
+        return ('forward' if m['progress'] >= TR_FORWARD_M and m['kept'] else 'support_run') if st > 0 else 'gave_back'
     if cat == 'positional_coordination':
         if note[0] == 'crowd':
             return 'spaced' if st > 0 else 'crowded'
@@ -1560,6 +1693,7 @@ def analyse(engine, scan_out, team, prof, eps=(), goals_section=None, names=None
     tw = names.team_name(team) if hasattr(names, 'team_name') else vc.team(team)
     ow = vc.team(vc.other(team))
     kinds = {e.get('id'): e.get('kind') for e in eps or () if isinstance(e, dict)}
+    named_con, named_sc = _goals_named(goals_section, 'conceded'), _goals_named(goals_section, 'scored')
     cats = []
     for cat, title in CATEGORIES:
         res = rate(cat, cols, band, live_s)
@@ -1581,6 +1715,9 @@ def analyse(engine, scan_out, team, prof, eps=(), goals_section=None, names=None
         c = res['counts']
         words = _category_words(cat, title, res, band, tw, ow, pos_ex, con_ex, clock, cols)
         goal_pos, goal_con = _goal_lines(cat, goals_section, names, clock, kinds, tw, ow)
+        said = _goal_said(cat, res['score'], goals_section, tw)       # the goals that name it, first in its lists
+        positives = goal_pos+words['positives'] if cat in named_sc else words['positives']+goal_pos
+        concerns = goal_con+words['concerns'] if cat in named_con else words['concerns']+goal_con
         if res['status'] == 'not_enough_data' and res.get('thin'):
             detail = (f"Judged over only {100*res['coverage']:.0f}% of the live play (at least {100*MIN_COVERAGE:.0f}% is needed): "
                       "no rating is given.")
@@ -1596,17 +1733,18 @@ def analyse(engine, scan_out, team, prof, eps=(), goals_section=None, names=None
         d_rec, d_note = drill(DRILL_KIND.get(cat)) if drill else (None, None)
         cats.append({'id': cat, 'title': title, 'measures': MEASURES[cat][band], 'score': res['score'], 'status': res['status'],
                      'label': label_of(res['score']) if res['score'] is not None else 'Not enough data',
-                     'summary': words['summary'], 'why': words['why'], 'whyDetail': detail,
-                     'positives': words['positives']+goal_pos, 'concerns': words['concerns']+goal_con,
+                     'summary': f"{words['summary']} {said}" if said else words['summary'], 'why': words['why'],
+                     'whyDetail': detail, 'positives': positives, 'concerns': concerns,
                      'metrics': _metrics(cat, cols, res['samples'], band), 'examples': examples, 'moments': moments, 'goals': goals,
-                     'pointers': [POINTERS[cat][band]] if res['score'] is not None and (res['score'] < 75 or c['concern'] >= 3) else [],
+                     'pointers': ([POINTERS[cat][band]] if (res['score'] is not None and (res['score'] < 75 or c['concern'] >= 3))
+                                  or cat in named_con else []),
                      'drill': d_rec if (res['score'] is not None and res['score'] < 75) else None, 'drillNote': d_note,
                      'confidence': {'level': {'scored': 'normal', 'low_confidence': 'low', 'not_enough_data': 'none'}[res['status']],
                                     'eligible': c['eligible'], 'decided': c['decided'], 'positive': c['positive'], 'concern': c['concern'],
                                     'neutral': c['neutral'], 'samples': c['samples'], 'seconds': res['eligibleSeconds'],
                                     'coverage': res['coverage'], 'interval': res['interval']},
                      'rubric': {'version': RUBRIC_VERSION, 'band': band, 'rule': rule}})
-    overview = _overview(cats, band, names.team_word(team) if names else f'Team {team}', live_s, cols)
+    overview = _overview(cats, band, names.team_word(team) if names else f'Team {team}', live_s, cols, goals_section)
     return {'kind': 'full-match-analysis', 'version': 1, 'rubricVersion': RUBRIC_VERSION, 'scanVersion': scan_out.get('version'),
             'team': team, 'band': band, 'level': prof.get('level'), 'liveSeconds': live_s, 'overview': overview, 'categories': cats,
             'possession': cols.get('possession'),
@@ -1617,7 +1755,7 @@ def analyse(engine, scan_out, team, prof, eps=(), goals_section=None, names=None
                      'not change a rating; possession share is a fact, not a score.')}
 
 
-def _overview(cats, band, team_word, live_s, cols):
+def _overview(cats, band, team_word, live_s, cols, goals_section=None):
     rated = [c for c in cats if c['score'] is not None]
     rel = RELEVANCE[band]
 
@@ -1628,6 +1766,10 @@ def _overview(cats, band, team_word, live_s, cols):
     priorities = sorted((c for c in rated if c['score'] < 75),
                         key=lambda c: -(rel[c['id']]*evidence(c)*((75-c['score'])/75+min(.3, c['confidence']['concern']/100))))
     strengths = [c for c in strengths if c not in priorities[:3] or c['score'] >= 75]
+    named_con, named_sc = _goals_named(goals_section, 'conceded'), _goals_named(goals_section, 'scored')
+    goal_work = sorted((c for c in cats if c['id'] in named_con), key=lambda c: (-named_con[c['id']], -rel[c['id']]))
+    strengths = [c for c in strengths if c['id'] not in named_con]
+    priorities = goal_work+[c for c in priorities if c['id'] not in named_con]
     lines = []
     minutes = live_s/60
     lines.append(f"{team_word}: about {minutes:.0f} minutes of live play reviewed; {len(rated)} of {len(cats)} categories had enough "
@@ -1644,26 +1786,45 @@ def _overview(cats, band, team_word, live_s, cols):
 
     def titles(cs):
         return _and([c['title'].lower() for c in cs])
+    story_sc, story_con = _goal_story(goals_section, 'scored', team), _goal_story(goals_section, 'conceded', team)
+    if goal_work and not story_con:
+        n_con = len((goals_section or {}).get('conceded') or [])
+        story_con = f"{'The goal' if n_con == 1 else 'The goals'} {team} conceded point{'s' if n_con == 1 else ''} to {titles(goal_work[:2])}."
+    unjudged = [c['title'].lower() for c in cats if c['score'] is None and c['id'] not in named_con and c['id'] not in named_sc]
+    work = priorities[:2]
+
+    def work_words():
+        return (f"The main {'areas' if len(work) > 1 else 'area'} for {team} to work on {'are' if len(work) > 1 else 'is'} "
+                f"{titles(work)}.")
     if not rated:
         words = [f"Over {span} of live play there were too few clear moments to rate any part of {team_word}'s game."]
+        words += [x for x in (story_sc, work_words() if work else '', story_con) if x]
     else:
-        top, low, work = strengths[:2], [c for c in strengths[:2] if c['status'] == 'low_confidence'], priorities[:2]
+        top, low = strengths[:2], [c for c in strengths[:2] if c['status'] == 'low_confidence']
         words = [f"Over {span} of live play, {team_word} were at their best in {titles(top)}." if top else
                  f"Over {span} of live play, no part of {team_word}'s game stood out as a clear strength."]
         if low:
             words.append(f"{team}'s {titles(low)} rating{'s rest' if len(low) > 1 else ' rests'} on only a few clear moments, so "
                          f"treat {'them' if len(low) > 1 else 'it'} as a first impression.")
-        words.append(f"The main {'areas' if len(work) > 1 else 'area'} for {team} to work on {'are' if len(work) > 1 else 'is'} "
-                     f"{titles(work)}." if work else f"PitchIQ's rules found no clear weakness in what they could measure; goals, "
-                     "chances and set pieces are not part of these judgements.")
-        if missing:
-            words.append(f"There were too few clear moments to judge {team}'s {_and(missing, 'or')}.")
+        if story_sc:
+            words.append(story_sc)
+        words.append(work_words() if work else NO_WEAKNESS)
+        if story_con:
+            words.append(story_con)
+        if unjudged:
+            words.append(f"There were too few clear moments to judge {team}'s {_and(unjudged, 'or')}.")
 
     def item(c, side):
         ex = next((x for x in c['examples'] if x['kind'] == ('positive' if side == 'strength' else 'concern')), None)
-        return {'category': c['id'], 'title': c['title'], 'score': c['score'], 'label': c['label'],
-                'text': (c['positives'][0] if side == 'strength' and c['positives'] else c['concerns'][0] if c['concerns'] else c['summary']),
+        text = (c['positives'][0] if side == 'strength' and c['positives'] else c['concerns'][0] if c['concerns'] else c['summary'])
+        # the moment its sentence quotes (the category's example with that clock), none when it quotes a moment that is not
+        # an example (a goal's), the first example of its side when it quotes none (PSG v Bayern: '(03:44)' gave 02:31)
+        quoted = CLOCK_RE.findall(text or '')
+        hit = next((x for q in quoted for x in c['examples'] if x.get('clock') == q), None)
+        t = hit['t'] if hit is not None else (ex['t'] if ex and not quoted else None)
+        return {'category': c['id'], 'title': c['title'], 'score': c['score'], 'label': c['label'], 'text': text,
+                'fromGoals': (side == 'priority' and c['id'] in named_con) or None,
                 'pointer': c['pointers'][0] if side == 'priority' and c['pointers'] else None,
-                't': ex['t'] if ex else None, 'confidence': c['confidence']['level']}
+                't': t, 'confidence': c['confidence']['level']}
     return {'text': ' '.join(words), 'detail': ' '.join(lines), 'strengths': [item(c, 'strength') for c in strengths[:3]],
             'priorities': [item(c, 'priority') for c in priorities[:3]]}

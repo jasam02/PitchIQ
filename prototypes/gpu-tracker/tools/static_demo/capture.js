@@ -57,6 +57,9 @@ async function captureAll(match, options = {}) {
   await click($('tabBoard'));
   out.push(await snap(`${match}/possession`, '#possession'));
   await click($('tabAnalytics'), 4000);
+  // the Analytics tab opens on Match stats since Dec 8: the player views are taken first, as before
+  const player = button('#analyticsPanel .an-cats', 'Player');
+  if (player) await click(player, 2500);
   if (options.playerA) await choose('anPlayer', options.playerA, 3500);
   out.push(await snap(`${match}/an_player_heatmap_A`, '#analyticsPanel'));
   await click(tab('trail'));

@@ -81,6 +81,7 @@ EDGE_M = 2.5              # a place this close to the penalty area's line is 'ar
 PENALTY_MARK_M = 11.0     # the penalty mark's distance from the goal line ...
 PENALTY_NEAR_M = 2.5      # ... a ball this close to it, still, before the restart: a penalty
 SET_PIECE_S = 15.0        # a restart this long or less before the goal is the goal's set piece
+SET_PIECE_LIVE_S = 1.0    # the pressure on the ball after a set piece is measured from this long after its kick
 DIRECT_S = 4.0            # a goal this soon after a restart that followed a long stop (DIRECT_STOP_S) came straight from it:
 DIRECT_STOP_S = 20.0      # a penalty or a direct free kick, when neither the layout nor the ball tells which
 FINAL_MS = 12.0           # the ball moving this fast or faster towards the goal line ...
@@ -106,7 +107,32 @@ FOUL_STOP_MIN_S = 10.0    # the stoppage a penalty's foul caused: a spell of no 
 FOUL_STOP_GAP_S = 20.0    # ... ending no more than this before the players' layout (or around it) ...
 FOUL_STOP_MAX_S = 180.0   # ... and reaching back no more than this from it (a low-confidence stoppage row can run over play)
 FOUL_NEAR_S = 10.0        # the scoring team's last loss of the ball this long before that stoppage names the foul
+FOUL_BLIP_S = 2.0         # 'play' shorter than this inside that stoppage does not end it (PSG v Bayern 15:59.6: 1 s of it in
+                          # a 90 s wait for the penalty decision)
+QUIET_MIN_S = 6.0         # a 'possible stoppage' of the match state with a spell this long or longer in which the players'
+QUIET_SHARE = .6          # median speed (over QUIET_ROLL_S) stayed at QUIET_SHARE of their median in play or lower, and at
+QUIET_ROLL_S = 2.0        # STOP_ACT_MS at most, was a dead ball: players standing and walking (Bosnia 98:28-98:50, a corner
+                          # set up after a save, read as a regain in the box; amateur 75:38-75:57, a free kick being set up)
+LONG_BALL_M = 25.0        # a change of possession across this distance (a long kick, a clearance) was won where the scoring
+WIN_SETTLE_S = 6.0        # team first had the ball (possession v2's carrier within this after the change), not where it
+                          # was lost (Bosnia 30:30: Qatar's keeper kicking long, read as a win 8 m from goal; won at halfway)
+RESTART_NEAR_S = 6.0      # a restart read on the frames this close to a restart of unknown kind names it
+STOP_ACT_MS = 1.5         # play had stopped where the players' median speed (outfield, over a second) was this or lower ...
+STOP_PLAY_S = 1.0         # ... movement above it for less than this is not play (after the whistle: a jog to the referee,
+                          # a ball knocked back; amateur 76:02-76:21, bursts of under half a second)
+WHISTLE_WHY = ('free kick', 'penalty kick')   # a stop of the match state with one of these restarts: a whistle stopped play
+WHISTLE_EARLY_S = 1.0     # ... and play had stopped this long or more before the match state saw it (stopped_playing): the
+                          # time between is no open play for coaching (PSG v Bayern 15:14 foul, its stop at 15:35, two
+                          # examples from the wait; 87:12, at 87:30, a pressing win featured from the free kick's set-up)
+STOP_BACK_S = 30.0        # ... read this far back at most from the stoppage the match state found (PSG v Bayern: the
+                          # state's stop at 15:35, the players stood in the box from 15:15; Canada v Iceland 67:41 / 68:02)
+STOP_BALL_S = 2.0         # where the ball was when play stopped: its last sighting this long or less before it ...
+STOP_BALL_BEFORE_S = .4   # ... and at least this long before it (the stop is placed to a few samples; after it a 'ball'
+                          # can be a spare ball or a marking: PSG v Bayern 15:15) ...
+STOP_BALL_OFF_M = 1.0     # ... and this far outside the pitch's lines at most (amateur 76:01: in a goalmouth scramble the
+                          # camera could not follow, 'sightings' 6-14 m behind the goal line between real ones in the box)
 TURNOVER_GAP_S = 4.0      # the conceding team's possession followed this soon by the scoring team's: the ball changed hands
+WIN_LATER_S = 5.0         # the goal review's ball win this long or more after a start that saw no win moves the start
 UNMARKED_M = 3.0          # the last player on the ball with no defender this close was free
 NO_PRESSURE_M = 5.0       # the nearest defender to the ball this far on average: no pressure
 STRIKE_FREE_M = 4.0       # no outfield defender this close to the ball when it was struck: nobody closed it down
@@ -122,8 +148,11 @@ COUNTER_LEAD = {'counter_attack': ('Scored from a counter-attack', 'Conceded fro
                                   'Conceded after losing the ball close to their own goal')}
 RESTART_WORDS = {'KICK_OFF': 'kick-off', 'CORNER_KICK': 'corner', 'GOAL_KICK': 'goal kick', 'THROW_IN': 'throw-in',
                  'FREE_KICK': 'free kick', 'PENALTY_KICK': 'penalty', 'UNKNOWN_RESTART': 'restart'}
-STOPS = ('OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'NON_MATCH_FOOTAGE')
+STOPS = ('OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'HYDRATION_BREAK', 'NON_MATCH_FOOTAGE')
 NAMED_GAPS = (2, 3, 4)    # possession v2 codes a scoring team's spell may cross (contested, free, unknown): not a stoppage
+POSSIBLE_STOP = 5         # possession v2's 'possible stoppage': one this short or shorter inside the scoring team's spell
+POSSIBLE_CROSS_S = 3.0    # does not end it, nor count as a gap (BAR-RMA 62:55: a defender sat on the grass at the edge of
+                          # the box while play went on; the card said 'had the ball for twelve seconds' of a 30 s spell)
 # what a key-moments episode says, in a few words (the report's own moment text says more)
 EPISODE_WORDS = {
     'run_in_behind': 'ran in behind the defence', 'created_separation': 'moved away from a marker into space',
@@ -352,16 +381,17 @@ def share_words(share):
 
 def episode_words(kind, who, team, when, sure):
     """A key-moments episode as the coach's sentence (EPISODE_PROSE), worded as sure as its reading ('clear' plainly,
-    'plausible' as what it looks like, 'uncertain' as a possibility); None for a kind without words."""
+    'plausible' as what it looks like, 'uncertain' as a possibility); None for a kind without words. No '(see the key
+    moment)': the report shows the episode only when it features it, and nothing links the two (BAR-RMA 40:17, all six
+    such pointers in five matches led nowhere)."""
     tmpl = EPISODE_PROSE.get(kind)
     if tmpl is None:
         return None
     clause = tmpl.format(who=who or f'a {team} player', team=team)
     if 'may have' in clause:                      # the episode's own words are tentative already
         sure = 'clear'
-    return vc.soft(sure, f"{vc.cap(clause)} at {when} (see the key moment).",
-                   f"It looks as if {clause} at {when} (see the key moment).",
-                   f"It may be that {clause} at {when} (see the key moment).")
+    return vc.soft(sure, f"{vc.cap(clause)} at {when}.", f"It looks as if {clause} at {when}.",
+                   f"It may be that {clause} at {when}.")
 
 
 def _num(v):
@@ -385,11 +415,156 @@ def _zone(depth, lateral, length, width):
     return third, channel
 
 
+def _is_stop(r):
+    """A row of the timeline in which the ball was out of play: a stop of the match state, or a quiet spell of a possible
+    stoppage (quiet_timeline)."""
+    return r.get('state') in STOPS or bool(r.get('quiet'))
+
+
+def stopped_playing(d, t0):
+    """When play had stopped, for a stoppage the match state found starting at t0: walking back from t0 (STOP_BACK_S
+    at most) while the players' median speed over a second stayed at STOP_ACT_MS or lower (players standing and
+    walking after a foul in the box, while the match state still read play: PSG v Bayern 15:15, its stop at 15:35),
+    movement above it for less than STOP_PLAY_S not counting as play (amateur 76:02: the stop read at 76:17 from a
+    burst of movement in the wait);
+    t0 itself when they were playing right before it, when nobody was placed, or when no play is seen in that time
+    (players standing throughout: when play stopped is not seen). The walk starts at the last placed sample at or
+    before t0 (a replay can begin at the stop: Canada v Iceland 68:02)."""
+    s1 = d.sample_at(t0)
+    if d.t[s1] > t0 and s1 > 0:
+        s1 -= 1
+    s0 = d.sample_at(t0-STOP_BACK_S)
+    act = {s: activity(d, s) for s in range(max(0, s0-2), s1+1)}
+    while s1 >= s0 and not np.isfinite(act[s1]) and d.t[s1] >= t0-1.0:
+        s1 -= 1
+    best, burst = t0, None                  # burst: the latest sample of the movement being walked through
+    for s in range(s1, s0-1, -1):
+        w = [act[k] for k in range(s-2, min(s1, s+2)+1) if k in act and np.isfinite(act[k])]
+        if len(w) < 2:
+            return t0
+        if float(np.median(w)) > STOP_ACT_MS:
+            burst = s if burst is None else burst
+            if d.t[burst]-d.t[s] >= STOP_PLAY_S-1e-6:
+                return best                 # play seen here: it stopped right after
+            continue
+        burst = None
+        best = min(best, float(d.t[s]))
+    return t0
+
+
+def whistle_spans(d, state):
+    """[(t, t0)]: for each spell of no play of the match state (its rows that are not IN_PLAY, right after a row of
+    play) that a whistle made (a free kick or a penalty kick restarts it, or its FOUL_OR_WHISTLE_STOPPAGE is in it),
+    when play had really stopped (stopped_playing), where that was WHISTLE_EARLY_S or more before the spell began."""
+    rows = sorted((state or {}).get('timeline') or [], key=lambda r: float(r['t0']))
+    calls = [float(e['t']) for e in (state or {}).get('events') or [] if e.get('type') == 'FOUL_OR_WHISTLE_STOPPAGE']
+    out, i = [], 1
+    while i < len(rows):
+        if rows[i].get('state') == 'IN_PLAY' or rows[i-1].get('state') != 'IN_PLAY':
+            i += 1
+            continue
+        j = i
+        while j+1 < len(rows) and rows[j+1].get('state') != 'IN_PLAY':
+            j += 1
+        t0, t1 = float(rows[i]['t0']), float(rows[j]['t1'])
+        if any(str(r.get('why') or '') in WHISTLE_WHY for r in rows[i:j+1]) or any(t0-1.0 <= c <= t1 for c in calls):
+            t = stopped_playing(d, t0)
+            if t <= t0-WHISTLE_EARLY_S:
+                out.append((round(t, 2), t0))
+        i = j+1
+    return out
+
+
+def stop_late_whistles(d, state):
+    """No open play (d.open_play) between the whistle and the stop the match state found (whistle_spans); the spans."""
+    spans = whistle_spans(d, state)
+    op = getattr(d, 'open_play', None)
+    if op is not None:
+        for t, t0 in spans:
+            op[(d.t >= t) & (d.t < t0)] = False
+    return spans
+
+
+def activity(d, s):
+    """The median speed of the outfield players placed at sample s (6 or more), else nan."""
+    r = d.rows(s)
+    p = d.pid[r]
+    ok = (~d.is_keeper[p]) & (d.team_of[p] > 0)
+    sp = np.hypot(d.vx[r], d.vy[r])[ok]
+    sp = sp[np.isfinite(sp)]
+    return float(np.median(sp)) if len(sp) >= 6 else float('nan')
+
+
+def quiet_timeline(data, timeline):
+    """The timeline with each 'possible stoppage' row split where the players stood: a spell of QUIET_MIN_S or more in
+    which their median speed over QUIET_ROLL_S stayed at the quiet level (QUIET_SHARE of the match's median in play, at
+    most STOP_ACT_MS) becomes a row of its own marked quiet (a dead ball, _is_stop); the rest of the row stays as it was.
+    The match state is unsure in those rows; standing players say the ball was dead (corners and free kicks being set
+    up, injuries). Rows of other states are kept as they are."""
+    rows = list(timeline or [])
+    if not rows or not all(hasattr(data, k) for k in ('vx', 'vy', 'rows', 'pid', 'is_keeper', 'team_of', 't')):
+        return rows
+    try:
+        live = []
+        for r in rows:
+            if r.get('state') == 'IN_PLAY':
+                for k in range(data.sample_at(float(r['t0'])), data.sample_at(float(r['t1']))+1, 5):
+                    live.append(activity(data, k))
+        live = [v for v in live if np.isfinite(v)]
+    except (IndexError, KeyError, TypeError, ValueError):
+        return rows
+    if len(live) < 50:
+        return rows
+    level = min(STOP_ACT_MS, QUIET_SHARE*float(np.median(live)))
+    half = QUIET_ROLL_S/2
+    out = []
+    for r in rows:
+        a, b = float(r['t0']), float(r['t1'])
+        if r.get('state') != 'POSSIBLE_STOPPAGE' or b-a < QUIET_MIN_S:
+            out.append(r)
+            continue
+        s0, s1 = data.sample_at(a), data.sample_at(b)
+        ks = [k for k in range(s0, s1+1) if a-1e-6 <= float(data.t[k]) <= b+1e-6]
+        act = {k: activity(data, k) for k in range(max(0, s0-10), min(len(data.t)-1, s1+10)+1)}
+        quiet = []
+        for k in ks:
+            v = [act[j] for j in act if abs(float(data.t[j])-float(data.t[k])) <= half+1e-6 and np.isfinite(act[j])]
+            quiet.append(len(v) >= 3 and float(np.median(v)) <= level)
+        spans, i = [], 0
+        while i < len(ks):
+            if quiet[i]:
+                j = i
+                while j+1 < len(ks) and quiet[j+1]:
+                    j += 1
+                t0, t1 = float(data.t[ks[i]]), float(data.t[ks[j]])
+                if t1-t0 >= QUIET_MIN_S:
+                    spans.append((t0, t1))
+                i = j+1
+            else:
+                i += 1
+        if not spans:
+            out.append(r)
+            continue
+        at, pieces = a, []
+        for t0, t1 in spans:
+            if t0 > at+.05:
+                pieces.append(dict(r, t0=round(at, 3), t1=round(t0, 3)))
+            pieces.append(dict(r, t0=round(t0, 3), t1=round(t1, 3), quiet=True,
+                               why='players standing: the ball looks dead'))
+            at = t1
+        if b > at+.05:
+            pieces.append(dict(r, t0=round(at, 3), t1=round(b, 3)))
+        for p in pieces[1:]:
+            p['split'] = True              # a piece of the row: no new start of no play (_stop_before)
+        out.extend(pieces)
+    return out
+
+
 def _restart_before(timeline, events, t_goal, lookback):
     """(end of the last stop before the goal within lookback, its restart event or None)."""
     best = None
     for r in timeline or []:
-        if r.get('state') in STOPS and t_goal-lookback <= float(r['t1']) <= t_goal-.3:
+        if _is_stop(r) and t_goal-lookback <= float(r['t1']) <= t_goal-.3:
             if best is None or float(r['t1']) > best:
                 best = float(r['t1'])
     if best is None:
@@ -561,6 +736,8 @@ class Goal:
             if self._penalty_spot(stop_end) and self.t_in-stop_end <= 6.0:
                 rtype = 'PENALTY_KICK'
             self.restart = {'t': round(stop_end, 2), 'type': rtype, 'team': rteam}
+            if rev is None and any(r.get('quiet') and abs(float(r['t1'])-stop_end) < .01 for r in self.timeline or []):
+                self.restart['how'] = 'quiet'      # players standing in a stop the match state was unsure of
             if rtype == 'PENALTY_KICK':
                 self.kind = 'penalty'
                 self.restart['how'] = 'ball'
@@ -589,7 +766,7 @@ class Goal:
 
     def _stopped_between(self, a, b):
         """Did the match state stop play anywhere between a and b?"""
-        return any(r.get('state') in STOPS and float(r['t0']) < b and float(r['t1']) > a for r in self.timeline or [])
+        return any(_is_stop(r) and float(r['t0']) < b and float(r['t1']) > a for r in self.timeline or [])
 
     def _through_interruptions(self, rec2):
         """An open-play attack that began with a regain: when the conceding team had the ball just before it for no more
@@ -713,15 +890,19 @@ class Goal:
             # the attack began where the conceding team lost the ball, unless the ball was loose long before it was won
             lost = float(gain['lostAt']) if _num(gain.get('lostAt')) else float(gain['wonAt'])
             won = float(gain['wonAt'])
-            cands.append((lost if 0 <= won-lost <= TURNOVER_GAP_S else won, 'turnover', gain))
+            settled = self._settled(gain)
+            cands.append((settled['wonAt'], 'turnover', settled) if settled else
+                         (lost if 0 <= won-lost <= TURNOVER_GAP_S else won, 'turnover', gain))
         run = self._conceding_run(rec2, end-LOOKBACK_S, end+.01)
         if run is not None and (gain is None or run['t1'] > float(gain['wonAt'])):
             nxt = run['next']
             if nxt is not None:
                 # the conceding team's possession, then the scoring team's: the ball changed hands there
-                cands.append((run['t1'], 'turnover', {'from': self.conceding, 'to': team, 'lostAt': run['t1'], 'wonAt': nxt['t0'],
-                                                      'lostBy': run['who'], 'lostByLabel': run['label'], 'wonBy': nxt['who'],
-                                                      'wonByLabel': nxt['label'], 'confidence': 'estimated', 'implied': True}))
+                implied = {'from': self.conceding, 'to': team, 'lostAt': run['t1'], 'wonAt': nxt['t0'], 'lostBy': run['who'],
+                           'lostByLabel': run['label'], 'wonBy': nxt['who'], 'wonByLabel': nxt['label'],
+                           'confidence': 'estimated', 'implied': True}
+                settled = self._settled(implied)
+                cands.append((settled['wonAt'], 'turnover', settled) if settled else (run['t1'], 'turnover', implied))
             else:
                 # possession v2 named the conceding team on the ball after the scoring team's last gain: the attack
                 # began when it lost control (how and to whom is not decoded)
@@ -736,9 +917,40 @@ class Goal:
             return start, 'possession', None, stop_end, rev, bool(start < end-LOOKBACK_S)
         return max(end-LOOKBACK_S, float(self.data.t[0])), 'sustained', None, stop_end, rev, False
 
+    def _settled(self, gain):
+        """The gain moved to where the scoring team first had the ball when the ball travelled LONG_BALL_M or more from
+        where it was lost (a long kick, a clearance, a header away): possession v2's first carrier of the scoring team
+        within WIN_SETTLE_S after the change, the ball placed there (Bosnia 30:30, Qatar's keeper kicking long from his
+        six-yard box: Bosnia won it at the far touchline near halfway at 30:34; 38:37, a clearance collected 24 m out, read
+        as won 2 m from goal). A copy of the gain with 'wonAt' there and 'settled', or None (the first carrier near the
+        place of the loss, none in time, or nothing placed)."""
+        d = self.data
+        carrier = getattr(d, 'possCarrier', None)
+        if carrier is None or not _num(gain.get('wonAt')):
+            return None
+        won = float(gain['wonAt'])
+        lost = float(gain['lostAt']) if _num(gain.get('lostAt')) else won
+        s_lost = self._ball_near(lost, .5)
+        if s_lost is None:
+            return None
+        code = 1 if self.team == 'A' else 2
+        for s in range(d.sample_at(won), min(len(d.t)-1, d.sample_at(won+WIN_SETTLE_S))+1):
+            c = int(carrier[s])
+            if c < 0 or int(d.team_of[c]) != code or not d.calibrated[s] or not np.all(np.isfinite(d.ball[s, :2])):
+                continue
+            if math.hypot(float(d.ball[s, 0]-d.ball[s_lost, 0]), float(d.ball[s, 1]-d.ball[s_lost, 1])) < LONG_BALL_M:
+                return None
+            p = d.people[c]
+            out = dict(gain, wonAt=round(float(d.t[s]), 2), settled=True)
+            if out.get('wonBy') is None:
+                out['wonBy'], out['wonByLabel'] = p.get('id'), p.get('display') or None
+            return out
+        return None
+
     def own_spell(self, end):
         """(t0, t1) of the scoring team's possession that runs up to `end` (possession v2), its runs joined over gaps of
-        JOIN_GAP_S or less in which nobody is named; any run of the other team or a stoppage ends it. None without one."""
+        JOIN_GAP_S or less in which nobody is named and over possible stoppages of POSSIBLE_CROSS_S or less; any run of the
+        other team or a stoppage ends it. None without one."""
         p = _possession(self.rec2)
         if p is None:
             return None
@@ -752,14 +964,18 @@ class Goal:
         i = max(mine)
         lo, hi = float(t0[i]), min(float(t1[i]), end)
         j = i-1
-        gap = 0.0
+        gap = maybe = 0.0
         while j >= 0:
             c = int(st[j])
             if c == code:
-                lo, gap = float(t0[j]), 0.0
+                lo, gap, maybe = float(t0[j]), 0.0, 0.0
             elif c in NAMED_GAPS:
                 gap += float(t1[j]-t0[j])
                 if gap > JOIN_GAP_S:
+                    break
+            elif c == POSSIBLE_STOP:
+                maybe += float(t1[j]-t0[j])
+                if maybe > POSSIBLE_CROSS_S:
                     break
             else:
                 break
@@ -853,21 +1069,46 @@ class Goal:
 
     def _penalty_foul(self, rec2, timeline, before):
         """The play that won a penalty: when play stopped for it (_stop_before: the start of the last spell of no play of
-        FOUL_STOP_MIN_S or more ending at most FOUL_STOP_GAP_S before `before`, the players' layout or the restart),
-        named by the scoring team's last loss of the ball to the conceding team in the FOUL_NEAR_S before that when there
-        is one; without such a stoppage the last loss in the FOUL_LOOK_S before `before` (_foul). On the amateur match the
-        last loss came 85 s before play stopped for the penalty (74:06 against 75:31.3; audit COA-12)."""
+        FOUL_STOP_MIN_S or more ending at most FOUL_STOP_GAP_S before `before`, the players' layout or the restart; then
+        _stopped_playing: earlier when the players had already stopped playing), named by the scoring team's last loss of
+        the ball to the conceding team in the FOUL_NEAR_S before that when there is one; without such a stoppage the last
+        loss in the FOUL_LOOK_S before `before` (_foul). On the amateur match the last loss came 85 s before play stopped
+        for the penalty (74:06 against 75:31.3; audit COA-12). Where the ball was when play stopped is its last sighting
+        before the stop (after it, a 'ball' can be a spare ball by the touchline or the penalty mark: PSG v Bayern)."""
         t0 = self._stop_before(timeline, before)
         if t0 is None:
             return self._foul(rec2, before)
+        t0 = self._stopped_playing(t0)
         named = self._foul(rec2, t0+.5, look=FOUL_NEAR_S+.5)
         if named is not None:
             return named
         out = {'t': round(t0, 2), 'who': None, 'label': None, 'how': 'stoppage'}
-        s = self._ball_near(t0, 1.0)
+        s = self._ball_before(t0-STOP_BALL_BEFORE_S, STOP_BALL_S)
+        if s is None:
+            s = self._ball_near(t0, 1.0)
         if s is not None:
             out['ball'] = self._ball_place(s)
         return out
+
+    def _activity(self, s):
+        """The median speed of the outfield players placed at sample s (6 or more), else nan."""
+        return activity(self.data, s)
+
+    def _stopped_playing(self, t0):
+        """When play had stopped before the match state's stoppage at t0 (stopped_playing)."""
+        return stopped_playing(self.data, t0)
+
+    def _ball_before(self, t, within):
+        """The last calibrated sample with the ball seen (ballState 1) on the pitch (STOP_BALL_OFF_M outside its lines at
+        most) at or before t, within `within` seconds, or None."""
+        d = self.data
+        lo, hx, hy = -STOP_BALL_OFF_M, float(d.length)+STOP_BALL_OFF_M, float(d.width)+STOP_BALL_OFF_M
+        for s in range(min(len(d.t)-1, d.sample_at(t)), max(-1, d.sample_at(t-within)-1), -1):
+            b = d.ball[s]
+            if (d.t[s] <= t+1e-6 and int(d.ballState[s]) == 1 and d.calibrated[s] and np.all(np.isfinite(b))
+                    and lo <= b[0] <= hx and lo <= b[1] <= hy):
+                return s
+        return None
 
     @staticmethod
     def _stop_before(timeline, t):
@@ -875,21 +1116,27 @@ class Goal:
         before t and ended no more than FOUL_STOP_GAP_S before it, FOUL_STOP_MIN_S long or more; reaching back at most
         FOUL_STOP_MAX_S, to the start of its first row within that (CAN-ISL 69:40: a 'possible stoppage' row from 65:11
         over open play, then replays from 68:02, play stopped at about 67:53); None without one. A short IN_PLAY spell
-        while the players line up (amateur 76:18-76:32) ends the spell before it, which still counts."""
-        spells, cur = [], None
+        while the players line up (amateur 76:18-76:32) ends the spell before it, which still counts; 'play' shorter than
+        FOUL_BLIP_S between two rows of no play does not."""
+        spells, cur, blip = [], None, None
         for r in sorted(timeline or [], key=lambda r: float(r['t0'])):
             a, b = float(r['t0']), float(r['t1'])
             if a >= t:
                 break
             if r.get('state') == 'IN_PLAY':
-                cur = None
+                if cur is not None:              # play shorter than FOUL_BLIP_S between two rows of no play: not play
+                    blip = (blip[0] if blip else a, b)
+                    if blip[1]-blip[0] >= FOUL_BLIP_S:
+                        cur, blip = None, None
                 continue
-            if cur is not None and a <= cur['t1']+.5:
+            if cur is not None and a <= (blip[1] if blip else cur['t1'])+.5:
                 cur['t1'] = max(cur['t1'], b)
-                cur['starts'].append(a)
+                if not r.get('split'):         # a piece of a split row (quiet_timeline) starts nothing
+                    cur['starts'].append(a)
             else:
                 cur = {'t1': b, 'starts': [a]}
                 spells.append(cur)
+            blip = None
         for sp in reversed(spells):
             if sp['t1'] < t-FOUL_STOP_GAP_S:
                 continue
@@ -989,10 +1236,11 @@ class Goal:
             self.facts['goalSideStart'] = g0
         if g5 and end-self.start > RECOVER_S+1:
             self.facts['goalSideLater'] = g5
-        # pressure on the ball over the build-up
+        # pressure on the ball over the build-up (after a set piece's kick: nobody may stand near the ball before it)
         dists = []
+        live = self.restart['t']+SET_PIECE_LIVE_S if self.kind == 'set_piece' and self.restart else -np.inf
         for s in ss:
-            if not np.isfinite(d.ball[s, 0]):
+            if not np.isfinite(d.ball[s, 0]) or float(d.t[s]) < live:
                 continue
             rows, _ = self._rows(s, opp)
             if len(rows):
@@ -1093,7 +1341,8 @@ class Goal:
             g = self.gain
             self.facts['gain'] = {'lostAt': g.get('lostAt'), 'wonAt': g.get('wonAt'), 'lostBy': g.get('lostByLabel'),
                                   'lostById': g.get('lostBy'), 'wonBy': g.get('wonByLabel'), 'wonById': g.get('wonBy'),
-                                  'confidence': g.get('confidence'), 'implied': bool(g.get('implied'))}
+                                  'confidence': g.get('confidence'), 'implied': bool(g.get('implied')),
+                                  'longBall': bool(g.get('settled'))}
 
     def _box(self, s):
         """Attackers and defenders in and around the penalty area the goal was scored in, at sample s."""
@@ -1275,9 +1524,11 @@ class Goal:
             return self._words(scored), self._words(conceded)
         if self.kind == 'set_piece':
             w = RESTART_WORDS.get(self.restart['type'], 'restart')
-            det = f"Goal {secs_:.0f} s after the {w} at {clock(self.restart['t'])}."
-            scored.append((f'Scored {secs(secs_)} after {_a(w)}.', self.restart['t'], 'match state', 'fairly sure', det))
-            conceded.append((f'Conceded {secs(secs_)} after defending {_a(w)}.', self.restart['t'], 'match state', 'fairly sure', det))
+            src = 'tracking' if self.restart.get('how') == 'frames' else 'match state'
+            det = (f"Goal {secs_:.0f} s after the {w} at {clock(self.restart['t'])}"
+                   + (" (seen on the frames: the match state missed the stop)." if src == 'tracking' else '.'))
+            scored.append((f'Scored {secs(secs_)} after {_a(w)}.', self.restart['t'], src, 'fairly sure', det))
+            conceded.append((f'Conceded {secs(secs_)} after defending {_a(w)}.', self.restart['t'], src, 'fairly sure', det))
         elif self.start_kind == 'turnover' and 'gain' in f:
             z = f.get('startZone')
             g = f['gain']
@@ -1285,10 +1536,12 @@ class Goal:
             thirds = {'own third': 'its own third', 'middle third': 'the middle third', 'attacking third': 'the attacking third'}
             zone = f" in {thirds[z['third']]} ({z['channel']}), about {z['fromGoalM']:.0f} m from goal" if z else ''
             c = self.counter
+            long_ball = bool(g.get('longBall'))
             if c:
                 # a counter-attack (counter.py): the attack named for what it was, the regain and its speed told
                 sp = c.get('afterSetPiece')
-                after = f" after defending {on}'s {ct.SET_PIECE_WORDS[sp]}" if sp in ct.SET_PIECE_WORDS else ''
+                after = (f" after defending {on}'s {ct.SET_PIECE_WORDS[sp]}" if sp in ct.SET_PIECE_WORDS else
+                         f" after {on}'s long ball or clearance" if long_ball else '')
                 lead = COUNTER_LEAD[c['kind']][0]
                 pace = f"and scored {secs(secs_, about=True)} later, before {on} could get back into shape" \
                     if c['kind'] == 'counter_attack' else f"and scored {secs(secs_, about=True)} later"
@@ -1299,8 +1552,9 @@ class Goal:
                                + (f"; {len(c['interruptions'])} brief spell of {on} on the ball won straight back"
                                   if c.get('interruptions') else '') + ' (possession estimate, ball tracking).'))
             else:
-                scored.append((f'Won the ball{where} and scored {secs(secs_, about=True)} later.', start_t, 'possession estimate',
-                               'estimated', f"Won the ball{zone}; the goal {secs_:.0f} s later (possession estimate)."))
+                after = f" after {on}'s long ball or clearance" if long_ball else ''
+                scored.append((f'Won the ball{where}{after} and scored {secs(secs_, about=True)} later.', start_t,
+                               'possession estimate', 'estimated', f"Won the ball{zone}; the goal {secs_:.0f} s later (possession estimate)."))
             lost_where, lost_zone = '', ''
             if z:
                 # the same place in the conceding team's own direction: its third and its left or right
@@ -1310,6 +1564,8 @@ class Goal:
                 lost_zone = f" in {own} ({channel}), about {z['fromGoalM']:.0f} m from its own goal"
             r = self._ref(names, g.get('lostById'), g.get('lostBy'), g['lostAt'] if _num(g.get('lostAt')) else g.get('wonAt'))
             lost_by = f"; {EST}, {mentions(names, self.data, start_t)(r)} had it last" if informative(r) else ''
+            if long_ball:
+                lost_by = ' after a long ball or clearance'      # who kicked it is not where it was lost
             if c:
                 sp = c.get('afterSetPiece')
                 after = f", just after their own {ct.SET_PIECE_WORDS[sp]}" if sp in ct.SET_PIECE_WORDS else ''
@@ -1318,6 +1574,10 @@ class Goal:
                                  f"{secs(secs_, about=True)} later.",
                                  g['lostAt'] if _num(g.get('lostAt')) else g['wonAt'], 'possession estimate', 'estimated',
                                  f"Lost the ball{lost_zone}; {tn} scored {c['seconds']:.0f} s after winning it (possession estimate)."))
+            elif long_ball:
+                conceded.append((f'Lost the ball{lost_where}{lost_by}, {secs(secs_, about=True)} before the goal.',
+                                 g['lostAt'] if _num(g.get('lostAt')) else g['wonAt'], 'possession estimate', 'estimated',
+                                 f"Lost the ball{lost_zone} {secs_:.0f} s before the goal (possession estimate)."))
             else:
                 conceded.append((f'Lost the ball{lost_where} {secs(secs_, about=True)} before the goal{lost_by}.',
                                  g['lostAt'] if _num(g.get('lostAt')) else g['wonAt'], 'possession estimate', 'estimated',
@@ -1349,11 +1609,15 @@ class Goal:
         elif self.start_kind == 'restart' and self.restart:
             w = RESTART_WORDS.get(self.restart['type'], 'restart')
             by = self.restart.get('team')
-            det = f"Goal {secs_:.0f} s after the {w} at {clock(self.restart['t'])}."
+            src = 'tracking' if self.restart.get('how') in ('frames', 'quiet') else 'match state'
+            det = (f"Goal {secs_:.0f} s after the {w} at {clock(self.restart['t'])}"
+                   + (" (seen on the frames: the match state missed the stop)." if self.restart.get('how') == 'frames' else
+                      " (the players stood still before it: the match state was unsure of the stop)."
+                      if self.restart.get('how') == 'quiet' else '.'))
             if by == self.team:
-                scored.append((f"The goal came {secs(secs_)} after {tn}'s own {w}.", self.restart['t'], 'match state',
+                scored.append((f"The goal came {secs(secs_)} after {tn}'s own {w}.", self.restart['t'], src,
                                'fairly sure', det))
-                conceded.append((f'Conceded {secs(secs_)} after an opposition {w}.', self.restart['t'], 'match state',
+                conceded.append((f'Conceded {secs(secs_)} after an opposition {w}.', self.restart['t'], src,
                                  'fairly sure', det))
             elif by == self.conceding:
                 scored.append((f'The goal came {secs(secs_)} after an opposition {w}: {tn} won the ball after it.',
@@ -1480,6 +1744,69 @@ class Goal:
                  'detail': x[4] if len(x) > 4 else ''} for x in items]
 
     def record(self, names, clock, band='intermediate', level=None):
+        out = self._record(names, clock, band, level)
+        if self._from_restart(out.get('review')) or self._from_win(out.get('review')):
+            out = self._record(names, clock, band, level)
+        return out
+
+    def _from_win(self, rv):
+        """The goal review saw on the frames the scoring team win the ball that started the attack (goal_review
+        'wonCreation'), WIN_LATER_S or more after a start that saw no win: only the conceding team losing control, or the
+        scoring team on the ball (amateur 16:41: 'about 35 seconds after Team A lost control at 16:05; how Team B won it is
+        not clear'; on the frames, a tackle at the halfway line at 16:33 and a 45 m run with the ball). The attack starts at
+        that win, its gain the frames' and the counter checked again; True when it changed (record() is then made again)."""
+        won = (rv or {}).get('wonCreation') or {}
+        if (self.team is None or self.kind not in ('open_play', 'counter_attack', 'high_turnover') or self.start is None
+                or self.start_kind not in ('loss', 'possession', 'sustained') or won.get('team') != self.team
+                or not _num(won.get('t'))):
+            return False
+        t = float(won['t'])
+        if not self.start+WIN_LATER_S <= t < self.t_in:
+            return False
+        d = self.data
+
+        def label(pid):
+            return d.people[d.index_of[pid]].get('display') if pid in d.index_of else None
+        self.gain = {'lostAt': t, 'wonAt': t, 'lostBy': won.get('from'), 'lostByLabel': label(won.get('from')),
+                     'wonBy': won.get('by'), 'wonByLabel': label(won.get('by')), 'confidence': 'frames', 'implied': False}
+        self.kind, self.start, self.start_kind, self.counter, self.extended = 'open_play', t, 'turnover', None, False
+        self.interruptions = []
+        self.facts, self.notes = {}, []
+        self._measure(self.eps_all, self.rec2)
+        self._counter(self.rec2)
+        return True
+
+    def _from_restart(self, rv):
+        """The goal review read on the frames that this goal's attack began with the scoring team's own restart, a corner
+        or a free kick (the ball still at its spot, then played) or a throw-in (the ball in the thrower's hands), where
+        the match state saw no stop and the goal was told as open play or a counter from a ball won (PSG v Bayern 32:34:
+        players walking into the box for a corner were read as play, and the card said 'open play' and 'won the ball'
+        20 s before; 85:49, a free kick; 76:58, a throw-in read as Bayern losing the ball, the card said 'counter-attack'):
+        the attack starts at that restart (a set piece when the goal came within SET_PIECE_S of it, as in _locate), its
+        gain and counter dropped and its build-up measured again from it. True when it changed (record() is then made
+        again, the breakdown and the review with it)."""
+        made = (rv or {}).get('restartCreation') or {}
+        unknown = (self.start_kind == 'restart' and (self.restart or {}).get('type') == 'UNKNOWN_RESTART'
+                   and _num(made.get('t')) and abs(float(made['t'])-float(self.restart['t'])) <= RESTART_NEAR_S)
+        if (self.team is None or self.kind not in ('open_play', 'counter_attack', 'high_turnover', 'direct_set_piece')
+                or (self.kind == 'direct_set_piece' and not unknown)
+                or (self.start_kind == 'restart' and not unknown)
+                or made.get('team') != self.team or made.get('how') not in ('set_piece', 'throw_in') or not _num(made.get('t'))):
+            return False
+        t = float(made['t'])
+        if not t < self.t_in:
+            return False
+        rtype = 'THROW_IN' if made['how'] == 'throw_in' else 'CORNER_KICK' if made.get('corner') else 'FREE_KICK'
+        self.kind = 'set_piece' if self.t_in-t <= SET_PIECE_S else 'open_play'
+        self.restart = {'t': round(t, 2), 'type': rtype, 'team': self.team, 'how': 'frames'}
+        self.start, self.start_kind, self.gain, self.counter, self.extended = t, 'restart', None, None, False
+        self.foul = None                   # a direct set piece of an unknown restart's foul: not the frames' restart's
+        self.interruptions = []
+        self.facts, self.notes = {}, []
+        self._measure(self.eps_all, self.rec2)
+        return True
+
+    def _record(self, names, clock, band='intermediate', level=None):
         scored, conceded = self.text(names, clock)
         lead = max(float(self.data.t[0]), (self.start if self.start is not None else self.t)-3.0)
         out = {'id': f"goal-{self.t:.1f}", 't': round(self.t, 2), 'tEstimated': round(self.t_in, 2), 'team': self.team,
@@ -1529,7 +1856,10 @@ def signature(state):
 def analyse(data, engine, eps_all, state, rec2):
     """Every goal of the match state analysed: [Goal]."""
     timeline, events = (state or {}).get('timeline') or [], (state or {}).get('events') or []
-    return [Goal(data, engine, eps_all, rec2, e, timeline, events) for e in goal_events(state)]
+    goals = goal_events(state)
+    if goals:
+        timeline = quiet_timeline(data, timeline)
+    return [Goal(data, engine, eps_all, rec2, e, timeline, events) for e in goals]
 
 
 def for_team(goals, team, names, clock, band='intermediate', level=None):

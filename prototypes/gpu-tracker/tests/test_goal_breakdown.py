@@ -27,6 +27,7 @@ Run:  python -m unittest test_goal_breakdown        (from this directory)
 """
 import os
 import sys
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -456,6 +457,26 @@ class PenaltyTests(unittest.TestCase):
         found = vc.audit(prose(b))
         self.assertEqual((found['labels'], found['measures'], found['robotic']), ([], [], []))
 
+
+
+class OneOnTheBallTests(unittest.TestCase):
+    """Story._held: one player named on the ball through a phase 'was on it' only when the estimate had them on it for
+    ON_IT_SHARE of the phase (Bosnia 98:54-98:58: 'Player 7 was on it', several players touching it on the video)."""
+
+    def story(self):
+        st = gs.Story.__new__(gs.Story)
+        st.team = 'B'
+        st.g = types.SimpleNamespace(rec2={'timeline': {
+            't0': [10.0, 13.0, 14.0], 't1': [13.0, 14.0, 15.0], 'state': [1, 3, 1], 'designation': [1, 0, 1],
+            'possessor': [0, -1, 1], 'people': [{'id': 'B-P007'}, {'id': 'B-P004'}]}})
+        return st
+
+    def test_the_share_of_the_phase_they_held_it(self):
+        st = self.story()
+        self.assertEqual(st._held('B-P007', 10.0, 14.0), 3.0)
+        self.assertGreaterEqual(st._held('B-P007', 10.0, 14.0), gs.ON_IT_SHARE*4.0, 'on it for most of 10-14')
+        self.assertLess(st._held('B-P007', 10.0, 16.0), gs.ON_IT_SHARE*6.0, 'not for most of 10-16')
+        self.assertEqual(st._held('B-P004', 10.0, 16.0), 1.0)
 
 if __name__ == '__main__':
     unittest.main()

@@ -976,6 +976,9 @@ function build(id, snaps, clip, A) {
     if ($('tsTeam').options.length) { $('tsTeam').value = $('tsTeam').options[0].value; $('tsTeam').options[0].defaultSelected = true; }
   }
   if (!shapeTeams.length) hideAll(document, '#analyticsPanel .an-cats button[data-cat="team"]');
+  // the app's Match stats board (matchstats.js, Dec 8) asks the live server: a page captured since then carries its tab
+  // and its dashboard, which this prototype does not run
+  hideAll(document, '#analyticsPanel .an-cats button[data-cat="stats"], #msDash');
   const analytics = Analytics.create({canvas: $('analyticsCanvas'), notice: $('analyticsNotice'), status: $('anStatus'), legend: $('anLegend'), video: anClock,
     board: tactical, api: staticApi, colourInputs: [$('teamAColour'), $('teamBColour')], insights: $('anInsights'),
     // the snapshot was taken from a full match, with the app's two-halves map shown in place of the board's canvas: the

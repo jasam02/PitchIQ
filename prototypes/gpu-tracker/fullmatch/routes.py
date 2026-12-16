@@ -2,6 +2,8 @@
 
     GET  /api/match                  the open video's matches, the one being processed, the resumable one, the computer
     POST /api/match/plan             what a full match would be: periods, segments, workers, estimated time, disk, calibration
+                                     ({start, end, halftime, hydration: up to 2 [start, end] breaks inside the halves,
+                                     processed but left out of the analysis (fullmatch/halftime.py), workers, settings})
     POST /api/match/kits/find        {start, end, halftime, settings}: the match's kits (fullmatch/kits.py), on a thread,
                                      into runs/<video>/kits.json; GET /api/match/kits: where that is
     POST /api/match/kits/choice      {use?, swap?}: use them for every segment of the next match / swap A and B
@@ -12,7 +14,8 @@
     GET  /api/match/status           progress, ETA, workers, resources of the match being processed (or the last one)
     GET  /api/match/intel            the match's state timeline, events, masks and halftime (fullmatch/intel.py)
     POST /api/match/intel/build      make them (the match data once, about a minute; then seconds), on a thread
-    POST /api/match/halftime         {match, mode, firstHalfEnd, secondHalfStart, teamAFirstHalf}: the coach's halftime
+    POST /api/match/halftime         {match, mode, firstHalfEnd, secondHalfStart, teamAFirstHalf, hydration?}: the coach's
+                                     halftime and hydration breaks
     POST /api/match/halftime/reset   back to the plan's break and the inferred direction
     POST /api/match/event            {match, kind: confirm|retype|move|remove|add|state, ...}: an event correction
     POST /api/match/event/remove     {match, cid}: undo one
@@ -155,6 +158,8 @@ def register(app, context):
             raise ValueError('Upload or open a video first.')
         meta = v.meta
         periods = parse_periods(body, meta)
+        from . import halftime as ht
+        hydration = ht.clean_hydration(body.get('hydration'), periods)   # processed as usual, left out of the analysis
         segment_s = float(body.get('segmentSeconds', planning.SEGMENT_S))
         pad_s = float(body.get('padSeconds', planning.PAD_S))
         if not 30 <= segment_s <= planning.SEGMENT_S or not 0 <= pad_s <= 15:
@@ -176,6 +181,7 @@ def register(app, context):
         needed, free = system.disk_needed(frames, len(segments)), system.disk_free(v.directory)
         owned = sum(s.own1-s.own0 for s in segments)
         plan_out = {'periods': [{'start': a, 'end': b, 'name': mf.period_name(i, len(periods))} for i, (a, b) in enumerate(periods)],
+                    'hydration': hydration,
                     'segments': len(segments), 'segmentSeconds': segment_s, 'padSeconds': pad_s,
                     'matchSeconds': round(owned/meta['fps'], 1), 'processedSeconds': round(frames/meta['fps'], 1),
                     'workers': workers, 'system': snap,
@@ -640,6 +646,215 @@ def register(app, context):
                             out['review'] = g['review']
         return coaching_text(store, out)
 
+    # ---------- the match report (soccer/matchreport): a 3-4 page PDF coaching report of one team ----------
+    report_builds = {}             # (match id, team) -> {'state', 'progress', 'started', 'error', 'stamp'}
+    report_lock = threading.Lock()
+
+    def report_team(args):
+        team = args.get('team', 'A')
+        if team not in ('A', 'B'):
+            raise ValueError('team must be A or B')
+        return team
+
+    def report_score(folder):
+        """The report's score input: printed only when the coach confirmed it."""
+        from soccer.matchreport import build as mb
+        s = mb.load_score(folder)
+        return {'confirmed': True, 'A': s['A'], 'B': s['B']} if s else {'confirmed': False}
+
+    def report_step(name, detail=None):
+        from soccer.matchreport import build as mb
+        steps = list(mb.STEPS)
+        return {'stage': name, 'step': steps.index(name)+1 if name in steps else 0, 'steps': steps, 'detail': detail}
+
+    def report_answer(v, folder, mc, team):
+        """The team's match report for the page: ready (made from the analysis as it is now: its file name, pages and
+        summary), stale (made before the analysis, the coaching settings or the score changed), building (progress),
+        error or missing; with the score the match state found (to confirm) and the one the coach confirmed."""
+        from soccer.matchreport import build as mb, figures as fg
+        profile = moments_profile(v, folder, mc, team)
+        stamp = mb.analysis_stamp(folder, team, profile, report_score(folder))
+        with report_lock:
+            build = dict(report_builds.get((folder.name, team)) or {})
+            busy = any(b.get('state') == 'building' for k, b in report_builds.items() if k != (folder.name, team))
+        held = mb.current(folder, team)
+        snap = intel_answer(folder)
+        goals = fg.goals_of(snap) if snap.get('state') == 'ready' else None
+        out = {'team': team, 'teams': moments_teams(folder), 'profile': profile, 'busy': busy,
+               'score': {'confirmed': mb.load_score(folder),
+                         'detected': None if goals is None else {t: sum(1 for g in goals if g['team'] == t) for t in ('A', 'B')}}}
+        if held is not None:
+            info = held.get('info') or {}
+            labels = {t: x['label'] for t, x in out['teams'].items()}
+            out['report'] = {'file': mb.filename(labels, team, folder.name), 'pages': info.get('pages'),
+                             'created': held.get('created'), 'wentWell': info.get('wentWell') or [],
+                             'priorities': info.get('priorities') or [], 'findings': len(info.get('findings') or []),
+                             'problems': info.get('problems') or []}
+        if build.get('state') == 'building':
+            progress = dict(build.get('progress') or {})
+            if isinstance(build.get('started'), (int, float)):
+                progress['elapsed'] = round(max(0.0, time.time()-build['started']), 1)
+            return out | {'state': 'building', 'progress': progress}
+        if held is not None and held.get('stamp') == stamp:
+            return out | {'state': 'ready'}
+        if build.get('state') == 'error' and build.get('stamp') == stamp:
+            return out | {'state': 'error', 'error': build.get('error')}
+        return out | {'state': 'stale' if held is not None else 'missing'}
+
+    def report_inputs(v, folder, mc, store, team, told):
+        """(inputs, match data) of the team's report: the same JSON the page's own answers give (the key moments with
+        the coach's goal-review corrections, the match state, possession, attacking play, both teams' observed shapes),
+        each layer made first when it is missing, as its own tab would make it (waiting for a build already running)."""
+        from soccer.matchreport import build as mb
+        from soccer.moments import data as md, goal_review, report as moments
+
+        def plain(x):
+            return json.loads(app.json.dumps(x))
+
+        def settle(builds, key):
+            while True:
+                with lock:
+                    if (builds.get(key) or {}).get('state') != 'building':
+                        return
+                time.sleep(2.0)
+
+        first = mb.STEPS[0]
+        profile = moments_profile(v, folder, mc, team)
+        report = moments.cached(folder, team, profile)
+        if report is None:
+            told(first, 'Finding the key moments first (a minute or two)')
+            mkey = (folder.name, team)
+            while True:                       # one key-moments build at a time (moments_build's rule)
+                with moments_lock:
+                    if not any(b.get('state') == 'building' for b in moments_builds.values()):
+                        moments_builds[mkey] = {'state': 'building', 'progress': moments_step('starting'), 'started': time.time()}
+                        break
+                time.sleep(2.0)
+
+            def moments_told(progress):
+                with moments_lock:
+                    if (moments_builds.get(mkey) or {}).get('state') == 'building':
+                        moments_builds[mkey]['progress'] = progress
+            try:
+                report = moments.cached(folder, team, profile)       # a build of the page's may have made it meanwhile
+                if report is None:
+                    moments.build(folder, team, profile,
+                                  progress=lambda i, n: moments_told(moments_step(moments.STAGES[0], done=i, of=n)),
+                                  stage=lambda name: moments_told(moments_step(name)))
+                    report = moments.cached(folder, team, profile)
+                with moments_lock:
+                    moments_builds[mkey] = {'state': 'ready'}
+            except Exception as error:   # noqa: BLE001 - told to the key-moments view too, then raised
+                with moments_lock:
+                    moments_builds[mkey] = {'state': 'error', 'error': f'The key-moments report could not be built: {error}'}
+                raise
+            if report is None:
+                raise RuntimeError('the key moments could not be read after they were found')
+        report = json.loads(store.json_text(goal_review.with_corrections(report, folder)))
+        told(first, 'Reading the match state, possession and attacking play')
+        layers = {}
+        for name, builds, answer, start in (('intel', intel_builds, intel_answer, start_intel),
+                                            ('possession', possession2_builds, possession2_answer, start_possession2),
+                                            ('attacking', attacking_builds, attacking_answer, start_attacking)):
+            settle(builds, str(folder))
+            got = answer(folder)
+            if got.get('state') in ('missing', 'needs-state'):
+                start(v, folder)
+                settle(builds, str(folder))
+                got = answer(folder)
+            layers[name] = plain(got)
+        told(first, 'Reading both teams\' shapes')
+        shape = {}
+        for t in ('A', 'B'):
+            try:
+                shape[t] = plain(match_shape(folder.name).report(t))
+            except LookupError:
+                pass                          # the report leaves the shapes out and says so
+        data = md.match_data(folder)
+        inputs = {'team': team, 'profile': plain(profile), 'teams': plain(moments_teams(folder)), 'report': report,
+                  'possession': layers['possession'], 'attacking': layers['attacking'], 'shape': shape,
+                  'intel': layers['intel'], 'score': report_score(folder),
+                  'video': {'path': str(v.source), 'fps': float(data.fps) if data is not None else v.meta.get('fps')}}
+        return inputs, data
+
+    def start_report(v, folder, mc, store, team):
+        """Make the team's report on a thread (one report at a time); False when another one is being made."""
+        from soccer.matchreport import build as mb
+        key = (folder.name, team)
+        with report_lock:
+            if any(b.get('state') == 'building' for b in report_builds.values()):
+                return False
+            report_builds[key] = {'state': 'building', 'started': time.time(), 'progress': report_step(mb.STEPS[0])}
+
+        def told(name, detail=None):
+            with report_lock:
+                if (report_builds.get(key) or {}).get('state') == 'building':
+                    report_builds[key]['progress'] = report_step(name, detail)
+
+        def work():
+            stamp = None
+            try:
+                inputs, data = report_inputs(v, folder, mc, store, team, told)
+                stamp = mb.analysis_stamp(folder, team, inputs['profile'], inputs['score'])
+                made = time.strftime('%d %b %Y')
+                key_ = mb.cache_key(inputs)
+                if mb.cached(folder, team, key_) is None:   # unchanged inputs (only other files moved) keep the stored PDF
+                    pdf, info = mb.make(inputs, data=data, created=made, stage=lambda name: told(name))
+                    mb.store(folder, team, key_, pdf, info)
+                mb.mark(folder, team, key_, stamp, created=made)
+                with report_lock:
+                    report_builds[key] = {'state': 'ready'}
+            except Exception as error:   # noqa: BLE001 - reported to the page
+                import traceback
+                traceback.print_exc()
+                if stamp is None:
+                    try:
+                        stamp = mb.analysis_stamp(folder, team, moments_profile(v, folder, mc, team), report_score(folder))
+                    except Exception:   # noqa: BLE001
+                        stamp = None
+                with report_lock:
+                    report_builds[key] = {'state': 'error', 'stamp': stamp,
+                                          'error': f'The match report could not be made: {error}'}
+        threading.Thread(target=work, name='match-report', daemon=True).start()
+        return True
+
+    def match_report_get(v, folder, mc, store):
+        """GET /api/coaching/match-report?match=&team=[&auto=1]: the team's PDF match report (report_answer); with auto=1
+        a missing or stale report starts being made, so the report follows the analysis without a click (the page asks
+        so when it shows the coaching report). A failed build is not retried here until the analysis changes."""
+        team = report_team(request.args)
+        out = report_answer(v, folder, mc, team)
+        if request.args.get('auto') == '1' and out['state'] in ('missing', 'stale') and start_report(v, folder, mc, store, team):
+            out = report_answer(v, folder, mc, team)
+        return coaching_text(store, out)
+
+    def match_report_build(v, folder, mc, store):
+        """POST /api/coaching/match-report/build?match= {team, score?}: make the team's report (on a background thread,
+        one at a time) unless it is ready; score {A, B} keeps the final score as the coach confirmed it (the report prints
+        it), null forgets it (the report prints none)."""
+        from soccer.matchreport import build as mb
+        body = request.get_json(silent=True)
+        body = body if isinstance(body, dict) else {}
+        team = report_team(body)
+        if 'score' in body:
+            mb.save_score(folder, body['score'])
+        out = report_answer(v, folder, mc, team)
+        if out['state'] != 'ready' and start_report(v, folder, mc, store, team):
+            out = report_answer(v, folder, mc, team)
+        return coaching_text(store, out)
+
+    def match_report_file(v, folder, mc, store):
+        """GET /api/coaching/match-report/file?match=&team=: the team's stored PDF, as a download."""
+        from soccer.matchreport import build as mb
+        team = report_team(request.args)
+        held = mb.current(folder, team)
+        if held is None:
+            return jsonify(error='The match report has not been made yet.'), 404
+        from flask import send_file
+        labels = {t: x['label'] for t, x in moments_teams(folder).items()}
+        return send_file(mb.cached(folder, team, held['key']), mimetype='application/pdf', as_attachment=True,
+                         download_name=mb.filename(labels, team, folder.name), max_age=0)
+
     coaching_handlers = {('GET', '/api/coaching'): coaching_report, ('POST', '/api/coaching/build'): coaching_build,
                          ('GET', '/api/coaching/goal-reviews'): goal_reviews_get,
                          ('POST', '/api/coaching/goal-reviews'): goal_reviews_post,
@@ -648,7 +863,10 @@ def register(app, context):
                          ('GET', '/api/coaching/settings'): coaching_settings_get,
                          ('POST', '/api/coaching/settings'): coaching_settings_post,
                          ('GET', '/api/coaching/spans'): coaching_spans_get, ('GET', '/api/coaching/frame'): coaching_frame,
-                         ('GET', '/api/coaching/pdf'): coaching_pdf}
+                         ('GET', '/api/coaching/pdf'): coaching_pdf,
+                         ('GET', '/api/coaching/match-report'): match_report_get,
+                         ('POST', '/api/coaching/match-report/build'): match_report_build,
+                         ('GET', '/api/coaching/match-report/file'): match_report_file}
 
     @app.before_request
     def coaching_in_match_mode():
@@ -733,7 +951,7 @@ def register(app, context):
                                               extra={'estimate': out['estimate'], 'calibrationStatus': out['calibration'],
                                                      'discovery': {'mode': out['calibration']['discovery']['mode'],
                                                                    'state': 'pending' if out['calibration']['discovery']['runs'] else 'off'},
-                                                     'kits': chosen_kits(v, periods)})
+                                                     'kits': chosen_kits(v, periods), 'hydration': out['hydration']})
                 # The dock's settings become the video's saved settings, as a Segment run's do.
                 saved = dict(settings) | {'start': float(v.defaults.get('start', 0)), 'seconds': float(v.defaults.get('seconds', 60))}
                 v.saved.write_text(json.dumps(saved, indent=2), encoding='utf-8')
@@ -849,9 +1067,10 @@ def register(app, context):
                      for pid, p in snap['people']['people'].items()}
             periods = [dict(q, defendsLeft=q.get('attacksRight')) for q in snap['directionPeriods']]
             half = ht.interval(snap['halftime'])
+            edges = set(half or ()) | {x for pair in ht.hydration(snap['halftime']) for x in pair}   # trails break there
             built = match_analytics.MatchSamples(path, periods=periods, aliases=aliases, excluded_ids=excluded,
                                                  teams=teams, keep=intel.keep_function(snap, kind),
-                                                 breaks_at=sorted(set(half)) if half else (), people=names)
+                                                 breaks_at=sorted(edges), people=names)
         else:
             aliases, excluded, teams = match_corrections.resolve_aliases(match_corrections.load(folder))
             built = match_analytics.MatchSamples(path, periods=index['periods'], aliases=aliases,
@@ -1102,7 +1321,8 @@ def register(app, context):
         st = snap['state']
         return base | {'state': 'ready', 'timeline': st['timeline'], 'events': st['events'], 'stats': st['stats'],
                        'masks': snap['masks'], 'corrections': st.get('corrections') or [],
-                       'stoppages': st.get('stoppages') or [], 'directionCheck': st.get('directionCheck')}
+                       'stoppages': st.get('stoppages') or [], 'directionCheck': st.get('directionCheck'),
+                       'recording': st.get('recording')}
 
     def start_intel(v, folder):
         """Make the match's state on a thread (one per match at a time)."""
@@ -1322,13 +1542,19 @@ def register(app, context):
 
     @app.post('/api/match/halftime')
     def match_halftime():
-        """{match, mode: marker|break, firstHalfEnd, secondHalfStart, teamAFirstHalf: left|right}: saved, and the state
-        made again for it (on a thread: directions, masks and the reports that read them follow; no detection runs)."""
+        """{match, mode: marker|break, firstHalfEnd, secondHalfStart, teamAFirstHalf: left|right, hydration?: [[start,
+        end], ...], clock?: {t, minute} | null}: saved, and the state made again for it (on a thread: directions, masks and the reports that read
+        them follow; no detection runs). Without hydration the breaks in force stay
+        (the coach's last ones, else the plan's)."""
         from . import halftime as ht
         body = request.get_json(silent=True) or {}
         try:
             v, folder = assembled(body.get('match'))
             index = json.loads((folder/'assembly'/'match.json').read_text(encoding='utf-8'))
+            if 'hydration' not in body:     # the hydration breaks in force stay (checked against the new halftime)
+                body = dict(body, hydration=ht.load(folder, index).get('hydration') or [])
+            if 'clock' not in body:         # so does the coach's match clock
+                body = dict(body, clock=ht.load(folder, index).get('clock'))
             settings = ht.clean(index, body)
         except LookupError as error:
             return jsonify(error=str(error)), 404

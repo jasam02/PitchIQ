@@ -115,6 +115,40 @@ class RunnerWarp(unittest.TestCase):
         self.assertLess(float(np.abs(got[2:-2, 2:-2]-ref[2:-2, 2:-2]).mean()), .01)
 
 
+@unittest.skipUnless(torch is not None, 'needs torch')
+class FrameStep(unittest.TestCase):
+    # the network's frame offsets count frames of 25-30 fps video (all its training footage): at 50 or 59.94 fps each is
+    # stretched by 2 so that the input spans the same time
+    def test_the_step_is_the_frame_rate_over_25(self):
+        self.assertEqual([ballnet.frame_step(f) for f in (25, 29.97, 30, 37, 37.5, 48, 50, 59.94, 60, 100, 120)],
+                         [1, 1, 1, 1, 2, 2, 2, 2, 2, 4, 5])
+        for bad in (None, 0, -5, float('nan'), float('inf'), 'x'):
+            self.assertEqual(ballnet.frame_step(bad), 1, bad)
+
+    @unittest.skipUnless(CUDA, 'the runner needs a CUDA GPU')
+    def test_the_runner_stretches_the_offsets_by_the_video_s_frame_rate(self):
+        import os
+        import tempfile
+        import cv2
+        from soccer.ballnet_runner import BallRunner
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'clip.avi')
+            w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 50.0, (64, 48))
+            for i in range(30):
+                w.write(np.full((48, 64, 3), i*8 % 255, np.uint8))
+            w.release()
+            seen = {}
+            for step in (None, 1):
+                r = BallRunner.__new__(BallRunner)
+                r.net = lambda x: torch.full((x.shape[0], 1, x.shape[2]//2, x.shape[3]//2), -20.0, device=x.device)
+                r.offsets, r.step, r.last_step, r.device, r.batch, r.k, r.floor, r._grid = ballnet.OFFSETS, step, None, 'cuda', 1, 10, .02, None
+                calls = []
+                out = r.run(path, 10, 12, lambda g, t: calls.append((g, t)))
+                seen[step] = (r.last_step, sorted({g-t for g, t in calls}), sorted(out))
+        self.assertEqual(seen[None], (2, [-8, -4, 4, 8], [10, 11, 12]), '50 fps: every offset two frames')
+        self.assertEqual(seen[1], (1, [-4, -2, 2, 4], [10, 11, 12]), 'a forced step of 1: the offsets as frames')
+
+
 class Tracker(unittest.TestCase):
     def decode(self, peaks, people=()):
         fr = frames(len(peaks), people)

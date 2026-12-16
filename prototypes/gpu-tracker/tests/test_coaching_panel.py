@@ -180,7 +180,7 @@ const buttonsIn = (root, text) => find(root, (n) => n.tagName === 'BUTTON' && n.
 const svgInfo = (root) => ({
   viewBox: root.attrs ? root.attrs.viewBox || null : null,
   shapes: find(root, (n) => ['CIRCLE', 'ELLIPSE', 'RECT', 'POLYGON', 'POLYLINE', 'PATH'].includes(n.tagName)).map((n) => ({tag: n.tagName, stroke: n.attrs.stroke || null, fill: n.attrs.fill || null,
-    dash: n.attrs['stroke-dasharray'] || null, opacity: n.attrs['stroke-opacity'] || null, fillOpacity: n.attrs['fill-opacity'] || null, points: n.attrs.points || null,
+    dash: n.attrs['stroke-dasharray'] || null, opacity: n.attrs['stroke-opacity'] || null, fillOpacity: n.attrs['fill-opacity'] || null, fillRule: n.attrs['fill-rule'] || null, points: n.attrs.points || null,
     cx: n.attrs.cx ? Number(n.attrs.cx) : null, cy: n.attrs.cy ? Number(n.attrs.cy) : null, x: n.attrs.x ? Number(n.attrs.x) : null})),
   texts: find(root, (n) => n.tagName === 'TEXT').map((n) => ({text: n.textContent, fill: n.attrs.fill, x: Number(n.attrs.x), y: Number(n.attrs.y), anchor: n.attrs['text-anchor']}))});
 // A section's text without the source credits (data-credit: the titles of federation documents are quoted, not PitchIQ's
@@ -2525,7 +2525,9 @@ class PageWiring(unittest.TestCase):
         self.assertNotIn('id="crContext"', p, 'the coaching setup replaces the Level select (DESIGN 9.1)')
         self.assertNotIn('compared with a professional reference', p, 'the v1 lede is gone (DESIGN 11.2)')
         self.assertIn('<div class="cr-setup" id="crSetup" aria-label="Coaching setup" hidden></div><div class="cr-banner" id="crBanner"', p)
-        self.assertRegex(p, r'<div class="stage" id="stageWrap"><div class="coach-chip" id="coachChip" role="status" aria-live="polite" hidden>')
+        # the back-to-report bar (test_report_back) is the stage's first child, the moment chip right after it
+        self.assertRegex(p, r'<div class="stage" id="stageWrap"><div class="report-back" id="reportBack" hidden><button type="button" id="reportBackBtn"[^>]*>'
+                            r'.*?</button></div><div class="coach-chip" id="coachChip" role="status" aria-live="polite" hidden>')
         for rule in ('.coach-chip[hidden],.stage.coaching-view .coach-chip,.stage.analytics-view .coach-chip', '.cr-setup[hidden]{display:none}',
                      '.cr-km-row.selected{', '.cr-dg-grid{', '.cr-prog-row{', '.cr-adjust-wrap.adjusting{cursor:move;touch-action:none}'):
             self.assertIn(rule, p, rule)
@@ -2773,7 +2775,7 @@ process.stdout.write(JSON.stringify(out));
         self.assertLess(p.index('#viewBoard.pz-on.pz-coach-on{--pz-h:144px}'), p.index('.stage:fullscreen #viewBoard,.stage.full #viewBoard{--pz-h:0px}'),
                         'full screen still gives the whole stage to the board')
         self.assertIn("marks:{bar:$('coachMarks'),toggles:[...document.querySelectorAll('[data-cm-toggle]')],lane:$('pzCoach'),track:$('pzCoachTrack'),note:$('pzCoachNote'),"
-                      "host:$('viewBoard'),now:()=>video.currentTime,seek:t=>{if(mode)return;playback.seek(t);},fit:()=>fitStage(),show:v=>views.show(v)}", src)
+                      "host:$('viewBoard'),now:()=>video.currentTime,seek:t=>{if(mode)return;playback.seek(t);},fit:()=>fitStage(),show:v=>{reportFrom();views.show(v);}}", src)
         self.assertIn('rosterStrip(boardState,i);coaching.tick(video.currentTime);analytics.tick(video.currentTime);possession.tick(video.currentTime);playback.tick();', src,
                       'ticked before the other views, so the call sequence test_possession_panel checks stays as it is')
         self.assertIn('return {load(){},setActive(){},tick(){},labels:new Map()};', src, 'the fenced fallback ticks too')

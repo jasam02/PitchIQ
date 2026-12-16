@@ -182,11 +182,15 @@ class Mentions:
     """First and later mentions across one paragraph: m(pid) is 'Team A's left back' the first time and 'the left back'
     after; m(pid, func='runner') names the part a player played when nothing better is known. A second unnamed player of
     a team already introduced as 'a Team A player' is 'a team-mate' (or 'another Team B defender'), never a second 'a Team
-    A player' the reader cannot tell apart. ref: a callable key -> Ref instead of players (the goal replay's)."""
+    A player' the reader cannot tell apart. A second player whose first mention would read like an earlier player's
+    ('Team B's right centre-back ran into the space ... and Team B's right centre-back found the run': BAR-RMA 60:24, a
+    pass that reads as a pass to oneself) is 'a team-mate', then 'the team-mate'. ref: a callable key -> Ref instead of
+    players (the goal replay's)."""
 
     def __init__(self, players=None, t=None, ref=None):
         self.players, self.t, self.ref, self.seen = players, t, ref, set()
         self.generic = []                       # teams of the unnamed players introduced so far
+        self.firsts, self.alias = {}, {}        # first-mention words -> whose they are; later words of a renamed player
 
     def __call__(self, pid, func=None, t=None, start=False):
         if isinstance(pid, Ref):
@@ -197,7 +201,7 @@ class Mentions:
             r = self.players.ref(pid, self.t if t is None else t, func)
         key = r.key if r.key is not None else (pid if isinstance(pid, (int, str)) else id(r))
         if key in self.seen:
-            text = r.again(func)
+            text = self.alias.get(key) or r.again(func)
         else:
             text = r.first(func)
             if text.startswith('a ') and r.team is not None:
@@ -208,6 +212,9 @@ class Mentions:
                                                      'team-mate', 'mover') else
                             f"another {r.tw} {noun}")
                 self.generic.append(r.team)
+            elif self.firsts.get(text.lower(), key) != key:
+                text, self.alias[key] = 'a team-mate', 'the team-mate'
+            self.firsts.setdefault(text.lower(), key)
         self.seen.add(key)
         return cap(text) if start else text
 

@@ -64,6 +64,12 @@ keeps the ball (BAR-RMA 53:25: the ball crossed into the box while the track fli
 analysis drops the same stretches (goal_sequence.Frames._drop_islands; the questions clip, BAR-RMA 89:21: a 0.3 s jump to
 the far touchline made a 50 m through ball of a 17 m pass).
 
+THE BALL'S SPIKES (ball_spikes, used by the goal analysis after the islands). A short excursion the island rule cannot
+see because the track went out to the other object at a speed the ball could have had and the jump came on the way
+back: the sighting before the excursion reaches the one after it at a possible speed, every sighting of the excursion
+lies ISLAND_M or more off that straight path, and the stretch on the far side of the jump lasts longer than the
+excursion (Bosnia 98:57: two frames on a defender 20 m away made a 34 m 'line-breaking pass' of a cleared ball).
+
 What this layer cannot know: the touch itself (a tackle, a deflection, a first touch's quality), the ball in the air (a
 lofted ball is placed where its projection meets the grass, so only the ends of a flight are trusted), offside, and
 anything the camera did not see. It never names a carrier the ball was not seen with.
@@ -631,6 +637,64 @@ def ball_islands(t, xy, island_s=ISLAND_S, island_m=ISLAND_M, island_ms=ISLAND_M
             out[a:b] = True
             continue
         last = b-1
+    return out
+
+
+def ball_spikes(t, xy, spike_s=ISLAND_S, spike_m=ISLAND_M, max_ms=ISLAND_MS):
+    """Per placed sighting of the ball (times t, positions xy (n, 2), in time order, the islands already out), whether it
+    belongs to a spike (the module doc): at each jump left, the shortest tail of the stretch before it, or else head of
+    the stretch after it, lasting spike_s or less, without which the track joins up at a possible speed, every sighting
+    of it spike_m or more off that joined path, and the stretch across the jump longer than it."""
+    n = len(t)
+    out = np.zeros(n, bool)
+    if n < 3:
+        return out
+
+    def dist(i, j):
+        return float(math.hypot(float(xy[j][0]-xy[i][0]), float(xy[j][1]-xy[i][1])))
+
+    def jump(i, j):
+        dd = dist(i, j)
+        return dd >= spike_m and dd > max_ms*max(1e-3, float(t[j]-t[i]))
+
+    def off_path(k, i, j):
+        ax, ay, bx, by = float(xy[i][0]), float(xy[i][1]), float(xy[j][0]), float(xy[j][1])
+        vx, vy = bx-ax, by-ay
+        L2 = vx*vx+vy*vy
+        u = 0.0 if L2 < 1e-9 else min(1.0, max(0.0, ((float(xy[k][0])-ax)*vx+(float(xy[k][1])-ay)*vy)/L2))
+        return math.hypot(float(xy[k][0])-(ax+u*vx), float(xy[k][1])-(ay+u*vy))
+
+    jumps = [i for i in range(n-1) if jump(i, i+1)]
+    bounds = [0]+[i+1 for i in jumps]+[n]
+
+    def stretch_s(i):
+        """How long the stretch holding sighting i (between two jumps) lasts."""
+        a = max(b for b in bounds if b <= i)
+        b = min(b for b in bounds if b > i)
+        return float(t[b-1]-t[a])
+    for i in jumps:
+        if out[i] or out[i+1]:
+            continue
+        best = None
+        s = i
+        while s >= 1 and float(t[i]-t[s]) <= spike_s:
+            p = s-1
+            if not jump(p, i+1) and all(off_path(k, p, i+1) >= spike_m for k in range(s, i+1)):
+                if stretch_s(i+1) > float(t[i]-t[s]):
+                    best = (s, i)
+                break
+            s -= 1
+        if best is None:
+            e = i+1
+            while e <= n-2 and float(t[e]-t[i+1]) <= spike_s:
+                q = e+1
+                if not jump(i, q) and all(off_path(k, i, q) >= spike_m for k in range(i+1, e+1)):
+                    if stretch_s(i) > float(t[e]-t[i+1]):
+                        best = (i+1, e)
+                    break
+                e += 1
+        if best is not None:
+            out[best[0]:best[1]+1] = True
     return out
 
 

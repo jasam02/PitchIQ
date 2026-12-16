@@ -64,6 +64,8 @@ BOX_DEPTH, BOX_HALF, BOX_MARGIN_M = 16.5, 20.16, 1.0
 BALL_SHARE = .4           # the ball (or a named carrier) placed on less of the attack: the phases are split by time
 RUN_SPEED, RUN_MIN_S, RUN_M = 4.5, 1.0, 12.0
 NEAR_M = 20.0             # players this close to the ball count as 'around the ball'
+BALL_OFF_M = 2.0          # a ball placed farther than this outside the pitch is no ball for the phases (a ball boy's ball, a
+                          # false sighting behind the goal: amateur 75:58, 'none behind the ball' from one 5 m beyond the line)
 NUMBERS_MIN = 3           # ... counted on at least this many samples of the decisive phase with the ball seen
 OPTION_MIN_M, OPTION_MAX_M, LANE_M = 5.0, 25.0, 2.5
 FAST_S = 12.0             # a goal this soon after the ball was won: a quick transition
@@ -76,7 +78,15 @@ PRESS_M = 5.0             # the nearest defender to the ball this far on a typic
 STRIKE_FREE_M = 4.0
 TRACK_M = 3.5             # a run that ended with no opponent this close was not tracked
 REST_MAX, REST_SEEN, REST_FROM_M = 3, 8, 30.0
+ON_IT_SHARE = .6          # one player named on the ball through a phase 'was on it' only when the estimate had them on it
+                          # for this share of the phase or more; else they were one of those on it (Bosnia 98:54-98:58:
+                          # 'Player 7 was on it', several players touching it on the video)
+FEW_SEEN = 6              # a small count of defenders behind the ball (3 or fewer) is said only with this many of them in
+                          # view: with fewer the count says more about the tracking than the defence (amateur 75:58: 'only
+                          # two of those in view behind the ball', 5 placed, the box packed on the video)
 RECOVER_S = 5.0
+FOUL_SCRAMBLE_S = 2.0     # a penalty known only by when play stopped: its attack's start is looked for this long before the
+                          # stop (the ball is loose around the foul: PSG v Bayern 15:14, a 'ball win' after the contact)
 ORGANISED_GOAL_SIDE, ORGANISED_PRESS_M = 4, 3.0
 WIDTH_M, WIDTH_SEEN, WIDTH_MIN_S = 40.0, 8, 10.0
 SUSTAINED_S, SUSTAINED_SHARE = 20.0, .6
@@ -195,11 +205,26 @@ def _n(k, word):
     return f'{k} {word}' + ('' if k == 1 else 's')
 
 
+def _goal_side(depths, laterals, ball_depth, ball_lateral, length):
+    """Which players (their depths and laterals in the attacking team's frame) are goal-side of the ball: deeper than it;
+    near the goal line (BOX_DEPTH) also nearer the goal than it, since depth alone has nobody behind a ball on the line
+    by the corner flag (amateur 75:58: 'none of the outfield players behind the ball' with it on the goal line)."""
+    side = np.asarray(depths) > ball_depth
+    if ball_depth >= length-BOX_DEPTH:
+        side = side | (np.hypot(length-np.asarray(depths), np.asarray(laterals)) < math.hypot(length-ball_depth, ball_lateral))
+    return side
+
+
 def _back(n):
     """Outfield players behind the ball (goal-side), counted in words: 'no outfield player', 'only two players'."""
     n = int(n)
     return ('no outfield player' if n == 0 else 'only one outfield player' if n == 1 else f'only {vc.count(n)} players'
             if n <= 3 else f'{vc.count(n)} players')
+
+
+def _countable(gs, seen):
+    """Whether a count of defenders behind the ball (gs of `seen` in view) is worth saying (FEW_SEEN)."""
+    return np.isfinite(gs) and seen >= 3 and (gs > 3 or seen >= FEW_SEEN)
 
 
 def _behind(team, gs, seen, still=False):
@@ -272,7 +297,8 @@ class Story:
             foul = g.foul
             if foul and _num(foul.get('t')):
                 end = float(foul['t'])
-                start, kind, payload, stop_end, rev, ext = g.start_before(end)
+                start, kind, payload, stop_end, rev, ext = g.start_before(
+                    end-FOUL_SCRAMBLE_S if foul.get('how') == 'stoppage' else end, t_goal=end)
                 self.attack = {'t0': start, 'tE': end, 'kind': kind, 'gain': payload if kind == 'turnover' else None,
                                'restart': self._restart_word(stop_end, rev) if kind == 'restart' else None, 'extended': ext, 'end': 'foul'}
                 self.gap = {'t0': round(end, 2), 't1': round(self.finish['t0'], 2), 'seconds': round(self.finish['t0']-end, 1)}
@@ -299,7 +325,7 @@ class Story:
         """(x, y, source) of the ball at s: placed (tracked or bridged), else the carrier possession v2 named; else None."""
         d = self.d
         b = d.ball[s]
-        if np.all(np.isfinite(b)):
+        if np.all(np.isfinite(b)) and -BALL_OFF_M <= b[0] <= d.length+BALL_OFF_M and -BALL_OFF_M <= b[1] <= d.width+BALL_OFF_M:
             return float(b[0]), float(b[1]), 'ball'
         c = int(d.possCarrier[s])
         if c >= 0:
@@ -341,7 +367,7 @@ class Story:
             cols['ndef'][k] = len(rows_d)
             if len(rows_d):
                 dd = ctx.depth(d.x[rows_d], s)
-                cols['gs'][k] = float(np.sum(dd > bd))
+                cols['gs'][k] = float(np.sum(_goal_side(dd, ctx.lateral(d.y[rows_d], s), bd, cols['lat'][k], self.L)))
                 cols['maxdef'][k] = float(np.max(dd))
                 cols['near'][k] = float(np.min(np.hypot(d.x[rows_d]-bx, d.y[rows_d]-by)))
             cols['att'][k] = float(np.sum(np.hypot(d.x[rows_a]-bx, d.y[rows_a]-by) <= NEAR_M)) if len(rows_a) else 0.0
@@ -441,6 +467,17 @@ class Story:
         return float(c['t'][idx[np.argmin(np.abs(c['t'][idx]-mid))]])
 
     # ------------------------------------------------------------ the players
+    def _held(self, person_id, t0, t1):
+        """Seconds possession v2 had this person on the ball for the scoring team between t0 and t1."""
+        p = gl._possession(self.g.rec2)
+        if p is None:
+            return 0.0
+        cols, people = p
+        code = 0 if self.team == 'A' else 1
+        sel = (cols['t1'] > t0) & (cols['t0'] < t1) & (cols['state'] == code) & (cols['possessor'] >= 0)
+        return float(sum(min(t1, float(cols['t1'][i]))-max(t0, float(cols['t0'][i])) for i in np.flatnonzero(sel)
+                         if people[int(cols['possessor'][i])]['id'] == person_id))
+
     def _players(self):
         d, ctx, a = self.d, self.ctx, self.attack
         t0, tE = a['t0'], a['tE']
@@ -895,7 +932,10 @@ class Story:
         if len(rows) < 3 or ctx_d.dir[s] == 0:
             return None
         bd = float(ctx_d.depth(ball[0], s))
-        return {'goalSide': int(np.sum(ctx_d.depth(d.x[rows], s) < bd)), 'outfield': int(len(rows)), 'ballFromGoalM': round(bd, 1),
+        # in the conceding team's own frame: deeper means nearer its own goal line (depth 0); _goal_side from the far end
+        side = _goal_side(self.L-ctx_d.depth(d.x[rows], s), ctx_d.lateral(d.y[rows], s), self.L-bd,
+                          float(ctx_d.lateral(ball[1], s)), self.L)
+        return {'goalSide': int(np.sum(side)), 'outfield': int(len(rows)), 'ballFromGoalM': round(bd, 1),
                 't': round(float(d.t[s]), 2)}
 
     def _options(self, t):
@@ -1163,7 +1203,7 @@ class Story:
             team = tn if x['side'] == 'scored' else on
             words = gl.EPISODE_WORDS.get(p['kind'], p['kind'])
             text = gl.episode_words(p['kind'], m(r) if r is not None else None, team, clock(t), sure)
-            return (text or f"{team}: {words} at {clock(t)} (see the key moment).",
+            return (text or f"{team}: {words} at {clock(t)}.",
                     f"Key moment at {clock(t)}: {words} ({sure} reading).")
         return k, ''
 
@@ -1278,7 +1318,10 @@ class Story:
                 sents.append(vc.cap(f"{lead}{gl.EST}, {vc.count(len(refs))} different {tn} players had it in turn"
                                     + (f", among them {gl.people(m, named[:2], tn)}" if named else '') + '.'))
             elif named:
-                sents.append(vc.cap(f"{lead}{gl.EST}, {m(named[0])} was on it."))
+                x = on_ball[0]
+                held = self._held(x['id'], ph['t0'], ph['t1'])
+                alone = ph['t1'] > ph['t0'] and held >= ON_IT_SHARE*(ph['t1']-ph['t0'])
+                sents.append(vc.cap(f"{lead}{gl.EST}, {m(named[0])} {'was on it' if alone else 'was one of those on it'}."))
             det.append(f"on the ball (estimated): {len(on_ball)} player{'s' if len(on_ball) != 1 else ''}")
         runs = [r for r in self.runs if r['t0'] < ph['t1'] and r['t1'] > ph['t0']]
         if runs:
@@ -1288,7 +1331,7 @@ class Story:
                          f"ball{' ' + pace if pace else ''}.")
             det.append(f"a run of about {r['metres']:.0f} m forward off the ball at {r['speed']:.0f} m/s")
         k_ = self._at(ph['tKey'])
-        if np.isfinite(c['gs'][k_]) and c['ndef'][k_] >= 3:
+        if _countable(c['gs'][k_], c['ndef'][k_]):
             sents.append(vc.cap(f"{_behind(on, c['gs'][k_], c['ndef'][k_])} at {clock(ph['tKey'])}."))
             det.append(f"{int(c['gs'][k_])} {on} outfield players goal-side at {clock(ph['tKey'])} ({int(c['ndef'][k_])} in view)")
         if not sents:
@@ -1315,11 +1358,11 @@ class Story:
         close = f"the nearest {on} outfield player was {vc.near(near)} the ball" if near is not None else None
         gs_, nd = c['gs'][k_], c['ndef'][k_]
         back = None
-        if np.isfinite(gs_) and nd >= 3 and cb is None:
+        if _countable(gs_, nd) and cb is None:
             # the same count the development said: 'still'
             dev = next((p for p in self.phases if p['key'] == 'development'), None)
             k_dev = self._at(dev['tKey']) if dev is not None else None
-            still = (k_dev is not None and np.isfinite(c['gs'][k_dev]) and c['ndef'][k_dev] >= 3
+            still = (k_dev is not None and _countable(c['gs'][k_dev], c['ndef'][k_dev])
                      and int(c['gs'][k_dev]) == int(gs_))
             back = _behind(on, gs_, nd, still) + (f", and {close}" if close else '')
             det.append(f"{int(gs_)} {on} outfield players goal-side at {clock(ph['tKey'])} ({int(nd)} in view)")

@@ -1044,7 +1044,7 @@ btn('continue').click(); draw(); play(.2); out.after = {view: views.active, stat
         p, src = page(), page_script(page())
         self.assertIn('<div class="gr-pop" id="grPop" role="region" aria-label="Goal analysis" hidden></div><div class="gr-bar" id="grBar" role="group" aria-label="Goal analysis: the goal sequence" hidden></div>', p)
         self.assertLess(p.index('id="grPop"'), p.index('id="transport"'))
-        self.assertIn("show:v=>views.show(v)},goal:()=>goalHostOf()});", src)
+        self.assertIn("show:v=>{reportFrom();views.show(v);}},goal:()=>goalHostOf()});", src)
         self.assertIn("jump:ev=>jumpToEvidence(ev),watch:ev=>watchMoment(ev),heading:{title:$('crTitle'),lede:$('crLede')},marks:{", src)
         block = span(src, 'let coachMark=null;', COACH_BLOCK_END)
         self.assertIn('if(coachMark.goal){if(goalStep()||!coachMark)return;}else if(coachMark.moment&&momentStep(i))return;', block)

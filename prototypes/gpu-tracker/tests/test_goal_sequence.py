@@ -462,6 +462,38 @@ class TheSequence(unittest.TestCase):
         self.assertFalse([e for e in seq.ev if e['kind'] != 'shot'])
         self.assertEqual(seq.moments(4), [])
 
+class AWinTheGoalContradicts(unittest.TestCase):
+    """BAR-RMA 40:57: the cut-back and the finish went past the goalkeeper, read as 'Team B's goalkeeper won the ball'
+    as the goal went in: a ball that reached the conceding team only at the strike was never theirs."""
+
+    def build(self, released, reached):
+        real = gq.actions
+
+        def with_keeper_ball(*a, **kw):
+            ev = real(*a, **kw)
+            ev.append({'kind': 'interception', 't': released, 't0': released, 't1': reached, 'team': 'B', 'actor': 'k',
+                       'opponent': 'a1', 'facts': {'seconds': reached-released, 'ballSeen': 1.0}})
+            return sorted(ev, key=lambda e: e['t'])
+        gq.actions = with_keeper_ball
+        try:
+            return scenario()
+        finally:
+            gq.actions = real
+
+    def won_back(self, seq):
+        return [n for n in seq.nodes if n['side'] == 'conceding' and n['kind'] == 'won_back']
+
+    def test_a_ball_that_reached_them_at_the_strike_is_dropped(self):
+        seq = self.build(4.0, 5.0)                  # the strike at 5.0
+        self.assertFalse(self.won_back(seq))
+        self.assertIn('finish', {n['kind'] for n in seq.nodes})
+
+    def test_one_they_had_before_the_strike_is_kept(self):
+        # Bosnia 99:02: a defender won a duel in a scramble and the scorer stabbed it off another defender's feet
+        seq = self.build(1.3, 1.5)
+        self.assertTrue(self.won_back(seq))
+
+
 class TheBallsIslands(unittest.TestCase):
     """actions.ball_islands, the rule both the goal analysis (Frames) and the action layer use."""
     def test_a_short_jump_to_another_object_is_not_the_ball(self):
@@ -625,6 +657,68 @@ class TheCounterAttack(unittest.TestCase):
         seq2.build()
         self.assertIsNone(seq2.transition)
         self.assertNotIn('transition', [n['kind'] for n in seq2.nodes])
+
+
+class TheFlightCameFromThere(unittest.TestCase):
+    """A ball seen in flight came from where it was struck (goal_sequence._flew_from): a flight heading back towards the
+    end of a spell was not struck from it; a dead ball's kick is read from the first flight that can have come from its
+    spot when the sightings before it cannot have been the ball (_kick_through_noise); the shooter's nearest defender is
+    read across a frame his track misses (PSG v Bayern 32:34, a corner, and 79:38)."""
+
+    def test_a_flight_heading_back_towards_the_spell_is_not_its_strike(self):
+        # false sightings at a1's feet by the goal until t = 2.0; the ball next seen at t = 3.0, 22 m away, flying back
+        # towards him (a corner crossing the box): no strike of his
+        def ball(t):
+            if t <= 2.0:
+                return (100.3, 25.0)
+            if t < 3.0:
+                return None
+            return (90.0+(t-3.0)*8.0, max(30.0, 50.0-(t-3.0)*16.0))
+        F = frames(0, 5, {'a1': ('A', 'PLAYER', still((100.0, 25.0)))}, ball)
+        sp = gq.spells(F, gq.holders(F))
+        self.assertFalse(gq._flew_from(F, F.frame_at(3.0), (100.3, 25.0)))
+        self.assertTrue(gq._flew_from(F, F.frame_at(3.0), (80.0, 70.0)))
+        self.assertIsNone(gq.goal_timing(F, sp, gq.Geo(F.data, 0, 'A'), 'A', 0, 5))
+
+    def _corner(self, short):
+        spot = (0.5, 67.5)
+
+        def ball(t):
+            if t <= 2.0:
+                return spot                                       # the ball placed at the corner flag
+            if t < 3.0:
+                return None
+            if t <= 5.0:
+                return (5.0, 60.0) if short else (4.5, 32.0+.05*np.sin(9*t))   # a team-mate's feet / false sightings
+            if t < 6.0:
+                return None if not short else (5.0, 60.0)
+            if t <= 6.3:
+                d = (t-6.0)
+                return (5.5+d*12.0, 59.5-d*20.0) if short else (11.6-d*4.4, 52.4-d*25.0)
+            return None
+        return frames(0, 7, {}, ball), spot
+
+    def test_a_corner_waiting_out_of_sight_is_kicked_when_its_flight_left_the_flag(self):
+        F, spot = self._corner(False)
+        t = gq._kick_through_noise(F, F.frame_at(2.0), np.array(spot), 7.0)
+        self.assertIsNotNone(t)
+        self.assertAlmostEqual(t, 6.0-18.7/25.4, delta=.1)
+
+    def test_a_short_corner_received_is_not_noise(self):
+        F, spot = self._corner(True)
+        self.assertIsNone(gq._kick_through_noise(F, F.frame_at(2.0), np.array(spot), 7.0))
+
+    def test_the_shooters_nearest_defender_across_a_missed_frame(self):
+        def ball(t):
+            return (85.3, 34.0) if t <= 2.0 else (min(104.8, 85.3+(t-2.0)*22.0), 34.0)
+        d5 = lambda t: None if abs(t-2.0) < 1e-6 else (86.8, 34.5)              # noqa: E731 - missing on the strike frame
+        F = frames(0, 4, {'a9': ('A', 'PLAYER', still((85.0, 34.0))), 'b5': ('B', 'PLAYER', d5),
+                          'b6': ('B', 'PLAYER', still((89.0, 30.0))), 'k': ('B', 'GOALKEEPER', still((103.0, 34.0)))}, ball)
+        seq = gq.Sequence(Data(), None, Goal('A', strike=2.0), 0.0, 2.0, frames=F, strike=2.0)
+        at = seq._at_strike()
+        self.assertIsNotNone(at)
+        self.assertEqual(at['facts']['nearest'], 'b5')
+        self.assertLess(at['facts']['nearestM'], 2.5)
 
 
 if __name__ == '__main__':

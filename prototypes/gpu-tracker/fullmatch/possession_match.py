@@ -12,7 +12,7 @@
                  before it existed) and never changing the record itself, so nothing keyed by the record's
                  fingerprint (the coaching report) is made again
 Segment boundaries are not breaks: the views' owned frames join at the cuts, so a possession runs across them. Confirmed
-stoppages (OUT_OF_PLAY, RESTART_PREPARATION), HALFTIME and NON_MATCH_FOOTAGE break the sequence and are left out of the
+stoppages (OUT_OF_PLAY, RESTART_PREPARATION, HYDRATION_BREAK as one), HALFTIME and NON_MATCH_FOOTAGE break the sequence and are left out of the
 shares; POSSIBLE_STOPPAGE is decoded (play may be live) but shown apart and left out of the shares; IN_PLAY and the
 state engine's UNKNOWN are live. A restart the state engine typed with a team starts the next sequence with that team
 as a prior. Nothing is re-run and nothing earlier is changed: the old possession record (assembly/possession.json) stays
@@ -30,7 +30,8 @@ from soccer import possession_v2 as pv
 
 TABLE_VERSION = 1
 STATE_CODE = {'IN_PLAY': -1, 'UNKNOWN': -1, 'POSSIBLE_STOPPAGE': pv.POSSIBLE, 'OUT_OF_PLAY': pv.STOPPAGE,
-              'RESTART_PREPARATION': pv.STOPPAGE, 'HALFTIME': pv.HALFTIME, 'NON_MATCH_FOOTAGE': pv.NON_MATCH}
+              'RESTART_PREPARATION': pv.STOPPAGE, 'HALFTIME': pv.HALFTIME, 'HYDRATION_BREAK': pv.STOPPAGE,
+              'NON_MATCH_FOOTAGE': pv.NON_MATCH}
 RESTARTS = ('KICK_OFF', 'CORNER_KICK', 'GOAL_KICK', 'THROW_IN', 'FREE_KICK', 'PENALTY_KICK', 'UNKNOWN_RESTART')
 RESTART_NEAR_S = 2.0      # a live sequence starting this close to a typed restart takes its team as the prior
 

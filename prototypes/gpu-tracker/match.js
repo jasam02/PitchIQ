@@ -78,6 +78,8 @@ function setText(el, value) { if (el && el.textContent !== value) el.textContent
 function statsPanel() { try { return typeof possessionStats !== 'undefined' && possessionStats ? possessionStats : null; } catch (e) { return null; } }
 // the Analytics tab's attacking dashboard (index.html attackingStats): shots, corners and entries of the open match
 function attackPanel() { try { return typeof attackingStats !== 'undefined' && attackingStats ? attackingStats : null; } catch (e) { return null; } }
+// the Analytics tab's match stats (index.html matchStats): the score and every figure of the open match on one screen
+function statsBoard() { try { return typeof matchStats !== 'undefined' && matchStats ? matchStats : null; } catch (e) { return null; } }
 function callPage(name, ...args) {
   const fn = global[name];
   if (typeof fn !== 'function') return undefined;
@@ -130,7 +132,8 @@ const st = {
   statusError: null, lastState: null, wasBusy: false, overviewAt: 0, overviewAsk: null,
   latest: null,              // GET /api/match/latest .match
   plan: null, planError: null, planSeq: 0, planTimer: 0, planning: false,
-  setup: {start: 0, end: null, half: false, b0: null, b1: null, workers: 'auto'},   // end null: the end of the video
+  setup: {start: 0, end: null, half: false, b0: null, b1: null, workers: 'auto',   // end null: the end of the video
+          hyd: [{on: false, a: null, b: null}, {on: false, a: null, b: null}]},   // the hydration breaks (Advanced)
   acting: null,              // the action in flight: start, resume, pause, stop, open
   message: '', messageError: false,
   calSig: null,
@@ -226,6 +229,24 @@ function writeSetup() {
   const half = byId('mpHalf');
   if (half) half.checked = s.half;
   for (const id of ['mpB0In', 'mpB1In']) { const el = byId(id); if (el) el.disabled = !s.half; }
+  s.hyd.forEach((h, i) => {
+    const n = i + 1, box = byId(`mpHyd${n}`);
+    put(`mpHyd${n}a`, h.a); put(`mpHyd${n}b`, h.b);
+    if (box) box.checked = h.on;
+    for (const id of [`mpHyd${n}a`, `mpHyd${n}b`]) { const el = byId(id); if (el) el.disabled = !h.on; }
+  });
+  const count = s.hyd.filter((h) => h.on).length, tag = byId('mpAdvOn');
+  if (tag) { tag.hidden = !count; tag.textContent = count ? ` \u00b7 ${plural(count, 'hydration break')}` : ''; }
+}
+const HYD_MIN_S = 30, HYD_MAX_S = 600;   // a hydration break's length, as the server allows (fullmatch/halftime.py)
+function defaultHydration(i) {
+  // three minutes from 22 minutes into its half (the first half for break 1, the second for break 2), else a quarter of
+  // the way into the match (three quarters for break 2)
+  const s = st.setup, a = isNum(s.start) ? s.start : 0, end = s.end === null ? duration() : s.end, h = s.hyd[i];
+  const halfStart = i === 0 ? a : (s.half && isNum(s.b1) ? s.b1 : a + 60 * 60);
+  let t0 = halfStart + 22 * 60;
+  if (!isNum(end) || t0 + 180 >= end || (i === 0 && s.half && isNum(s.b0) && t0 + 180 >= s.b0)) t0 = a + (end - a) * (i === 0 ? .25 : .75) - 90;
+  h.a = Math.max(0, Math.round(t0)); h.b = h.a + 180;
 }
 function defaultBreak() {
   // 45:00-60:00 into the match when it is long enough for two halves, else a tenth around its middle
@@ -246,6 +267,7 @@ function readSetup() {
   const end = readTime('mpEndIn', s.end);
   s.end = isNum(end) && dur && Math.abs(end - dur) < 1 ? null : end;   // the end of the video, as rounded on screen
   if (s.half) { s.b0 = readTime('mpB0In', s.b0); s.b1 = readTime('mpB1In', s.b1); }
+  s.hyd.forEach((h, i) => { if (h.on) { h.a = readTime(`mpHyd${i + 1}a`, h.a); h.b = readTime(`mpHyd${i + 1}b`, h.b); } });
   const w = byId('mpWorkers');
   if (w) s.workers = w.value || 'auto';
 }
@@ -265,14 +287,36 @@ function validate() {
     else if (!(start < s.b0 && s.b0 <= s.b1 && s.b1 < end)) { bad.add('mpB0In'); bad.add('mpB1In'); message = 'The halftime break must lie inside the match range (start < break start ≤ break end < end).'; }
     else if (s.b0 - start < 5 || end - s.b1 < 5) { bad.add('mpB0In'); bad.add('mpB1In'); message = 'Each half must be at least 5 seconds long.'; }
   }
-  for (const id of ['mpStartIn', 'mpEndIn', 'mpB0In', 'mpB1In']) { const el = byId(id); if (el) el.setAttribute('aria-invalid', String(bad.has(id))); }
+  if (!message) message = hydrationProblem(start, end, bad);
+  for (const id of ['mpStartIn', 'mpEndIn', 'mpB0In', 'mpB1In', 'mpHyd1a', 'mpHyd1b', 'mpHyd2a', 'mpHyd2b']) { const el = byId(id); if (el) el.setAttribute('aria-invalid', String(bad.has(id))); }
+  if (message && [...bad].some((id) => id.startsWith('mpHyd'))) { const adv = byId('mpAdv'); if (adv) adv.open = true; }
   return message;
+}
+function hydrationProblem(start, end, bad) {
+  // the hydration breaks that are on: each inside a half (not in the halftime break), 30 s to 10 min, apart
+  const s = st.setup, on = [];
+  s.hyd.forEach((h, i) => { if (h.on) on.push([h, i + 1]); });
+  const halves = s.half && isNum(s.b0) && isNum(s.b1) ? [[start, s.b0], [s.b1, end]] : [[start, end]];
+  for (const [h, n] of on) {
+    const ids = [`mpHyd${n}a`, `mpHyd${n}b`], both = () => ids.forEach((id) => bad.add(id));
+    if (!isNum(h.a)) { bad.add(ids[0]); return `Enter the start of hydration break ${n} as mm:ss or h:mm:ss.`; }
+    if (!isNum(h.b)) { bad.add(ids[1]); return `Enter the end of hydration break ${n} as mm:ss or h:mm:ss.`; }
+    if (h.b <= h.a) { both(); return `Hydration break ${n} must end after it starts.`; }
+    if (h.b - h.a < HYD_MIN_S || h.b - h.a > HYD_MAX_S) { both(); return `A hydration break lasts 30 seconds to 10 minutes: break ${n} is ${spanText(h.b - h.a)}.`; }
+    if (!halves.some(([lo, hi]) => lo < h.a && h.b < hi)) { both(); return `Hydration break ${n} must lie inside a half of the match${s.half ? ', not in the halftime break' : ''}.`; }
+  }
+  if (on.length === 2) {
+    const [p, q] = on[0][0].a <= on[1][0].a ? [on[0][0], on[1][0]] : [on[1][0], on[0][0]];
+    if (q.a <= p.b) { for (const id of ['mpHyd1a', 'mpHyd1b', 'mpHyd2a', 'mpHyd2b']) bad.add(id); return 'The two hydration breaks overlap.'; }
+  }
+  return null;
 }
 function requestBody() {
   const s = st.setup, dur = duration(), end = s.end === null ? dur : Math.min(s.end, dur);
   let processing = {};
   try { processing = settings(); } catch (e) { /* the page's settings are not ready: the server's defaults */ }
-  return {start: s.start, end, halftime: s.half ? [s.b0, s.b1] : null, workers: s.workers === 'auto' ? 'auto' : Number(s.workers), settings: processing};
+  return {start: s.start, end, halftime: s.half ? [s.b0, s.b1] : null, hydration: s.hyd.filter((h) => h.on).map((h) => [h.a, h.b]),
+          workers: s.workers === 'auto' ? 'auto' : Number(s.workers), settings: processing};
 }
 function schedulePlan(delay) {
   clearTimeout(st.planTimer);
@@ -405,8 +449,10 @@ function paintPlan() {
     for (const id of ['mpPlanText', 'mpWorkersText', 'mpCal', 'mpKits', 'mpEta', 'mpDisk']) dd(id, id === 'mpPlanText' ? filler : [sub('-')]);
     return;
   }
+  const hyd = Array.isArray(p.hydration) && p.hydration.length ? [mk('br'), sub(`${p.hydration.length === 1 ? 'Hydration break' : 'Hydration breaks'} ${
+    p.hydration.map(([a, b]) => `${clockText(a)}\u2013${clockText(b)}`).join(', ')}: tracked, left out of the analysis`)] : [];
   dd('mpPlanText', [document.createTextNode(`${plural(p.segments, 'segment')} of up to ${spanText(p.segmentSeconds)} · ${spanText(p.matchSeconds)} of match`),
-    mk('br'), sub(`${periodsText(p.periods)} · ${spanText(p.processedSeconds)} processed with ${p.padSeconds} s of context on each side`)]);
+    mk('br'), sub(`${periodsText(p.periods)} · ${spanText(p.processedSeconds)} processed with ${p.padSeconds} s of context on each side`), ...hyd]);
   const w = p.workers || {}, sys = p.system || {}, gpu = sys.gpu;
   const limits = w.mode === 'auto' && Array.isArray(w.binding) && w.binding.length ? ` (limited by the ${w.binding.join(', ')})` : '';
   const machine = [isNum(sys.ramAvailableGB) ? `${sys.ramAvailableGB} GB memory free` : null, isNum(sys.cpus) ? `${sys.cpus} CPU threads` : null,
@@ -1198,7 +1244,7 @@ function analyticsObject(m) {
 function loadPanels(m) {
   m.object = matchObject(m);
   relabelRanges(true);
-  for (const [name, panel] of [['analytics', analytics], ['team shape', teamShape], ['coaching', coaching], ['possession', possession], ['ball possession', statsPanel()], ['attacking', attackPanel()]]) {
+  for (const [name, panel] of [['analytics', analytics], ['team shape', teamShape], ['coaching', coaching], ['possession', possession], ['ball possession', statsPanel()], ['attacking', attackPanel()], ['match stats', statsBoard()]]) {
     if (!panel) continue;
     try {
       const answer = panel.load(name === 'analytics' ? analyticsObject(m) : m.object, info);
@@ -1299,7 +1345,7 @@ function leave(options) {
   try { tactical.load(null, info); } catch (e) { console.error(e); }
   callPage('buildPresence');
   pitchIndex = [];
-  for (const panel of [analytics, teamShape, coaching, possession, statsPanel(), attackPanel()]) { if (!panel) continue; try { panel.load(null, info); } catch (e) { console.warn(e); } }
+  for (const panel of [analytics, teamShape, coaching, possession, statsPanel(), attackPanel(), statsBoard()]) { if (!panel) continue; try { panel.load(null, info); } catch (e) { console.warn(e); } }
   relabelRanges(false);
   const box = byId('roster');
   if (box) box.textContent = 'No result yet.';
@@ -1623,9 +1669,9 @@ const SCORE_PCT = 3;          // ... or this far (% of the timeline) while the l
 const PANELS_MS = 600;      // the panels get the match again this long after the last event correction
 const HALF_KEYS = {ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -60, PageUp: 60};
 const STATE_CLASS = {IN_PLAY: 's-play', OUT_OF_PLAY: 's-stop', RESTART_PREPARATION: 's-prep', POSSIBLE_STOPPAGE: 's-maybe', HALFTIME: 's-half',
-                     NON_MATCH_FOOTAGE: 's-nopic', UNKNOWN: 's-unknown'};
+                     HYDRATION_BREAK: 's-hyd', NON_MATCH_FOOTAGE: 's-nopic', UNKNOWN: 's-unknown'};
 const STATE_WORDS = {IN_PLAY: 'In play', OUT_OF_PLAY: 'Stoppage', RESTART_PREPARATION: 'Restart preparation', POSSIBLE_STOPPAGE: 'Possible stoppage',
-                     HALFTIME: 'Halftime', NON_MATCH_FOOTAGE: 'No match picture', UNKNOWN: 'Unknown'};
+                     HALFTIME: 'Halftime', HYDRATION_BREAK: 'Hydration break', NON_MATCH_FOOTAGE: 'No match picture', UNKNOWN: 'Unknown'};
 const EVENT_WORDS = {GOAL: 'Goal', SUBSTITUTION: 'Substitution', KICK_OFF: 'Kick-off', CORNER_KICK: 'Corner kick', GOAL_KICK: 'Goal kick',
                      THROW_IN: 'Throw-in', FREE_KICK: 'Free kick', PENALTY_KICK: 'Penalty kick', UNKNOWN_RESTART: 'Unknown restart',
                      FOUL_OR_WHISTLE_STOPPAGE: 'Foul or whistle stoppage', OTHER_STOPPAGE: 'Other stoppage'};
@@ -2131,19 +2177,34 @@ function halfBase() {
   if (start === null || start < end) start = end;
   const mode = h && h.mode === 'break' && start > end ? 'break' : 'marker';
   const side = h && (h.teamAFirstHalf === 'left' || h.teamAFirstHalf === 'right') ? h.teamAFirstHalf : inferredSide(h);
-  return {mode, end, start: mode === 'break' ? start : end, side, set};
+  return {mode, end, start: mode === 'break' ? start : end, side, set, hyd: savedHydration(h), clock: savedClock(h)};
 }
+function savedClock(h) {
+  // the coach's match clock (fullmatch/halftime.py 'clock'): at video second t it was minute `minute`, as {t, minute}
+  const c = h && h.clock;
+  return {t: c && isNum(c.t) ? c.t : null, minute: c && isNum(c.minute) ? c.minute : null};
+}
+const clockKey = (c) => JSON.stringify(c && isNum(c.t) && isNum(c.minute) ? [round2(c.t), c.minute] : null);
+function savedHydration(h) {
+  // the hydration breaks the server has (saved by the coach, else the match plan's) as two rows {a, b}
+  const list = h && Array.isArray(h.hydration) ? h.hydration : [];
+  return [0, 1].map((i) => { const r = list[i]; return Array.isArray(r) && isNum(r[0]) && isNum(r[1]) ? {a: r[0], b: r[1]} : {a: null, b: null}; });
+}
+const hydKey = (rows) => JSON.stringify((rows || []).map((r) => [isNum(r.a) ? round2(r.a) : null, isNum(r.b) ? round2(r.b) : null]));
+const hydSet = (rows) => (rows || []).filter((r) => isNum(r.a) && isNum(r.b));
 function halfShown() { return mi.draft || halfBase(); }
 function halfDirty() {
   const d = mi.draft, b = halfBase();
   if (!d || !b) return false;
-  return !b.set || d.mode !== b.mode || Math.abs(d.end - b.end) > 1e-6 || (d.mode === 'break' && Math.abs(d.start - b.start) > 1e-6) || d.side !== b.side;
+  return !b.set || d.mode !== b.mode || Math.abs(d.end - b.end) > 1e-6 || (d.mode === 'break' && Math.abs(d.start - b.start) > 1e-6) || d.side !== b.side ||
+    hydKey(d.hyd) !== hydKey(b.hyd) || clockKey(d.clock) !== clockKey(b.clock);
 }
 function halfDraft() {
   if (!mi.draft) {
     const b = halfBase();
     if (!b) return null;
-    mi.draft = {mode: b.mode, end: b.end, start: b.start, side: b.side, lastBreak: null};
+    mi.draft = {mode: b.mode, end: b.end, start: b.start, side: b.side, lastBreak: null, hyd: b.hyd.map((r) => ({a: r.a, b: r.b})),
+                clock: {t: b.clock.t, minute: b.clock.minute}};
   }
   return mi.draft;
 }
@@ -2361,6 +2422,52 @@ function popBuild(p) {
   pe.hint = mk('span', 'mt-hint');
   dir.append(mk('span', null, 'Team A attacks'), seg, mk('span', null, 'in the first half'), pe.hint);
   pe.check = mk('div', 'mt-check');
+  pe.adv = mk('details', 'mt-adv');
+  const advSum = mk('summary', null, 'Hydration breaks \u00b7 match clock');
+  pe.advOn = mk('span', 'mt-adv-on');
+  advSum.append(pe.advOn);
+  pe.hyd = [0, 1].map((i) => {
+    const row = mk('div', 'mt-hyd');
+    const field = (which) => {
+      const input = mk('input');
+      input.type = 'text'; input.placeholder = which === 'a' ? 'start' : 'end';
+      input.setAttribute('inputmode', 'decimal'); input.setAttribute('autocomplete', 'off'); input.setAttribute('spellcheck', 'false');
+      input.setAttribute('aria-label', `Hydration break ${i + 1} ${which === 'a' ? 'start' : 'end'} (mm:ss, h:mm:ss or seconds)`);
+      input.dataset.hyd = `${i}${which}`;
+      input.addEventListener('change', () => hydEnter(i, which, input));
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); hydEnter(i, which, input); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePop(true); }
+      });
+      return input;
+    };
+    const a = field('a'), b = field('b'), clear = btn('\u00d7', () => hydClear(i), 'quiet');
+    clear.title = `Remove hydration break ${i + 1}`; clear.setAttribute('aria-label', clear.title); clear.dataset.hyd = `${i}x`;
+    row.append(mk('span', 'mt-hyd-n', `Break ${i + 1}`), a, mk('span', null, '\u2013'), b, clear);
+    return {row, a, b, clear};
+  });
+  const crow = mk('div', 'mt-hyd'), cin = (ph, label, mode) => {
+    const input = mk('input');
+    input.type = 'text'; input.placeholder = ph; input.setAttribute('inputmode', mode); input.setAttribute('autocomplete', 'off');
+    input.setAttribute('spellcheck', 'false'); input.setAttribute('aria-label', label);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); clockEnter(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePop(true); }
+    });
+    input.addEventListener('change', () => clockEnter());
+    return input;
+  };
+  pe.clockT = cin('time', 'Match clock: a time of the video (mm:ss, h:mm:ss or seconds)', 'decimal');
+  pe.clockM = cin('minute', 'Match clock: the match minute at that time (1-45 first half, 46-90 second half)', 'numeric');
+  pe.clockM.classList.add('mt-min');
+  pe.clockT.dataset.clock = 't'; pe.clockM.dataset.clock = 'minute';
+  pe.clockClear = btn('\u00d7', () => clockClear(), 'quiet');
+  pe.clockClear.title = 'Remove the match clock'; pe.clockClear.setAttribute('aria-label', pe.clockClear.title); pe.clockClear.dataset.clock = 'x';
+  crow.append(mk('span', 'mt-hyd-n', 'Clock'), mk('span', null, 'at'), pe.clockT, mk('span', null, 'minute'), pe.clockM, pe.clockClear);
+  pe.clockNote = mk('p', 'mt-explain');
+  pe.adv.append(advSum, ...pe.hyd.map((h) => h.row),
+                mk('p', 'mt-explain', 'Drinks or cooling breaks inside a half: no statistic, report or event counts them. The teams do not change ends.'),
+                crow, pe.clockNote);
   const explain = mk('p', 'mt-explain', 'It marks where the teams change ends. Only the attacking directions follow it (team shape, the defensive line, the reports); positions, player identities and detections never change.');
   const foot = mk('div', 'mt-foot');
   pe.save = btn('Save', () => halfSave(), 'primary');
@@ -2372,7 +2479,7 @@ function popBuild(p) {
   pe.state = mk('span', 'mt-state');
   pe.state.setAttribute('role', 'status');
   foot.append(pe.save, pe.cancel, pe.reset, pe.state);
-  p.pop.replaceChildren(head, pe.note, chk, times, pe.err, dir, pe.check, explain, foot);
+  p.pop.replaceChildren(head, pe.note, chk, times, pe.err, dir, pe.check, explain, pe.adv, foot);
   p.pe = pe;
   return pe;
 }
@@ -2380,6 +2487,10 @@ function openPop(which, entry) {
   const p = mt || mtParts();
   if (!p || !mi.on || !halfShown()) return;
   popBuild(p);
+  if (!mi.pop) {   // Advanced opens with the editor when hydration breaks or a clock are set (or one is needed); a nudge keeps it
+    const shown = halfShown();
+    p.pe.adv.open = !!(shown && ((shown.hyd && shown.hyd.some((r) => isNum(r.a) || isNum(r.b))) || (shown.clock && isNum(shown.clock.t)) || clockNeeded()));
+  }
   mi.pop = true; mi.popWhich = which;
   updatePop();
   if (entry) {
@@ -2438,6 +2549,24 @@ function updatePop() {
   const check = mi.ready ? mi.ready.directionCheck : null, note = check && check.note;
   setText(pe.note, note || ''); pe.note.hidden = !note;
   pe.check.replaceChildren(...directionLines(saved, check, d.side).slice(1).map((l) => mk('p', l.warn ? 'warn' : null, l.text)));
+  const rows = d.hyd || savedHydration(null), count = hydSet(rows).length;
+  setText(pe.advOn, count ? ` \u00b7 ${count} set` : '');
+  pe.hyd.forEach((h, i) => {
+    const r = rows[i] || {a: null, b: null};
+    for (const [el, v] of [[h.a, r.a], [h.b, r.b]]) {
+      if (document.activeElement !== el && el.getAttribute('aria-invalid') !== 'true') el.value = isNum(v) ? fieldText(v) : '';
+      el.disabled = mi.busy;
+    }
+    h.clear.disabled = mi.busy || (!isNum(r.a) && !isNum(r.b));
+  });
+  const c = d.clock || {t: null, minute: null};
+  if (document.activeElement !== pe.clockT && pe.clockT.getAttribute('aria-invalid') !== 'true') pe.clockT.value = isNum(c.t) ? fieldText(c.t) : '';
+  if (document.activeElement !== pe.clockM && pe.clockM.getAttribute('aria-invalid') !== 'true') pe.clockM.value = isNum(c.minute) ? String(c.minute) : '';
+  pe.clockT.disabled = pe.clockM.disabled = mi.busy;
+  pe.clockClear.disabled = mi.busy || (!isNum(c.t) && !isNum(c.minute));
+  setText(pe.clockNote, clockNeeded() && !isNum(c.t)
+    ? 'The recording joins the first half in progress, so its minutes are not known: give the match minute at a moment you know (a goal\u2019s minute from a match report).'
+    : 'The match minute at a moment of the video: the minutes of that half count from it (a goal\u2019s minute from a match report). Only the minutes shown change.');
   pe.save.disabled = mi.busy || !dirty || (d.side !== 'left' && d.side !== 'right');
   setText(pe.save, mi.busy ? 'Saving\u2026' : 'Save');
   pe.cancel.hidden = !dirty; pe.cancel.disabled = mi.busy;
@@ -2481,8 +2610,59 @@ async function halfSave() {
   const m = player, d = mi.draft;
   if (!m || mi.m !== m || mi.busy || !d || !halfDirty()) return;
   if (d.side !== 'left' && d.side !== 'right') { mi.popError = 'Choose which way team A attacks in the first half.'; updatePop(); return; }
-  await halfPost(m, '/api/match/halftime', {match: m.id, mode: d.mode, firstHalfEnd: round2(d.end), secondHalfStart: round2(d.mode === 'break' ? d.start : d.end),
-                                            teamAFirstHalf: d.side});
+  const part = (d.hyd || []).findIndex((r) => isNum(r.a) !== isNum(r.b));
+  if (part >= 0) { mi.popError = `Enter both times of hydration break ${part + 1}, or remove it.`; updatePop(); return; }
+  const body = {match: m.id, mode: d.mode, firstHalfEnd: round2(d.end), secondHalfStart: round2(d.mode === 'break' ? d.start : d.end), teamAFirstHalf: d.side};
+  const base = halfBase();
+  if (hydKey(d.hyd) !== hydKey(base && base.hyd)) body.hydration = hydSet(d.hyd).map((r) => [round2(r.a), round2(r.b)]);   // else the server keeps them
+  const c = d.clock || {};
+  if (isNum(c.t) !== isNum(c.minute)) { mi.popError = 'Enter both the time and the match minute of the clock, or remove it.'; updatePop(); return; }
+  if (clockKey(c) !== clockKey(base && base.clock)) body.clock = isNum(c.t) ? {t: round2(c.t), minute: c.minute} : null;   // else the server keeps it
+  await halfPost(m, '/api/match/halftime', body);
+}
+function clockNeeded() {
+  // the recording joined the first half in progress (fullmatch/gamestate 'recording'): its minutes need the coach's clock
+  const r = mi.intel && mi.intel.recording;
+  return !!(r && Array.isArray(r.joinedInProgress) && r.joinedInProgress.includes(0));
+}
+function clockEnter() {
+  // the typed match clock: a time (mm:ss, h:mm:ss or seconds) and a whole minute; the server checks the half on Save
+  const d = halfDraft(), pe = mt && mt.pe;
+  if (!d || !pe) return;
+  const rt = String(pe.clockT.value || '').trim(), rm = String(pe.clockM.value || '').trim().replace(/['\u2032]$/, '');
+  const t = rt ? parseClock(rt) : null, minute = rm && /^\d{1,3}$/.test(rm) ? Number(rm) : null;
+  pe.clockT.setAttribute('aria-invalid', String(!!rt && t === null));
+  pe.clockM.setAttribute('aria-invalid', String(!!rm && minute === null));
+  mi.popError = rt && t === null ? 'Enter a time as mm:ss, h:mm:ss or seconds.' : rm && minute === null ? 'Enter the match minute as a whole number, as 29.' : '';
+  d.clock = {t: rt && t !== null ? t : null, minute: rm && minute !== null ? minute : null};
+  updatePop();
+}
+function clockClear() {
+  const d = halfDraft(), pe = mt && mt.pe;
+  if (!d) return;
+  d.clock = {t: null, minute: null};
+  if (pe) { pe.clockT.setAttribute('aria-invalid', 'false'); pe.clockM.setAttribute('aria-invalid', 'false'); }
+  mi.popError = '';
+  updatePop();
+}
+function hydEnter(i, which, input) {
+  // a typed hydration break time (mm:ss, h:mm:ss or seconds; empty clears it): the server checks it on Save
+  const d = halfDraft();
+  if (!d) return;
+  const raw = String(input.value || '').trim(), v = raw ? parseClock(raw) : null;
+  if (raw && v === null) { input.setAttribute('aria-invalid', 'true'); mi.popError = 'Enter a time as mm:ss, h:mm:ss or seconds.'; updatePop(); return; }
+  input.setAttribute('aria-invalid', 'false');
+  d.hyd[i][which] = v;
+  mi.popError = '';
+  drawHalf(); updatePop();
+}
+function hydClear(i) {
+  const d = halfDraft();
+  if (!d) return;
+  d.hyd[i] = {a: null, b: null};
+  for (const el of [mt && mt.pe && mt.pe.hyd[i].a, mt && mt.pe && mt.pe.hyd[i].b]) if (el) el.setAttribute('aria-invalid', 'false');
+  mi.popError = '';
+  drawHalf(); updatePop();
 }
 async function halfReset() {
   const m = player;
@@ -2550,6 +2730,8 @@ function intelDraw(m) {
   filterPaint();
   drawHalf(); updatePop(); drawStatus(); eventsDrawer(byId('matchEvents'));
   if (mi.rv.box && (mi.rv.index !== m.index || mi.rv.events !== mi.ready)) reviewRedraw(m);
+  const board = statsBoard();   // the match stats' score follows the match state (a goal added or removed)
+  if (board && typeof board.intelChanged === 'function') { try { board.intelChanged(); } catch (e) { console.warn('Full match: match stats:', e); } }
 }
 function intelOpen(m) {
   clearTimeout(mi.timer); clearTimeout(mi.panelsTimer);
@@ -2715,8 +2897,8 @@ function statsLine(a) {
   if (!share) return null;
   const box = mk('div', 'me-stats');
   for (const [k, word, cls] of [['IN_PLAY', 'in play', 's-play'], ['STOPPAGE', 'stoppage', 's-stop'], ['POSSIBLE_STOPPAGE', 'possible stoppage', 's-maybe'],
-                                ['UNKNOWN', 'unknown', 's-unknown'], ['HALFTIME', 'halftime', 's-half']]) {
-    if (!isNum(share[k]) || (k === 'HALFTIME' && !share[k])) continue;
+                                ['UNKNOWN', 'unknown', 's-unknown'], ['HALFTIME', 'halftime', 's-half'], ['HYDRATION_BREAK', 'hydration breaks', 's-hyd']]) {
+    if (!isNum(share[k]) || ((k === 'HALFTIME' || k === 'HYDRATION_BREAK') && !share[k])) continue;
     const s = mk('span');
     s.dataset.share = k;
     s.append(mk('i', `me-sw ${cls}`), mk('b', null, `${Math.round(share[k] * 100)}%`), document.createTextNode(` ${word}`));
@@ -2725,12 +2907,12 @@ function statsLine(a) {
   if (isNum(a.stats.seconds)) box.append(mk('span', null, `of ${spanText(a.stats.seconds)} of match`));
   return box;
 }
-function legendLine() {
+function legendLine(hydration) {
   const box = mk('div', 'me-legend');
   const sw = (cls, word) => { const s = mk('span'); s.append(mk('i', `me-sw ${cls}`), document.createTextNode(word)); return s; };
   const key = (kind, word, hollow) => { const s = mk('span'), k = mk('span', `me-key k-${kind}${hollow ? ' st-candidate' : ''}`); k.append(mk('i')); s.append(k, document.createTextNode(` ${word}`)); return s; };
   box.append(mk('span', 'mp-k', 'On the timeline'), sw('s-play', 'in play'), sw('s-stop', 'stoppage'), sw('s-prep', 'restart preparation'), sw('s-maybe', 'possible stoppage'),
-             sw('s-half', 'halftime'), sw('s-nopic', 'no picture'), sw('s-unknown', 'unknown'), key('goal', 'goal'), key('sub', 'substitution'), key('ko', 'kick-off'),
+             sw('s-half', 'halftime'), ...(hydration ? [sw('s-hyd', 'hydration break')] : []), sw('s-nopic', 'no picture'), sw('s-unknown', 'unknown'), key('goal', 'goal'), key('sub', 'substitution'), key('ko', 'kick-off'),
              key('restart', 'other restart'), key('stop', 'stoppage'), key('restart', 'hollow: to review', true));
   return box;
 }
@@ -2850,7 +3032,7 @@ function eventsDrawer(box) {
   }
   const stats = statsLine(a);
   if (stats) box.append(stats);
-  box.append(legendLine());
+  box.append(legendLine(!!(a.stats && a.stats.share && a.stats.share.HYDRATION_BREAK)));
   const dir = mk('div', 'me-dir'), note = a.directionCheck && a.directionCheck.note;
   if (note) { const n = mk('p', 'me-note', note); n.setAttribute('role', 'note'); dir.append(n); }
   for (const line of directionLines(halfSaved(), a.directionCheck)) dir.append(mk('p', line.warn ? 'warn' : null, line.text));
@@ -3246,7 +3428,7 @@ function reviewLeftOut(m) {
 function wire() {
   const on = (id, event, fn) => { const el = byId(id); if (el) el.addEventListener(event, fn); };
   const changed = () => { st.message = ''; st.messageError = false; readSetup(); schedulePlan(); paint(); };
-  for (const id of ['mpStartIn', 'mpEndIn', 'mpB0In', 'mpB1In']) {
+  for (const id of ['mpStartIn', 'mpEndIn', 'mpB0In', 'mpB1In', 'mpHyd1a', 'mpHyd1b', 'mpHyd2a', 'mpHyd2b']) {
     on(id, 'input', changed);
     on(id, 'change', () => { changed(); writeSetup(); });
     on(id, 'keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
@@ -3254,6 +3436,14 @@ function wire() {
   }
   on('mpWhole', 'click', () => { st.setup.start = 0; st.setup.end = null; if (st.setup.half) defaultBreak(); writeSetup(); changed(); });
   on('mpHalf', 'change', () => { st.setup.half = byId('mpHalf').checked; if (st.setup.half && (!isNum(st.setup.b0) || !isNum(st.setup.b1))) defaultBreak(); writeSetup(); changed(); });
+  for (const i of [0, 1]) {
+    on(`mpHyd${i + 1}`, 'change', () => {
+      const h = st.setup.hyd[i];
+      h.on = byId(`mpHyd${i + 1}`).checked;
+      if (h.on && (!isNum(h.a) || !isNum(h.b))) defaultHydration(i);
+      writeSetup(); changed();
+    });
+  }
   on('mpWorkers', 'change', changed);
   on('mpAnalyze', 'click', startMatch);
   on('mpStartOver', 'click', startMatch);

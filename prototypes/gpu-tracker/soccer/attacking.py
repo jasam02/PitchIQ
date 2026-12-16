@@ -71,7 +71,7 @@ import math
 
 import numpy as np
 
-VERSION = '1'
+VERSION = '2'
 BOX_DEPTH, BOX_HALF = 16.5, 20.16        # the penalty area (law 1): 16.5 m deep, 40.32 m wide
 SIX_DEPTH, SIX_HALF = 5.5, 9.16          # the goal area
 GOAL_HALF = 3.66                          # half the goal's width
@@ -115,6 +115,7 @@ CORNER_KICK_S = 25.0
 CORNER_LAYOUT_M = 2.5
 CORNER_CROWD = 5
 CORNER_DEDUP_S = 25.0
+CORNER_LAYOUT_GAP_S = .5      # layout moments this close are one burst (the raw candidates)
 CORNER_FOLLOW_S = 10.0
 CORNER_GOAL_S = 12.0
 CORNER_SHORT_M = 12.0
@@ -380,7 +381,7 @@ def classify(c, f):
         return None, fast, held
     if f['pathRms'] is not None and f['pathRms'] > PATH_RMS_M:
         return None, fast, held
-    if f['state'] == 'OUT_OF_PLAY':
+    if f['state'] in ('OUT_OF_PLAY', 'HYDRATION_BREAK'):
         return None, fast, held
     if c.get('mouth') is not None and c['mouth'] < MOUTH_DEG:
         return None, fast, held
@@ -586,9 +587,11 @@ def entry_summary(items, teams=TEAMS):
 
 
 # ---------------------------------------------------------------- corners
-def _corner_candidates(ball, data, events):
+def _corner_candidates(ball, data, events, raw=False):
     """Possible corner kicks: the ball still near a corner point and then kicked, a corner layout (someone at a corner
-    with a crowd in that penalty area), the state's CORNER_KICK events; one per CORNER_DEDUP_S, the ball's first."""
+    with a crowd in that penalty area), the state's CORNER_KICK events; one per CORNER_DEDUP_S, the ball's first.
+    raw: (every signal at its own time, not merged; each corner point's layout bursts [[t0, t1]], gaps of
+    CORNER_LAYOUT_GAP_S or less joined) for soccer/events/corners.py."""
     t, x, y, L, W = ball.t, ball.x, ball.y, ball.L, ball.W
     sp = np.asarray(ball.T['bspeed'], float)
     idx = ball.obs
@@ -609,22 +612,31 @@ def _corner_candidates(ball, data, events):
             tk = float(t[fast[0]]) if len(fast) else float(t[still[-1]])
             cands.append({'t': tk, 'src': 'ball', 'corner': (cx, cy), 'kick': bool(len(fast))})
     last = {}
+    bursts = {p: [] for p in points}
     for s in range(data.samples):
         r = data.rows(s)
         if r.stop == r.start:
             continue
         xs, ys = data.x[r], data.y[r]
+        ts = float(data.t[s])
         for cx, cy in points:
             if np.any(np.hypot(xs-cx, ys-cy) <= CORNER_LAYOUT_M):
                 inbox = int(np.sum((np.abs(xs-cx) <= BOX_DEPTH) & (np.abs(ys-W/2) <= BOX_HALF)))
                 if inbox >= CORNER_CROWD:
-                    if float(data.t[s])-last.get((cx, cy), -1e9) > CORNER_DEDUP_S:
-                        cands.append({'t': float(data.t[s]), 'src': 'layout', 'corner': (cx, cy)})
-                    last[(cx, cy)] = float(data.t[s])
+                    if ts-last.get((cx, cy), -1e9) > CORNER_DEDUP_S:
+                        cands.append({'t': ts, 'src': 'layout', 'corner': (cx, cy)})
+                    last[(cx, cy)] = ts
+                    b = bursts[(cx, cy)]
+                    if b and ts-b[-1][1] <= CORNER_LAYOUT_GAP_S:
+                        b[-1][1] = ts
+                    else:
+                        b.append([ts, ts])
     for e in events:
         if e['type'] == 'CORNER_KICK':
             cands.append({'t': float(e['t']), 'src': 'state', 'corner': None, 'team': e.get('team')})
     cands.sort(key=lambda c: c['t'])
+    if raw:
+        return cands, bursts
     out = []
     for c in cands:
         if out and c['t']-out[-1]['t'] <= CORNER_DEDUP_S:
@@ -699,10 +711,13 @@ def corners(T, data, engine, state, shot_list, ball=None):
 # ---------------------------------------------------------------- the whole analysis
 def analyse(T, data, engine, state):
     """The match's attacking analysis for the page (attacking.js): pitch, halves, shots, corners, entries, their
-    summaries per team, the coverage and the notes."""
-    ball = _Ball(T)
-    shot_list = shots(T, data, engine, state)
-    corner_list = corners(T, data, engine, state, shot_list, ball=ball)
+    summaries per team, the coverage and the notes; since VERSION '2' the shots, corners, key passes, assists,
+    important passes, offsides, xG and the unified event records come from the event layer (soccer/events: its rules
+    replace SHOTS and CORNERS above, which shots() and corners() still compute), the entries from entries()."""
+    from soccer import events as ev
+    E = ev.analyse(T, data, engine, state)
+    shot_list = sorted(E['shots']+E['possibleShots'], key=lambda s: s['t'])
+    corner_list = E['corners']
     entry_list = entries(data, engine)
     halves = []
     for k, p in enumerate(data.periods):
@@ -715,20 +730,17 @@ def analyse(T, data, engine, state):
     A = engine.actions
     dt = float(np.median(np.diff(data.t))) if data.samples > 1 else 0.0
     live_s = float(np.sum(A.live))*dt if dt > 0 else None
-    summary = {}
-    for team in TEAMS:
-        mine = [x for x in shot_list if x['team'] == team]
-        counted = [x for x in mine if x['tier'] in ('goal', 'likely')]
-        summary[team] = {'goals': sum(1 for x in mine if x['tier'] == 'goal'), 'shots': len(counted),
-                         'onTarget': sum(1 for x in counted if x['outcome'] in ('goal', 'saved')),
-                         'possible': sum(1 for x in mine if x['tier'] == 'possible'),
-                         'corners': sum(1 for x in corner_list if x['team'] == team)}
+    summary = {team: dict(E['summary'][team]) for team in TEAMS}
     notes = []
     if not halves:
         notes.append('The halves of this match were not found, so only the whole match can be shown.')
     if summary['A']['corners'] + summary['B']['corners'] == 0:
         notes.append('No corner was seen: a corner counts only when the ball is seen still by the flag and then kicked while '
                      'players crowd the penalty area (or the match state has it), which a distant camera often misses.')
+    notes += E['notes']
     return {'version': VERSION, 'pitch': {'length': float(data.length), 'width': float(data.width)}, 'halves': halves,
             'shots': shot_list, 'corners': corner_list, 'entries': entry_list, 'entrySummary': entry_summary(entry_list),
-            'summary': summary, 'coverage': {'tracked': tracked_share(data, A), 'liveSeconds': _f(live_s, 1)}, 'notes': notes}
+            'summary': summary, 'coverage': {'tracked': tracked_share(data, A), 'liveSeconds': _f(live_s, 1)}, 'notes': notes,
+            'keyPasses': E['keyPasses'], 'importantPasses': E['importantPasses'], 'offsides': E['offsides'],
+            'events': E['events'], 'players': E['players'], 'xgModel': E['xgModel'], 'accuracy': E['accuracy'],
+            'eventsVersion': E['version']}

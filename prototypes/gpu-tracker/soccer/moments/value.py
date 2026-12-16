@@ -22,9 +22,10 @@ from the ball (pressure, support, runs, recovery) are SUPERSEDED: they are never
 THE SCORE (ordinal, for ranking only; a heuristic built from the parts below, not a validated measure of coaching value):
     detector strength (what the action did) x consequence strength x how well it was seen (evidence) x how sure the
     reading is (interpretation) x how visible the focus player is on the video x the level's emphasis (BAND_WEIGHTS)
-SITUATIONS. Two moments of one team are one situation when their key times are within SAME_S, both are positive or
-both improvements, and they share a person or are of one kind; the better stays, the other is listed as 'related'. A
-positive and an improvement close together are different decisions and both stay.
+SITUATIONS. Two moments of one team are one situation when both are positive or both improvements and their key times
+are within SAME_S with a person in common, or within SEQUENCE_S and of one kind (one sequence: PSG v Bayern 106:25 and
+106:34, one Bayern build-up, 'free between the lines' featured twice); the better stays, the other is listed as
+'related'. A positive and an improvement close together are different decisions and both stay.
 DIVERSITY. The lists are filled best first, each further moment of an already chosen kind weighted by KIND_DECAY and of
 an already covered dimension by DIMENSION_DECAY, at most MAX_PER_KIND of one kind; a moment under MIN_SCORE is never
 featured. Fewer moments are shown when fewer pass.
@@ -51,6 +52,7 @@ MIN_BOX_PX = 24.0
 IN_PLAY_MS = 1.0          # m/s: the median, over a moment's window, of the placed players' median speed per sample
 IN_PLAY_MIN_PEOPLE = 6    # ... counted on the samples with this many people placed
 SAME_S = 5.0
+SEQUENCE_S = 20.0
 KIND_DECAY, DIMENSION_DECAY = .6, .85
 MAX_PER_KIND = 2
 MIN_SCORE = .25
@@ -175,9 +177,10 @@ def situations(eps):
     for e in sorted(eps, key=lambda e: -e['value']['score']):
         clash = None
         for k in keep:
-            if k['category'] != e['category'] or abs(k['tKey']-e['tKey']) > SAME_S:
+            near = abs(k['tKey']-e['tKey'])
+            if k['category'] != e['category'] or near > SEQUENCE_S:
                 continue
-            if _people(k) & _people(e) or k['kind'] == e['kind']:
+            if (near <= SAME_S and _people(k) & _people(e)) or k['kind'] == e['kind']:
                 clash = k
                 break
         if clash is not None:

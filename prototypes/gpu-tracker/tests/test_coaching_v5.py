@@ -564,6 +564,13 @@ class Gate(unittest.TestCase):
         strengths, _, _, _ = run_select([ep('press_won', 10), ep('interception', 12)])   # same player, 2 s apart
         self.assertEqual(len(strengths), 1)
 
+    def test_one_kind_twice_in_one_sequence_is_shown_once(self):
+        # PSG v Bayern 106:25 and 106:34: one Bayern build-up, 'free between the lines' featured twice
+        eps = [ep('press_won', 10, people=('p1',)), ep('press_won', 19, people=('p2',)), ep('press_won', 40, people=('p3',))]
+        strengths, _, _, _ = run_select(eps)
+        self.assertEqual([e['tKey'] for e in strengths], [10.0, 40.0])
+        self.assertIn('press_won-19', strengths[0].get('related', []))
+
     def test_at_most_two_of_a_kind_and_nothing_padded(self):
         eps = [ep('press_won', 100*i, people=(f'p{i}',)) for i in range(5)]+[ep('interception', 1000, people=('q',))]
         strengths, improvements, _, _ = run_select(eps)

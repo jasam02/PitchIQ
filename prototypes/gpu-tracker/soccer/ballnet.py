@@ -13,7 +13,9 @@ Why this shape (the research, 2026-11-09; references in tools/annotations/ball/R
     starts at full resolution and outputs its heatmap at stride 2 (a 4 px ball is a 2 px blob).
 
 Input: FRAMES consecutive frames (offsets OFFSETS around the frame of interest, default -4, -2, 0, +2, +4), each carried
-into the middle frame's pixels, RGB in [0, 1], stacked as 3*FRAMES channels. Output: one logit map at stride 2; the
+into the middle frame's pixels, RGB in [0, 1], stacked as 3*FRAMES channels. The offsets count frames of 25-30 fps video
+(all training footage was 25 or 29.97/30 fps); at a higher frame rate each offset is stretched by frame_step(fps)
+frames (2 at 50 or 59.94 fps), so that the input spans the same time it did in training (+-0.13 to 0.16 s). Output: one logit map at stride 2; the
 ball is a peak (sigmoid of the logit = how sure it is that the ball is visible there).
 Plain PyTorch, no compiled engines (portable to cloud GPUs)."""
 import math
@@ -26,8 +28,21 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 OFFSETS = (-4, -2, 0, 2, 4)
+REFERENCE_FPS = 25.0   # the frame rate the offsets mean (training footage: 25 and 29.97/30 fps)
 STRIDE = 2
 WIDTHS = (32, 64, 128, 192)
+
+
+def frame_step(fps):
+    """How many source frames one unit of OFFSETS spans in video of this frame rate: round(fps / REFERENCE_FPS), at
+    least 1 (1 up to 37 fps, 2 at 50 and 59.94 fps, 5 at 120 fps). 1 when the frame rate is unknown."""
+    try:
+        fps = float(fps)
+    except (TypeError, ValueError):
+        return 1
+    if not math.isfinite(fps) or fps <= 0:
+        return 1
+    return max(1, int(round(fps/REFERENCE_FPS)))
 
 
 def _cbr(i, o, s=1):

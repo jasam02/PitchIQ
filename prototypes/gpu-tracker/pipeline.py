@@ -23,7 +23,7 @@ import torch
 from ultralytics import YOLO, settings
 from torchvision.ops import nms
 from download_model import get_model
-from soccer import ball_path, ball_track, camera_fit, imputation, labels, lens, pitch_model, registration, roster, stabilized, tracklets, visibility
+from soccer import ball_flight, ball_path, ball_track, camera_fit, imputation, labels, lens, pitch_model, registration, roster, stabilized, tracklets, visibility
 from soccer.identity import long_id
 from soccer.local import BotSortTracker
 from soccer.tracker import SoccerTracker, config_from
@@ -1011,8 +1011,9 @@ def finalize_ballnet(frames, tracker, timeline, video_path, model_path):
     """Offline pass 5 (setting ballModel): BallNet (soccer/ballnet.py) over every frame of the segment, its neighbours
     carried into each frame with the camera motion the run estimated, and the path decoded over its peaks
     (soccer/ball_track.py). Rewrites each frame's `ball` (ball_path.py's final path stays as `previous`); the ball's
-    pitch position comes from the registration's final homographies as in finalize_ball. Returns the report for
-    summary.ball.ballnet, or None."""
+    pitch position comes from the registration's final homographies as in finalize_ball, except a ball in the air
+    (ball_track.FLIGHTS: the frames' cameras from those homographies and the camera's place, flight_geometry), whose
+    pitch position, height and confidence come from its flight. Returns the report for summary.ball.ballnet, or None."""
     from soccer.ballnet_runner import BallRunner
     log = tracker.emitted_log()
     if len(log) != len(frames) or not frames:
@@ -1050,9 +1051,12 @@ def finalize_ballnet(frames, tracker, timeline, video_path, model_path):
         p, _, _ = registration.position(entry['H'], size, point, entry['confidence'])
         return p
     motions = [(e['M'], e['reliable'], e['cut']) for e in log]
-    report = ball_track.finalize(frames, [peaks.get(n, []) for n in numbers], motions, W, H, to_pitch)
+    geometry = flight_geometry(timeline, len(frames), size, getattr(tracker, 'match_camera', None), W, H) if ball_track.FLIGHTS else None
+    report = ball_track.finalize(frames, [peaks.get(n, []) for n in numbers], motions, W, H, to_pitch, geometry=geometry)
     for i, f in enumerate(frames):
         b = f['ball']
+        if b.get('height') is not None:
+            continue                 # in the air: its flight placed it (ball_track.airborne), not its foot on the grass
         if b.get('pitch') and timeline is not None and i < len(timeline) and timeline[i].get('H') is not None:
             _, c, sigma = registration.position(timeline[i]['H'], size, (b['center'][0]*W, min(1.0, b['center'][1]+b['box'][3]/2)*H), timeline[i]['confidence'],
                                                 None, timeline[i].get('disagreement'))
@@ -1062,8 +1066,26 @@ def finalize_ballnet(frames, tracker, timeline, video_path, model_path):
                 b['pitchSigma'] = [round(sigma[0], 1), round(sigma[1], 1)]
     ball_track.velocities(frames, (size.length, size.width), min_confidence=ball_path.TRUSTED)   # where it is going: trusted pitch positions only
     report['velocities'] = sum(1 for f in frames if f['ball'].get('pitchVelocity') is not None)
-    report.update(model=Path(model_path).name, version=runner.version, seconds=round(seconds, 1), msPerFrame=round(1000*seconds/max(1, len(frames)), 1))
+    report.update(model=Path(model_path).name, version=runner.version, seconds=round(seconds, 1), msPerFrame=round(1000*seconds/max(1, len(frames)), 1),
+                  frameStep=runner.last_step)
     return report
+
+
+def flight_geometry(timeline, n, size, match_camera, W, H):
+    """The cameras of a segment's n frames for the ball tracker's where-the-ball-can-be and ball-in-the-air rules
+    (ball_flight.Geometry): each frame's final homography (trusted ones: ball_flight.TRUST) seen from the camera's place,
+    the match camera's when the run has one (camera_fit.MatchCamera.C: z down), else the place those homographies agree
+    on. None without a timeline or a place."""
+    if timeline is None or n <= 0:
+        return None
+    entries = [timeline[i] if i < len(timeline) else None for i in range(n)]
+    Hs = [None if e is None else e.get('H') for e in entries]
+    confidences = [None if e is None else e.get('confidence') for e in entries]
+    place = None
+    if match_camera is not None:
+        C = np.asarray(match_camera.C, np.float64)
+        place = (float(C[0]), float(C[1]), float(-C[2]))
+    return ball_flight.Geometry.build(Hs, confidences, (size.length, size.width), place, W, H)
 
 
 def build_report(frames, tracker, meta, gpu, config, elapsed, cancelled, previous, ball_report=None, identity_report=None):

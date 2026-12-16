@@ -13,6 +13,10 @@ What is checked:
 - the shot map: the counted shots with a place only, and the note naming those it cannot place;
 - the clips: Watch hands the page's moment player the item's window and chip (a possible shot asks to be checked),
   and Previous / Next step through the list it was opened from; corners open theirs;
+- version 2 (soccer/events): the summary's outcomes, PitchIQ estimated xG, key passes and assists (with their counted
+  shots only) and offsides (confirmed, + possible); the key-pass, most-important-pass and offside cards per team and
+  their clips (an assist that is also the top pass keeps its own Watch button to come back to); a version-1 analysis
+  shows none of them;
 - the states: nothing asked before the category is shown; a Segment run is told it needs a full match; missing offers
   "Work out attacking play" (posts {match}), building shows the progress and asks again until ready; an error is one
   line with Try again;
@@ -69,6 +73,26 @@ ANALYSIS = {
                 {'t': 3100.0, 'team': 'B', 'zone': 'third', 'channel': 'right', 'kept': False}],
     'coverage': {'tracked': .66, 'liveSeconds': 3000.0}, 'notes': ['A note from the server.']}
 READY = {'state': 'ready', 'analysis': ANALYSIS, 'teams': TEAMS, 'checks': {}}
+MDASH = chr(0x2014)
+# version 2 (soccer/events): the same match with xG on two of the counted shots, an assist and a key pass for Reds, a key
+# pass for Blues' possible shot (not counted, so not listed), the most important passes, and two offsides
+ANALYSIS2 = json.loads(json.dumps(ANALYSIS))
+ANALYSIS2['version'] = '2'
+ANALYSIS2['shots'][0].update(xg=0.31, service={'kind': 'assist', 'passType': 'through_ball'})
+ANALYSIS2['shots'][1].update(xg=0.08)
+ANALYSIS2['keyPasses'] = [
+    {'t': 97.0, 'team': 'A', 'shotT': 100.0, 'roles': ['assist'], 'passType': 'through_ball', 'shotOutcome': 'goal', 'xg': 0.31,
+     'players': {'passer': {'label': 'A-07'}, 'receiver': {'label': 'Player 9'}}},
+    {'t': 498.5, 'team': 'A', 'shotT': 500.0, 'roles': ['key_pass'], 'passType': 'cross', 'shotOutcome': 'saved', 'xg': 0.08,
+     'players': {'passer': {'label': 'A-02'}}},
+    {'t': 798.0, 'team': 'B', 'shotT': 800.0, 'roles': ['key_pass'], 'passType': 'pass', 'shotOutcome': 'unclear', 'players': {}}]
+ANALYSIS2['importantPasses'] = {'A': [{'t': 97.0, 'team': 'A', 'rank': 1, 'passType': 'through_ball',
+                                       'why': 'Led to a goal; took 6 opponents out of the game.',
+                                       'players': {'passer': {'label': 'A-07'}, 'receiver': {'label': 'Player 9'}}}], 'B': []}
+ANALYSIS2['offsides'] = [
+    {'t': 1500.0, 'team': 'B', 'status': 'confirmed', 'margin': 2.8, 'players': {'offside': {'label': 'B-54'}}, 'confirm': {'t': 1510.0}},
+    {'t': 3300.0, 'team': 'A', 'status': 'possible', 'margin': 2.3, 'players': {}}]
+READY2 = dict(READY, analysis=ANALYSIS2)
 RESULT = {'matchLevel': {'matchId': 'm1'}}
 
 HARNESS = r"""
@@ -151,11 +175,17 @@ function summary(s) {
     mapNote: E.mapNote.textContent, marks: v.marks.length, mapLabel: E.map.attrs['aria-label'],
     corners: kids(E.cornerBody).map((b) => ({team: b.dataset.team, text: b.textContent, buttons: find(b, (n) => n.tagName === 'BUTTON').map((x) => x.textContent)})),
     entries: kids(E.entryBody).map((b) => ({team: b.dataset.team, text: b.textContent})),
+    cards: Object.fromEntries([['passes', E.passCard], ['important', E.impCard], ['offsides', E.offCard]].map(([k, c]) => [k, {hidden: c.hidden,
+      teams: find(c, (n) => n.cls === 'at-team').map((b) => ({team: b.dataset.team, title: kids(b)[0].textContent,
+        items: find(b, (n) => n.cls === 'at-item').map((r) => ({when: kids(r)[0].textContent, what: kids(r)[1].textContent, why: kids(r)[1].title || null,
+          watch: find(r, (n) => n.tagName === 'BUTTON').map((x) => ({at: x.dataset.at, label: x.attrs['aria-label'], disabled: x.disabled}))})),
+        empty: find(b, (n) => n.cls === 'ps-left').map((q) => q.textContent)}))}])),
     how: E.howBody.textContent, checks: copy(v.checks), asked: s.asked.slice(), posted: copy(s.posted),
     watched: s.watched.map((w) => ({moment: w.moment, window: w.window, seek: w.seek, chip: w.chip, nav: typeof w.nav,
                                      back: w.back ? {label: w.back.label, title: w.back.title, go: typeof w.back.go} : null})),
     shown: s.shown, revealed: s.revealed.slice(),
     focused: find(s.root, (n) => n.focused).map((n) => ({at: n.dataset.at, label: n.attrs['aria-label'] || n.textContent, scrolled: n.scrolled || []})),
+    focusedCard: find(s.root, (n) => n.focused).map((n) => { let q = n.parentElement; while (q && !/ps-card/.test(q.cls)) q = q.parentElement; return q ? q.cls : null; }),
     rootText: s.root.textContent};
 }
 async function act(s, step, job) {
@@ -229,7 +259,8 @@ class Dashboard(unittest.TestCase):
         self.assertFalse(f['bodyHidden'])
         self.assertEqual(f['table']['head'], [['', ' Reds', ' Blues']])
         self.assertEqual(rows_of(f['table']), {
-            'Goals': ['2', '0'], 'Shots': ['3', '0'], 'Possible shots to check': ['0', '2'], 'On target': ['3 (100%)', '0'],
+            'Goals': ['2', '0'], 'Shots': ['3', '0'], 'Possible shots to check': ['0', '2'], 'On target': ['3', '0'],
+            'Off target': ['0', '0'], 'Blocked': ['0', '0'], 'Shot accuracy': ['100%', NDASH],
             'From inside the box': ['1', '0'], 'Corners': ['1', '1'], 'Final-third entries': ['1', '1'], 'Penalty-area entries': ['1', '0']})
         self.assertEqual(f['note'], 'Counts are of what the camera and the tracker saw: the ball was tracked for 66% of in-play time, so the real numbers '
                                     'can be higher. 2 possible shots still to check: mark each one Shot or Not a shot in the list below and the counts follow.')
@@ -280,7 +311,8 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(m['posted'], [{'url': '/api/attacking/check', 'body': {'match': 'm1', 'key': '800.00|B', 'verdict': 'shot'}}])
         self.assertEqual(rows_of(m['table'])['Shots'], ['3', '1'])
         self.assertEqual(rows_of(m['table'])['Possible shots to check'], ['0', '1'])
-        self.assertEqual(rows_of(m['table'])['On target'], ['3 (100%)', '0 (0%)'])
+        self.assertEqual(rows_of(m['table'])['On target'], ['3', '0'])
+        self.assertEqual(rows_of(m['table'])['Shot accuracy'], ['100%', '0%'], 'the accuracy follows the check')
         self.assertEqual(rows_of(m['table'])['From inside the box'], ['1', '1'])
         self.assertEqual((m['rows'][2]['status'], m['rows'][2]['buttons'][1]['pressed']), ('counted', 'true'))
         self.assertTrue(m['rows'][2]['text'].endswith('Shot ' + DOT + ' checked'))
@@ -341,6 +373,76 @@ class Dashboard(unittest.TestCase):
         self.assertIn('Final third: 1Left 1Centre 0Right 0kept the ball after 1 of 1', f['entries'][0]['text'])
         self.assertIn('Penalty area: 1Left 0Centre 1Right 0kept the ball after 0 of 1', f['entries'][0]['text'])
         self.assertIn('Penalty area: 0', f['entries'][1]['text'])
+
+
+@unittest.skipUnless(NODE, 'needs node to run attacking.js')
+class EventsV2(unittest.TestCase):
+    def test_the_summary_adds_outcomes_xg_passes_and_offsides(self):
+        full, half = run({'answers': [READY2]}, {'answers': [READY2], 'steps': [{'do': 'filter', 'value': 'half:0', 'name': 'first'}]})
+        full = full['first']
+        self.assertEqual(rows_of(full['table']), {
+            'Goals': ['2', '0'], 'Shots': ['3', '0'], 'Possible shots to check': ['0', '2'], 'On target': ['3', '0'],
+            'Off target': ['0', '0'], 'Blocked': ['0', '0'], 'Shot accuracy': ['100%', NDASH],
+            'PitchIQ estimated xG': ['0.39', NDASH], 'Key passes': ['1', '0'], 'Assists': ['1', '0'],
+            'From inside the box': ['1', '0'], 'Corners': ['1', '1'], 'Offsides': ['0 (+1 possible)', '1'],
+            'Final-third entries': ['1', '1'], 'Penalty-area entries': ['1', '0']},
+            "Blues' key pass is for a possible shot: not counted; the goal without a strike seen has no xG")
+        first = rows_of(half['first']['table'])
+        self.assertEqual((first['Offsides'], first['Key passes'], first['Assists']), (['0', '1'], ['1', '0'], ['1', '0']))
+
+    def test_the_pass_and_offside_cards(self):
+        c = run({'answers': [READY2]})[0]['first']['cards']
+        self.assertEqual([c[k]['hidden'] for k in ('passes', 'important', 'offsides')], [False, False, False])
+        a, b = c['passes']['teams']
+        self.assertEqual((a['team'], a['title'], b['title'], b['empty']),
+                         ('A', f'Reds {DOT} 1 key pass, 1 assist', f'Blues {DOT} 0 key passes, 0 assists', ['None seen in this range.']))
+        self.assertEqual([(i['when'], i['what']) for i in a['items']], [
+            ('01:37', f'Assist {DOT} through ball {DOT} A-07 to Player 9 {DOT} goal, 0.31 xG'),
+            ('08:19', f'Key pass {DOT} cross {DOT} A-02 to a player {DOT} shot saved, 0.08 xG')])
+        self.assertEqual(a['items'][0]['watch'], [{'at': 'watch-pass', 'label': 'Watch the pass at 01:37', 'disabled': False}])
+        ia, ib = c['important']['teams']
+        self.assertEqual([(i['when'], i['what'], i['why']) for i in ia['items']], [
+            ('01:37', f'#1 {DOT} through ball {DOT} A-07 to Player 9 {MDASH} Led to a goal; took 6 opponents out of the game.',
+             'Led to a goal; took 6 opponents out of the game.')])
+        self.assertEqual(ia['items'][0]['watch'][0]['at'], 'watch-important')
+        self.assertEqual(ib['empty'], ['None stood out in this range.'])
+        oa, ob = c['offsides']['teams']
+        self.assertEqual((oa['title'], ob['title']), (f'Reds {DOT} 0 offsides, 1 possible', f'Blues {DOT} 1 offside'))
+        self.assertEqual([(i['when'], i['what']) for i in oa['items'] + ob['items']], [
+            ('55:00', f'Possible offside {DOT} 2.3 m beyond the second-last defender'),
+            ('25:00', f'Offside {DOT} B-54 {DOT} 2.8 m beyond the second-last defender')])
+        self.assertEqual(ob['items'][0]['watch'], [{'at': 'watch-offside', 'label': 'Watch the offside at 25:00', 'disabled': False}])
+
+    def test_watch_a_pass_an_important_pass_and_an_offside(self):
+        steps = [{'do': 'button', 'at': 'watch-pass', 'name': 'assist'}, {'do': 'nav', 'd': 1, 'name': 'next'},
+                 {'do': 'button', 'at': 'watch-important', 'name': 'important'},
+                 {'do': 'button', 'at': 'watch-offside', 'k': 1, 'name': 'offside'},
+                 {'do': 'button', 'at': 'watch-offside', 'name': 'possible'},
+                 {'do': 'button', 'at': 'watch-pass', 'name': 'again'}, {'do': 'back', 'name': 'back'}]
+        out = run({'answers': [READY2], 'steps': steps})[0]
+        w = out['assist']['watched'][-1]
+        self.assertEqual((w['moment'], w['chip']['title'], w['chip']['badge'], w['chip']['counter'], w['chip']['details']),
+                         ('pass-97.00', f'Assist {DOT} Reds', 'Pass', '1 of 2', []))
+        self.assertEqual(w['chip']['finding'], f'Assist {DOT} through ball {DOT} A-07 to Player 9 {DOT} goal, 0.31 xG')
+        nx = out['next']['watched'][-1]
+        self.assertEqual((nx['moment'], nx['chip']['title'], nx['chip']['counter']), ('pass-498.50', f'Key pass {DOT} Reds', '2 of 2'))
+        im = out['important']['watched'][-1]
+        self.assertEqual((im['moment'], im['chip']['title'], im['chip']['badge'], im['chip']['counter'], im['chip']['details']),
+                         ('pass-97.00', f'Important pass {DOT} Reds', 'Pass', '', [['Why it ranks', 'Led to a goal; took 6 opponents out of the game.']]))
+        of = out['offside']['watched'][-1]
+        self.assertEqual((of['moment'], of['chip']['title'], of['chip']['badge'], of['chip']['details']),
+                         ('offside-1500.00', f'Offside {DOT} Blues', 'Offside', [['Restart', 'the other team restarted at 25:10']]))
+        self.assertEqual(of['chip']['note'], "An estimate from the tracked positions, not the referee's or VAR's call.")
+        po = out['possible']['watched'][-1]
+        self.assertEqual((po['chip']['title'], po['chip']['details']), (f'Possible offside {DOT} Reds', []))
+        self.assertEqual([(f['at'], f['label']) for f in out['back']['focused']], [('watch-pass', 'Watch the pass at 01:37')])
+        self.assertEqual(out['back']['focusedCard'], ['ps-card at-passes'],
+                         "back from the assist comes to the assist's own button, not the important pass at the same moment")
+
+    def test_a_version_1_analysis_has_no_new_cards(self):
+        f = run({})[0]['first']
+        self.assertEqual([f['cards'][k]['hidden'] for k in ('passes', 'important', 'offsides')], [True, True, True])
+        self.assertFalse({'PitchIQ estimated xG', 'Key passes', 'Assists', 'Offsides'} & set(rows_of(f['table'])))
 
 
 @unittest.skipUnless(NODE, 'needs node to run attacking.js')
@@ -448,8 +550,8 @@ class PageWiring(unittest.TestCase):
         self.assertIn('<button type="button" data-cat="possession" role="tab" aria-selected="false">Ball possession</button>'
                       '<button type="button" data-cat="attacking" role="tab" aria-selected="false">Attacking</button></div>', p)
         self.assertIn('<div class="toolbar" data-cat-bar="attacking" hidden><label>Range <select id="atRange"><option value="full">Full match</option>'
-                      '</select></label></div></div><div class="an-grid">', p)
-        self.assertIn('<div class="ps at" id="atDash" role="region" aria-label="Attacking play" hidden></div></div></section>', p)
+                      '</select></label></div></div><div class="an-grid" hidden>', p)
+        self.assertIn('<div class="ps at" id="atDash" role="region" aria-label="Attacking play" hidden></div><div class="ms" id="msDash"', p)
         self.assertRegex(p, r'<script src="/possession_stats.js"></script>\s*<script src="/attacking.js"></script>')
         self.assertIn('#atDash[hidden]{display:none!important}', p)
         self.assertIn('.at-list-bar button[aria-pressed=true],.at-check[aria-pressed=true]{', p)
@@ -485,8 +587,8 @@ class PageWiring(unittest.TestCase):
         scoped = json.loads(re.search(r"const SCOPED = (\[[^\]]*\]);", m).group(1).replace("'", '"'))
         self.assertIn('/api/attacking', scoped)
         self.assertIn("function attackPanel() { try { return typeof attackingStats !== 'undefined' && attackingStats ? attackingStats : null; } catch (e) { return null; } }", m)
-        self.assertIn("['ball possession', statsPanel()], ['attacking', attackPanel()]]) {", m)
-        self.assertIn('for (const panel of [analytics, teamShape, coaching, possession, statsPanel(), attackPanel()]) {', m)
+        self.assertIn("['ball possession', statsPanel()], ['attacking', attackPanel()], ['match stats', statsBoard()]]) {", m)
+        self.assertIn('for (const panel of [analytics, teamShape, coaching, possession, statsPanel(), attackPanel(), statsBoard()]) {', m)
 
     def test_the_server_serves_the_script(self):
         self.assertIn("@app.get('/attacking.js')\n    def attacking_script():\n        return send_file(ROOT/'attacking.js', mimetype='application/javascript')", self.server)

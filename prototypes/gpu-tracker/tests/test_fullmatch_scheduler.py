@@ -255,7 +255,7 @@ class FakeCalibration(types.ModuleType):
     def chunks(self, indices, size=5, gaps=(1,), periods=None):
         return [indices[i:i+size+1] for i in range(0, len(indices), size)]
 
-    def discover(self, rows, pairs, segments, fps, width, height, size=None, manual=()):
+    def discover(self, rows, pairs, segments, fps, width, height, size=None, manual=(), confirm=None):
         if self.fail_discover:
             raise RuntimeError('fake discover failure')
         self.rows = sorted(r['index'] for r in rows)

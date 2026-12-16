@@ -359,6 +359,114 @@ class WordsTests(unittest.TestCase):
         self.assertIn('Team A had less of the ball than Team B, which is a fact rather than part of this rating.', b['why'])
 
 
+def conceded(n, typ, category, scored=()):
+    """A goals section: n conceded goals, each with one breakdown finding of type typ in category, and scored goals with
+    (type, category) findings."""
+    def goal(t, side, items):
+        return {'id': f'goal-{t:.1f}', 't': t, 'breakdown': {side: [{'type': ty, 'category': ca, 'text': 'x', 't': t-20.0,
+                                                                      'players': []} for ty, ca in items]}}
+    return {'conceded': [goal(100.0*(k+1), 'improvements', [(typ, category)]) for k in range(n)],
+            'scored': [goal(150.0*(k+1), 'positives', [item]) for k, item in enumerate(scored)]}
+
+
+class GoalsInTheOverviewTests(unittest.TestCase):
+    """Goals never change a rating, but the overview and a category's summary never contradict them (amateur: 'no clear
+    weakness' and transitions 'excellent' for a team that lost 0-4, most of the goals straight after a lost loose ball)."""
+
+    def test_a_category_the_conceded_goals_point_to_leads_the_priorities_and_is_no_strength(self):
+        plain = section(rich(), 5)
+        self.assertIn('attacking_support', [x['category'] for x in plain['overview']['strengths']])
+        goals = conceded(3, 'rest_defence', 'attacking_support')     # a category only to see a strength lose its place
+        sec = section(rich(), 5, goals=goals)
+        ov = sec['overview']
+        self.assertNotIn('attacking_support', [x['category'] for x in ov['strengths']])
+        self.assertEqual((ov['priorities'][0]['category'], ov['priorities'][0]['fromGoals']), ('attacking_support', True))
+        self.assertIn('The main areas for Team A to work on are attacking support and team balance.', ov['text'])
+        self.assertIn('All three goals Team A conceded came when they lost the ball with too few players behind it.', ov['text'])
+        support = cat(sec, 'attacking_support')
+        self.assertEqual(support['score'], cat(plain, 'attacking_support')['score'])       # never a rating
+        self.assertEqual(support['summary'], 'Team A almost always supported the player on the ball. Even so, all three '
+                                             'goals Team A conceded came when they lost the ball with too few players behind it.')
+        self.assertTrue(support['concerns'][0].startswith("When Team A lost the ball before Team B's goal at 01:40"),
+                        support['concerns'])
+        self.assertTrue(support['pointers'])
+        self.assertEqual(vc.audit(narrative(sec))['measures'], [])
+
+    def test_one_goal_conceded_names_its_category_and_two_of_four_do(self):
+        one = section(empty_cols(), 5, goals=conceded(1, 'no_pressure', 'pressing_cover'))
+        self.assertIn('The main area for Team A to work on is pressing and cover. The goal Team A conceded came with '
+                      'little pressure on the ball.', one['overview']['text'])
+        self.assertNotIn('pressing and cover', one['overview']['text'].split('too few clear moments to rate')[-1].split('.')[0])
+        goals = conceded(4, 'loose_ball_lost', 'transitions')
+        goals['conceded'][2]['breakdown']['improvements'][0].update(type='no_pressure', category='pressing_cover')
+        goals['conceded'][3]['breakdown']['improvements'][0].update(type='organised_beaten', category='defensive_organisation')
+        sec = section(empty_cols(), 5, goals=goals)
+        self.assertEqual([x['category'] for x in sec['overview']['priorities']], ['transitions'])   # 2 of 4; 1 of 4 is not
+        self.assertIn('Two of the four goals Team A conceded began with a loose ball they did not keep or clear.',
+                      sec['overview']['text'])
+
+    def test_the_scored_goals_are_said_and_no_category_they_name_is_called_too_few_to_judge(self):
+        goals = conceded(0, None, None, scored=[('won_loose_ball', 'transitions'), ('won_loose_ball', 'transitions')])
+        sec = section(empty_cols(), 5, goals=goals)
+        self.assertIn("Both of Team A's goals began with a loose ball they won.", sec['overview']['text'])
+        self.assertIn("Both of Team A's goals began with a loose ball they won.", cat(sec, 'transitions')['summary'])
+
+    def test_no_clear_weakness_says_the_featured_moments_still_show_things_to_work_on(self):
+        c = empty_cols()
+        c['support'] = mixed([(32, lambda t, s: [t, s, 3, 1, 0, 60.0, 10])])
+        sec = section(c, 5)
+        self.assertIn(pf.NO_WEAKNESS, sec['overview']['text'])
+        out = pf.with_moments(sec)
+        self.assertIn(pf.NO_WEAKNESS_MOMENTS, out['overview']['text'])
+        self.assertNotIn(pf.NO_WEAKNESS, out['overview']['text'])
+        self.assertIn(pf.NO_WEAKNESS, sec['overview']['text'])                  # a copy: the section is not changed
+        self.assertIs(pf.with_moments(None), None)
+
+
+class SpellsInOpenPlayTests(unittest.TestCase):
+    """A possession spell counts only its open play (PSG v Bayern 15:18: 'lost the ball within moments' was the ball
+    picked up in the wait after a foul the match state saw late)."""
+
+    def test_spells_are_split_into_their_open_play_and_one_with_none_is_left_out(self):
+        data, eng = scene_engine(120)
+        T, ph = ms.T0, eng.ctx['A'].phase
+        for a, b in ((14, 30), (38, 43), (59, 63), (105, 108)):
+            ph[(data.t >= T+a-.01) & (data.t < T+b-.01)] = cx.DEAD
+        # Team A on the ball 10-20 (play stopped at 14), 40-50 (play from 43), 60-62 (all dead), 80-90 (all play),
+        # 100-118 (a stop 105-108 in it); Team B on it after each
+        tl = {'t0': [T+10, T+20, T+40, T+50, T+60, T+62, T+80, T+90, T+100, T+118],
+              't1': [T+20, T+25, T+50, T+55, T+62, T+65, T+90, T+95, T+118, T+119.5],
+              'state': [0, 1]*5, 'designation': [1]*10, 'possessor': [-1]*10, 'people': []}
+        got = [(round(r[0]-T, 1), round(r[1]-T, 1), r[2], r[5], r[7], r[8]) for r in pf._spells(eng, 'A', {'timeline': tl})]
+        self.assertEqual(got, [(10.0, 13.8, 3.8, 'stop', 3.8, False), (43.0, 50.0, 7.0, 'lost', 7.0, True),
+                               (80.0, 90.0, 10.0, 'lost', 10.0, False), (100.0, 104.8, 4.8, 'stop', 4.8, False),
+                               (108.0, 118.0, 10.0, 'lost', 10.0, True)])
+
+    def test_a_ball_lost_soon_after_a_restart_is_not_won_and_lost_at_once(self):
+        # Barcelona v Real Madrid 03:03: lost 8 s after a free kick, the first 7 of them the set piece being taken
+        rows = [[0.0, 2.0, 2.0, 10.0, 0.0, 'lost', 12.0, 2.0, True], [20.0, 22.0, 2.0, 10.0, 0.0, 'lost', 12.0, 2.0, False]]
+        self.assertEqual([x[2] for x in pf._status_events('ball_control', {'spells': rows}, lg.band(7))], [0, -1])
+
+
+class OverviewMomentTests(unittest.TestCase):
+    """An overview line opens the moment it quotes (PSG v Bayern: 'pressed the ball straight after losing it (03:44)'
+    opened the category's first example, 02:31)."""
+
+    @staticmethod
+    def one(text, examples):
+        c = {'id': 'transitions', 'title': 'Transitions', 'score': 90, 'status': 'scored', 'label': 'Excellent',
+             'positives': [text], 'concerns': [], 'summary': text, 'examples': examples, 'moments': [], 'goals': [],
+             'pointers': [], 'confidence': {'level': 'normal', 'decided': 40, 'concern': 0}}
+        return pf._overview([c], lg.band(7), 'Team A (white)', 600.0, {})['strengths'][0]['t']
+
+    def test_the_line_opens_the_moment_it_quotes(self):
+        ex = [{'kind': 'positive', 'clock': '02:31', 't': 151.4}, {'kind': 'positive', 'clock': '03:44', 't': 224.08}]
+        self.assertEqual(self.one('Team A pressed the ball straight after losing it (03:44).', ex), 224.08)
+        self.assertEqual(self.one('Team A moved the ball forward quickly (02:31, 03:44).', ex), 151.4)
+        self.assertIsNone(self.one("Before Team B's goal at 79:39, Team A's striker got close to it.", ex))   # not an example
+        self.assertEqual(self.one('Team A almost always reacted well.', ex), 151.4)                           # none quoted
+
+
 class ScanTests(unittest.TestCase):
     def test_the_scan_counts_the_players_behind_the_ball(self):
         s = ms.Scene(40, 'A')

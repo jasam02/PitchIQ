@@ -41,6 +41,16 @@ GROUND_HUE_TOL, GROUND_SAT_TOL = 6, 30   # at least this tolerance around the le
 GROUND_SHARE = .5        # of the lower frame that the learned colour must cover
 CIRCLE_CENTRE_TOLERANCE = .25 # an on-grass circle's centre lies this close to the halfway line in the ellipse's normalized coordinates (true circles: <= .07)
 CIRCLE_MAX_SPAN = .6     # frame widths: a straight marking longer than this is a line, never an arc of the circle (the near arc of amateur 3's circle at 22.3 s spans .47)
+# The paint the match camera's fits use (h_paint | v_paint, paint_thresholds): the ridge's fixed thresholds (darkest
+# channel >= PAINT_LOW, top-hat >= PAINT_TOPHAT) relaxed on a frame whose own grass is dark and smooth, down to the
+# grass's median + PAINT_LOW_SPREADS (brightness) / PAINT_TOPHAT_SPREADS (contrast) robust spreads, never below the floors.
+PAINT_LOW, PAINT_TOPHAT = 80, 28
+PAINT_LOW_SPREADS, PAINT_TOPHAT_SPREADS = 3.5, 6.0
+PAINT_LOW_FLOOR, PAINT_TOPHAT_FLOOR = 45, 22
+PAINT_MIN_GRASS = 2000   # mask pixels of grass a frame needs for its own thresholds (else the fixed ones)
+PAINT_MIN_RUN = 8        # mask pixels: a piece of paint only the frame's own thresholds pass counts when it spans this many ...
+PAINT_RESCUE = 3         # ... or holds this many pixels the fixed thresholds pass ...
+PAINT_GRASS_BOX, PAINT_GRASS_SHARE = 15, .75   # ... or lies inside the grass: this share of a square this wide around it (_long_paint)
 
 
 @dataclass
@@ -142,11 +152,51 @@ def _ground(hsv, colour):
             (hsv[..., 2] >= val/GROUND_VALUE_RATIO) & (hsv[..., 2] <= val*GROUND_VALUE_RATIO))
 
 
+def _median_spread(values):
+    """(median, median absolute deviation) of uint8 values, by their histogram."""
+    h = np.bincount(values, minlength=256)
+    c = h.cumsum()
+    m = int(np.searchsorted(c, c[-1]/2))
+    d = np.bincount(np.abs(np.arange(256)-m), weights=h, minlength=256).cumsum()
+    return m, float(np.searchsorted(d, d[-1]/2))
+
+
+def paint_thresholds(low, tophat, grass):
+    """(darkest-channel, top-hat) thresholds of the paint the camera fits use in this frame: a marking stands out from
+    the frame's own grass by PAINT_LOW_SPREADS robust spreads in brightness and PAINT_TOPHAT_SPREADS in contrast
+    (median + k x 1.4826 MAD over the grass pixels, which the few per cent of line pixels inside the grass mask do not
+    move), but never needs more than the fixed ridge thresholds nor less than the floors.
+
+    Why: the fixed thresholds were set on daylight broadcasts. PSG v Barcelona's tactical camera (an evening match,
+    a 720p encode) has its grass at a darkest channel of 34 and its markings at 90 (the 25th percentile 72), so a third
+    of the marking length failed the fixed 80 and a quarter the top-hat 28: the right camera's fits reached a median
+    paint precision of only .44 on 40 frames and the match camera was refused (calibration.match_camera, 63.5% of the
+    play left unplaced); replayed tick by tick (the tracker's _camera_fit) from that place, its searches found one
+    view in 570 s of play and goal celebrations. With these thresholds (and _long_paint) the same fits reach .63, the
+    match camera is kept, and the replayed play is fitted on every tick (the stadium-wide celebration views, whose
+    markings are a few pixels, on about half).
+    Stadium grass is smooth: the contrast threshold relaxes to its floor on 90-100% of the frames of the five
+    professional matches, the brightness threshold where the grass is dark (PSG v Barcelona 82% of the frames, BAR-RMA
+    95%, none of PSG v Bayern, Bosnia, CAN-ISL). Their right cameras' precision rises .02-.07 (PSG v Bayern .69 -> .76,
+    BAR-RMA .74 -> .78), stray paint by up to a third. Textured turf keeps the fixed contrast threshold: the user's
+    amateur match (artificial turf: a contrast spread of 5 against 1-2 on stadium grass) on every frame, its brightness
+    relaxed on 42%: precision .796 -> .792, where a rule on the grass brightness alone had doubled its stray paint."""
+    if int(np.count_nonzero(grass)) < PAINT_MIN_GRASS:
+        return float(PAINT_LOW), float(PAINT_TOPHAT)
+    ml, dl = _median_spread(low[grass])
+    mt, dt = _median_spread(tophat[grass])
+    lo = min(float(PAINT_LOW), max(float(PAINT_LOW_FLOOR), ml+PAINT_LOW_SPREADS*1.4826*max(dl, 1.0)))
+    th = min(float(PAINT_TOPHAT), max(float(PAINT_TOPHAT_FLOOR), mt+PAINT_TOPHAT_SPREADS*1.4826*max(dt, 1.0)))
+    return lo, th
+
+
 def line_masks(frame, ground=None):
     """Grass and white-paint masks at <= 640 px width. Paint is a thin bright ridge: the top-hat of the
     darkest colour channel (white is bright in all three, grass is dark in red and blue), so a 1-2 px
     far touchline blended with grass still stands out, while wide white advertising boards do not.
-    ground: a learned turf colour (ground_colour) that replaces the fixed grass rule."""
+    ground: a learned turf colour (ground_colour) that replaces the fixed grass rule.
+    h_paint / v_paint: the same with the frame's own thresholds (paint_thresholds), for the match camera's fits
+    (soccer/camera_fit.Evidence); every other reader keeps the fixed ridge."""
     h, w = frame.shape[:2]
     fw = min(FINE_W, w)
     fh = max(2, min(h, round(fw*h/w)))
@@ -158,16 +208,50 @@ def line_masks(frame, ground=None):
     high = cv2.max(cv2.max(b8, g8_), r8)
     spread = high.astype(np.int16)-low
     tophat = cv2.morphologyEx(low, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9)))
-    ridge = (tophat >= 28) & (spread <= 110) & (low >= 80)
+    ridge = (tophat >= PAINT_TOPHAT) & (spread <= 110) & (low >= PAINT_LOW)
+    paint_low, paint_tophat = paint_thresholds(low, tophat, grass)
     g8 = grass.astype(np.uint8)
     # Grass at >= 2 of the 4 pixels 3..6 px away on one side (box filters along the offset direction).
     above = cv2.filter2D(g8, -1, np.array([[1], [1], [1], [1], [0], [0], [0], [0], [0], [0], [0], [0], [0]], np.float32), anchor=(0, 6), borderType=cv2.BORDER_CONSTANT) >= 2
     below = cv2.filter2D(g8, -1, np.array([[0], [0], [0], [0], [0], [0], [0], [0], [0], [1], [1], [1], [1]], np.float32), anchor=(0, 6), borderType=cv2.BORDER_CONSTANT) >= 2
     left = cv2.filter2D(g8, -1, np.array([[1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]], np.float32), anchor=(6, 0), borderType=cv2.BORDER_CONSTANT) >= 2
     right = cv2.filter2D(g8, -1, np.array([[0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1]], np.float32), anchor=(6, 0), borderType=cv2.BORDER_CONSTANT) >= 2
+    h_line, v_line = ridge & above & below, ridge & left & right
+    if (paint_low, paint_tophat) == (PAINT_LOW, PAINT_TOPHAT):
+        h_paint, v_paint = h_line, v_line
+    else:
+        paint = (tophat >= paint_tophat) & (spread <= 110) & (low >= paint_low)
+        h_paint, v_paint = _long_paint(paint & above & below, paint & left & right, h_line | v_line, grass)
     return {'w': fw*2, 'h': fh*2, 'grass': grass, 'ridge': ridge, 'low': low, 'high': high, 'sum': b+g+r, 'tophat': tophat,
-            'h_line': ridge & above & below,   # paint with grass above and below
-            'v_line': ridge & left & right}    # paint with grass left and right
+            'h_line': h_line,     # paint with grass above and below
+            'v_line': v_line,     # paint with grass left and right
+            'h_paint': h_paint,   # the same with the frame's own thresholds (paint_thresholds, _long_paint)
+            'v_paint': v_paint,
+            'paintThresholds': (paint_low, paint_tophat)}
+
+
+def _long_paint(h_paint, v_paint, fixed, grass):
+    """h_paint, v_paint without the short specks off the grass that only the relaxed thresholds let through: a
+    connected piece (8-connected, both masks together) is kept when its bounding box spans PAINT_MIN_RUN mask pixels,
+    or it holds PAINT_RESCUE pixels of the fixed thresholds' paint (fixed: h_line | v_line, inside the relaxed paint),
+    or the grass covers PAINT_GRASS_SHARE of the PAINT_GRASS_BOX square around its pixels (their mean). A marking is long,
+    a dim marking's pieces hold its brighter pixels, and in a stadium-wide view its short pieces lie inside the grass
+    (PSG v Barcelona's celebration views: the removed pieces of the circle and the boxes had .92-.99 of grass around
+    them; without them their snaps fell under camera_fit.SNAP and 74% of 150 s was fitted, 29% with them removed).
+    Specks of the stands' noise, whose scattered pixels the grass rule takes for turf, pass none of the three (the
+    rendered broadcast frames' stands: their specks pulled the far touchline of a search 1.08 m off)."""
+    union = (h_paint | v_paint).astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(union, connectivity=8)
+    if n <= 1:
+        return h_paint, v_paint
+    keep = np.maximum(stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT]) >= PAINT_MIN_RUN
+    keep |= np.bincount(lab[fixed & (union > 0)], minlength=n) >= PAINT_RESCUE
+    around = cv2.blur(grass.astype(np.float32), (PAINT_GRASS_BOX, PAINT_GRASS_BOX))
+    on = union > 0
+    keep |= np.bincount(lab[on], around[on], minlength=n)/np.maximum(stats[:, cv2.CC_STAT_AREA], 1) >= PAINT_GRASS_SHARE
+    keep[0] = False
+    kept = keep[lab]
+    return h_paint & kept, v_paint & kept
 
 
 def sample_frame(frame, masks=None):

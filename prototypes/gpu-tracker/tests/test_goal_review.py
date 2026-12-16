@@ -768,5 +768,47 @@ class WonJustBeforeTheGoal(unittest.TestCase):
         self.assertFalse(self.veto(side='conceding', t=None, type='won_duel'))
 
 
+class TheSetPieceStartsTheAttack(unittest.TestCase):
+    """PSG v Bayern 32:34: a corner taken after 36 s of players walking into the box (read as play by the match state)
+    was told as 'the attack that led to the goal'; the scoring team's set piece starts the attack at its kick."""
+
+    def run_start(self, team='A', how='set_piece', corner=True, kick=60.0, seq=None, creation=True, restart=None):
+        import types
+        r = {'t0': kick-1.0, 't1': kick, 'team': team, 'facts': {'how': how, 'corner': corner}}
+        sq = types.SimpleNamespace(restart=r, creation=r if creation else None)
+        me = types.SimpleNamespace(team='A', window={'t0': 30.0, 'end': 70.0}, seq=seq, parts=None,
+                                   g=types.SimpleNamespace(restart=restart))
+        me._parts = lambda: setattr(me, 'parts', 'cut')
+        grv.Review._set_piece_start(me, sq)
+        return me
+
+    def test_the_scoring_teams_corner_starts_the_attack_at_the_kick(self):
+        me = self.run_start(seq={'t0': 31.0, 't1': 70.0, 'kind': 'open'})
+        self.assertEqual((me.seq['t0'], me.seq['t1'], me.seq['kind'], me.seq['setPiece']), (60.0, 70.0, 'set_piece', 'corner'))
+        self.assertEqual(me.parts, 'cut', 'the window is cut again at the kick')
+        self.assertEqual(self.run_start(corner=False).seq['setPiece'], 'set piece')
+
+    def test_other_restarts_and_kicks_outside_the_window_change_nothing(self):
+        before = {'t0': 31.0, 't1': 70.0, 'kind': 'open'}
+        for kw in ({'team': 'B'}, {'how': 'throw_in'}, {'creation': False}, {'kick': 75.0}, {'kick': 25.0}):
+            me = self.run_start(seq=dict(before), **kw)
+            self.assertEqual((me.seq, me.parts), (before, None), kw)
+        # an attack already starting at (or half a second before) the kick is kept
+        me = self.run_start(seq={'t0': 59.6, 't1': 70.0, 'kind': 'open'})
+        self.assertEqual((me.seq['kind'], me.parts), ('open', None))
+
+    def test_a_breakdown_starting_at_a_restart_read_on_the_frames_names_it(self):
+        # goals.Goal._from_restart started the breakdown at this restart (PSG v Bayern 76:58, a throw-in): named so
+        for how, corner, word in (('throw_in', False, 'throw-in'), ('set_piece', True, 'corner'), ('set_piece', False, 'set piece')):
+            me = self.run_start(how=how, corner=corner, seq={'t0': 60.0, 't1': 70.0, 'kind': 'restart'},
+                                restart={'t': 60.0, 'how': 'frames'})
+            self.assertEqual((me.seq['kind'], me.seq['setPiece'], me.parts), ('set_piece', word, 'cut'), how)
+        # a restart the match state saw keeps its words; a throw-in never moves the start
+        me = self.run_start(seq={'t0': 60.0, 't1': 70.0, 'kind': 'restart'}, restart={'t': 60.0})
+        self.assertEqual((me.seq['kind'], me.parts), ('restart', None))
+        me = self.run_start(how='throw_in', seq={'t0': 31.0, 't1': 70.0, 'kind': 'open'})
+        self.assertEqual((me.seq['t0'], me.parts), (31.0, None))
+
+
 if __name__ == '__main__':
     unittest.main()

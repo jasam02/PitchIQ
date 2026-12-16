@@ -374,5 +374,131 @@ class TrackerTests(unittest.TestCase):
         self.assertGreater(landmark_error(by_time[5.4].H, P)[0], 2.0)
 
 
+def evening(img):
+    """An evening match's frame: the render darkened until its grass's darkest channel is ~25 and its markings' ~85, of
+    which a 1-2 px line keeps less (PSG v Barcelona's tactical camera: grass 34, markings 72-90)."""
+    import cv2
+    return cv2.convertScaleAbs(img, alpha=.33, beta=8)
+
+
+class EveningPaintTests(unittest.TestCase):
+    """The paint the camera fits use with the frame's own thresholds (pitch.paint_thresholds, pitch.line_masks' h_paint
+    and v_paint): an evening match's dim markings count, textured turf keeps the fixed thresholds, and specks only the
+    lower thresholds let through are left out."""
+
+    def test_an_evening_frames_markings_are_found_with_its_own_thresholds(self):
+        cam = camera_fit.MatchCamera(*PLACE, W, H)
+        for name, (target, focal) in VIEWS.items():
+            P = view(target, focal)
+            masks = pitch.line_masks(evening(broadcast.render(P, stands=True)))
+            self.assertEqual(masks['paintThresholds'], (pitch.PAINT_LOW_FLOOR, pitch.PAINT_TOPHAT_FLOOR), name)
+            # With the fixed thresholds the camera finds nothing in this light (PSG v Barcelona: no search found a view
+            # in 210 s of play).
+            fixed = camera_fit.Evidence({'h_line': masks['h_line'], 'v_line': masks['v_line']}, W, H)
+            self.assertIsNone(camera_fit.search(cam, fixed), name)
+            fit = camera_fit.search(cam, camera_fit.Evidence(masks, W, H))
+            self.assertIsNotNone(fit, name)
+            worst, median = landmark_error(fit.H, P)
+            self.assertLess(worst, .9, name)
+            self.assertLess(median, .4, name)
+
+    def test_textured_turf_keeps_the_fixed_paint(self):
+        # Artificial turf's texture (the user's amateur match: the grass's darkest channel spreads by a MAD of 10-11, its
+        # top-hat by 5, against 6 and 1-2 on stadium grass; this noise gives 9 and 8): the frame's thresholds are the
+        # fixed ones and its paint is the fixed ridge's.
+        P = view(*VIEWS['centre'])
+        img = broadcast.render(P, stands=True).astype(np.float64)
+        img += np.random.default_rng(3).normal(0, 24, img.shape)
+        masks = pitch.line_masks(np.clip(img, 0, 255).astype(np.uint8))
+        self.assertEqual(masks['paintThresholds'], (pitch.PAINT_LOW, pitch.PAINT_TOPHAT))
+        self.assertTrue((masks['h_paint'] == masks['h_line']).all())
+        self.assertTrue((masks['v_paint'] == masks['v_line']).all())
+
+    def test_too_little_grass_keeps_the_fixed_thresholds(self):
+        low = np.full((360, 640), 30, np.uint8)
+        tophat = np.zeros((360, 640), np.uint8)
+        grass = np.zeros((360, 640), bool)
+        grass[:20, :99] = True   # 1980 pixels
+        self.assertEqual(pitch.paint_thresholds(low, tophat, grass), (pitch.PAINT_LOW, pitch.PAINT_TOPHAT))
+        grass[:20, :100] = True
+        self.assertEqual(pitch.paint_thresholds(low, tophat, grass), (pitch.PAINT_LOW_FLOOR, pitch.PAINT_TOPHAT_FLOOR))
+
+    def test_a_dim_marking_on_the_grass_is_paint_with_the_frames_thresholds(self):
+        import cv2
+        P = view(*VIEWS['centre'])
+        img = evening(broadcast.render(P, stands=False, paint=False))
+        cv2.line(img, (300, 560), (1000, 560), (70, 70, 70), 3)      # a dim marking: below the fixed 80
+        cv2.rectangle(img, (640, 470), (643, 473), (70, 70, 70), -1)  # a short piece of one, 2 x 2 mask pixels
+        masks = pitch.line_masks(img)
+        paint = masks['h_paint'] | masks['v_paint']
+        self.assertFalse((masks['h_line'] | masks['v_line']).any())
+        self.assertGreater(paint[280, 160:490].mean(), .9)   # mask pixels are half the frame's
+        self.assertTrue(paint[235:237, 320:322].any())
+
+    def test_specks_off_the_grass_only_the_lower_thresholds_pass_are_left_out(self):
+        # pitch._long_paint: a piece is kept when it is long, holds the fixed thresholds' paint, or lies inside the grass.
+        h = np.zeros((120, 200), bool)
+        v = np.zeros_like(h)
+        fixed = np.zeros_like(h)
+        grass = np.random.default_rng(1).random(h.shape) < .2     # the stands' noise, read as turf at scattered pixels
+        grass[:, 150:] = True                                    # and real grass on the right
+        h[20, 10:12] = h[21, 10:12] = True       # a speck in the noise
+        h[40, 10:30] = True                      # a long piece in the noise
+        h[60, 10:12] = h[61, 10:12] = True       # a speck in the noise holding 3 pixels the fixed thresholds pass
+        fixed[60, 10:12] = fixed[61, 10] = True
+        v[80:82, 170:172] = True                 # a speck inside the grass
+        kept_h, kept_v = pitch._long_paint(h, v, fixed, grass)
+        self.assertFalse(kept_h[20:22, 10:12].any())
+        self.assertTrue(kept_h[40, 10:30].all())
+        self.assertTrue(kept_h[60:62, 10:12].all())
+        self.assertTrue(kept_v[80:82, 170:172].all())
+        fixed[61, 10] = False                    # 2 pixels: not enough
+        self.assertFalse(pitch._long_paint(h, v, fixed, grass)[0][60:62, 10:12].any())
+
+
+class PlaceVerdictTests(unittest.TestCase):
+    """A refined camera place is handed to the segments when its frames' paint precision reaches CAMERA_MIN_PRECISION,
+    or a lower CAMERA_AGREE_PRECISION while each frame fitted at the place agrees with its anchor's own homography on the
+    ground (fullmatch.calibration.place_verdict)."""
+
+    @classmethod
+    def setUpClass(cls):
+        targets = [((30+9*k) % 80+12, 28+(k % 4)*3) for k in range(8)]
+        cls.homographies = [view(t, 1350) for t in targets]
+        cls.seen = []
+        for k, P in enumerate(cls.homographies):
+            ev = camera_fit.Evidence(pitch.line_masks(evening(broadcast.render(P, seed=k, stands=True))), W, H)
+            cls.seen.append((ev, None, None))
+
+    def verdict(self, place, precision):
+        from fullmatch import calibration as cal
+        camera = camera_fit.MatchCamera(*place, W, H)
+        return cal.place_verdict(camera, np.full(len(self.seen), precision), self.seen, self.homographies, SIZE)
+
+    def test_the_right_place_is_kept_on_dim_paint(self):
+        from fullmatch import calibration as cal
+        ok, median, agreement, note = self.verdict(PLACE, .42)
+        self.assertTrue(ok, note)
+        self.assertAlmostEqual(median, .42)
+        self.assertLess(agreement, cal.CAMERA_AGREE_M)
+
+    def test_a_wrong_place_is_refused_on_dim_paint(self):
+        for place in ((PLACE[0], PLACE[1]+8, PLACE[2]), (PLACE[0]+6, PLACE[1], PLACE[2]), (PLACE[0], PLACE[1], PLACE[2]+4)):
+            ok, _, agreement, note = self.verdict(place, .42)
+            self.assertFalse(ok, place)
+            self.assertIn('agreement with the anchors', note)
+            self.assertGreater(agreement, 1.0, place)
+
+    def test_too_low_a_precision_is_refused_however_well_it_agrees(self):
+        ok, _, agreement, _ = self.verdict(PLACE, .3)
+        self.assertFalse(ok)
+        self.assertLess(agreement, 1.0)
+
+    def test_a_high_precision_is_kept_as_before(self):
+        ok, _, _, note = self.verdict(PLACE, .6)
+        self.assertTrue(ok, note)
+        self.assertIsNone(note)
+
+
 if __name__ == '__main__':
     unittest.main()

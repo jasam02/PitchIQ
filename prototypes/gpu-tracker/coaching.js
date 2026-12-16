@@ -764,7 +764,15 @@ function svgPen(svg) {
     },
     rect: (x, y, w, h, s) => add('rect', {x: r2(x), y: r2(y), width: r2(w), height: r2(h), ...paint(s)}),
     round: (x, y, w, h, r, s) => add('rect', {x: r2(x), y: r2(y), width: r2(w), height: r2(h), rx: r2(r), ry: r2(r), ...paint(s)}),
-    poly: (pts, s) => pts.length < 2 ? null : add(s.close ? 'polygon' : 'polyline', {points: pts.map(p => `${r2(p[0])},${r2(p[1])}`).join(' '), ...paint(s)}),
+    poly: (pts, s) => {
+      if (pts.length < 2) return null;
+      // a polygon with a hole (s.hole: its inner outline, a band of an area's fill): one path, filled even-odd
+      if (Array.isArray(s.hole) && s.hole.length > 2) {
+        const ring = q => 'M' + q.map(p => `${r2(p[0])} ${r2(p[1])}`).join('L') + 'Z';
+        return add('path', {d: ring(pts) + ring(s.hole), 'fill-rule': 'evenodd', ...paint(s)});
+      }
+      return add(s.close ? 'polygon' : 'polyline', {points: pts.map(p => `${r2(p[0])},${r2(p[1])}`).join(' '), ...paint(s)});
+    },
     text: (x, y, str, s) => {
       const e = add('text', {x: r2(x), y: r2(y), 'font-size': r2(s.size), 'text-anchor': s.anchor || 'middle', fill: s.fill || TOKENS.text, 'font-weight': s.weight || 600,
                              'fill-opacity': isNum(s.opacity) && s.opacity < 1 ? r2(s.opacity) : undefined,
@@ -789,12 +797,17 @@ function canvasPen(ctx) {
     g.addColorStop(0, rgba(s.fill, gr[2])); g.addColorStop(1, rgba(s.fill, 1));
     return g;
   };
+  const holeOf = s => Array.isArray(s.hole) && s.hole.length > 2;
   const run = (s, path) => {
     ctx.save();
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.beginPath(); path();
     if (s.glow) { ctx.shadowColor = s.glowColour || s.stroke || s.fill; ctx.shadowBlur = s.glow; }
-    if (s.fill && s.fill !== 'none') { ctx.globalAlpha = isNum(s.fillOpacity) ? s.fillOpacity : 1; ctx.fillStyle = fillOf(s); ctx.fill(); ctx.globalAlpha = 1; }
+    if (s.fill && s.fill !== 'none') {
+      ctx.globalAlpha = isNum(s.fillOpacity) ? s.fillOpacity : 1; ctx.fillStyle = fillOf(s);
+      if (holeOf(s)) ctx.fill('evenodd'); else ctx.fill();
+      ctx.globalAlpha = 1;
+    }
     if (s.stroke && s.stroke !== 'none') { ctx.setLineDash(s.dash || []); ctx.lineWidth = s.width || 1; ctx.strokeStyle = s.stroke; ctx.globalAlpha = isNum(s.strokeOpacity) ? s.strokeOpacity : 1; ctx.stroke(); ctx.globalAlpha = 1; }
     ctx.restore();
   };
@@ -819,7 +832,10 @@ function canvasPen(ctx) {
     poly: (pts, s) => {
       if (pts.length < 2) return;
       for (const [x, y] of pts) grow(x, y, x, y, pad(s));
-      run(s, () => { pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); if (s.close) ctx.closePath(); });
+      run(s, () => {
+        pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); if (s.close) ctx.closePath();
+        if (holeOf(s)) { s.hole.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath(); }
+      });
     },
     text: (x, y, str, s) => {
       grow(x - String(str).length * s.size * .6, y - s.size, x + String(str).length * s.size * .6, y + s.size * .3);
@@ -859,8 +875,9 @@ const arc = (cx, cy, r, a0, a1, n = 24) => Array.from({length: n + 1}, (_, k) =>
      smoothed through their points, narrowing with distance when the homography is known (TELE.ribbonM metres wide,
      clamped to a readable width on the picture), ending in a small notched arrowhead of TELE.headM metres; an observed
      trail fades in from its start, so its direction reads at a glance;
-   - areas are soft transparent shapes with rounded corners: a suggested one dashed with a small tag, an observed space
-     solid; one that covers much of the picture is filled more lightly;
+   - the space a run attacked (or a space left open) lies ON the pitch: round corners worked out in metres, filled most
+     along its edge, a thin bright edge (teleSpace, Dec 15); the other areas are soft transparent shapes with rounded
+     corners, a suggested one dashed with a small tag; one that covers much of the picture is filled more lightly;
    - labels are small dark pills beside the player they name ('Player 9' with the team's dot and a tick or '!'), only
      for the players the moment is about, placed where they cover no other player, the ball or another label, and kept
      where they stood from frame to frame (o.labelState);
@@ -1185,6 +1202,131 @@ function teleArea(pen, q, c, kind, o) {
   pen.poly(sm, {close: true, stroke: c, strokeOpacity: (kind === 'suggested' ? .92 : kind === 'coach' ? .85 : .75) * o.a, width: w,
                 dash: kind === 'suggested' ? [8 * o.u * o.t, 6 * o.u * o.t] : null});
   return sm;
+}
+
+// ---------- the space a run attacked, over the video: a shaded area ON the pitch (Dec 15) ----------
+/* The coach's request of Dec 15: the soft area of Dec 2 (a polygon whose corners were cut twice in the picture's pixels)
+   read as an old, blocky octagon. The space a run attacked, or a space left open ('exposed'), is drawn the way the rings
+   and the lines are:
+   - its outline is the area with round corners worked out in pitch metres (circles of SPACE.radius of its shortest side,
+     at most SPACE.radiusM metres) and projected through the frame's homography, so the corners lie in the pitch's
+     perspective like the rings; without a usable homography (the report's pictures) the same is done in pixels;
+   - it is filled most along its edge and fades towards its middle (bands of the area inset in metres: an inner glow), so
+     the area reads at a glance while the players standing in it stay clear;
+   - its edge is a thin bright line over a soft dark one, with a glow like the focus ring's; solid, as the space was
+     observed (a dashed edge stays the mark of a suggestion);
+   - it grows in with the rest of the key frame's drawing (from SPACE.grow of its size).
+   A shape that is not convex keeps its round corners and is filled evenly. */
+const SPACE = {radius: .3, radiusM: 4, radiusPx: 60, band: .38, bandM: 3, bandPx: 40, bands: 14, rim: .24, inner: .06, exposed: 1.25, width: 1.8,
+               glow: 5, arc: 24, grow: .9, gamma: 1.6};
+function spaceCorners(P, tol) {
+  // an area's corners without repeats (the closing one too) or corners its outline runs straight through
+  const p = P.filter((pt, i) => { const b = P[(i + 1) % P.length]; return Math.hypot(b[0] - pt[0], b[1] - pt[1]) > tol; });
+  for (let i = 0; p.length > 3 && i < p.length;) {
+    const a = p[(i - 1 + p.length) % p.length], v = p[i], b = p[(i + 1) % p.length], ux = v[0] - a[0], uy = v[1] - a[1], vx = b[0] - v[0], vy = b[1] - v[1];
+    if (Math.abs(ux * vy - uy * vx) <= 1e-6 * Math.hypot(ux, uy) * Math.hypot(vx, vy) && ux * vx + uy * vy > 0) p.splice(i, 1); else i++;
+  }
+  return p;
+}
+function spaceConvex(P) {
+  // convex and simple: every corner turns the same way, and the outline goes round once
+  let sgn = 0, turn = 0;
+  for (let i = 0; i < P.length; i++) {
+    const a = P[i], b = P[(i + 1) % P.length], c = P[(i + 2) % P.length], ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - b[0], vy = c[1] - b[1], cr = ux * vy - uy * vx;
+    turn += Math.atan2(cr, ux * vx + uy * vy);
+    if (Math.abs(cr) < 1e-12) continue;
+    if (!sgn) sgn = Math.sign(cr); else if (Math.sign(cr) !== sgn) return false;
+  }
+  return Math.abs(Math.abs(turn) - 2 * Math.PI) < 1e-3;
+}
+function spaceRound(P, R) {
+  // the closed polygon P with a round corner of radius up to R at every corner (its two tangent points at most halfway
+  // along the sides beside it): the arcs sampled, the straight sides left to the projection (which keeps them straight)
+  const n = P.length, out = [];
+  for (let i = 0; i < n; i++) {
+    const V = P[i], A = P[(i - 1 + n) % n], B = P[(i + 1) % n], la = Math.hypot(A[0] - V[0], A[1] - V[1]), lb = Math.hypot(B[0] - V[0], B[1] - V[1]);
+    if (!(la > 1e-9 && lb > 1e-9)) { out.push(V); continue; }
+    const ax = (A[0] - V[0]) / la, ay = (A[1] - V[1]) / la, bx = (B[0] - V[0]) / lb, by = (B[1] - V[1]) / lb;
+    const theta = Math.acos(Math.max(-1, Math.min(1, ax * bx + ay * by)));
+    if (theta < .05 || theta > Math.PI - .01) { out.push(V); continue; }   // a spike or a straight run: no corner to round
+    const tan = Math.tan(theta / 2), t = Math.min(R / tan, la / 2, lb / 2), r = t * tan;
+    if (!(r > 1e-9)) { out.push(V); continue; }
+    const hx = ax + bx, hy = ay + by, hl = Math.hypot(hx, hy), d = r / Math.sin(theta / 2), cx = V[0] + hx / hl * d, cy = V[1] + hy / hl * d;
+    const a1 = Math.atan2(V[1] + ay * t - cy, V[0] + ax * t - cx);
+    let da = Math.atan2(V[1] + by * t - cy, V[0] + bx * t - cx) - a1;
+    while (da > Math.PI) da -= 2 * Math.PI;
+    while (da < -Math.PI) da += 2 * Math.PI;
+    const k = Math.max(2, Math.ceil(Math.abs(da) / (Math.PI / 2) * SPACE.arc));
+    for (let j = 0; j <= k; j++) { const a = a1 + da * j / k; out.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
+  }
+  return out;
+}
+function spaceInset(P, d, sgn) {
+  // the convex polygon P (sgn: the sign of its area) with every side moved d inwards; null when that turns a side round
+  const n = P.length, lines = [], out = [];
+  for (let i = 0; i < n; i++) {
+    const a = P[i], b = P[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]), vx = (b[0] - a[0]) / l, vy = (b[1] - a[1]) / l;
+    lines.push([a[0] - vy * sgn * d, a[1] + vx * sgn * d, vx, vy]);
+  }
+  for (let i = 0; i < n; i++) {
+    const [x1, y1, vx1, vy1] = lines[(i - 1 + n) % n], [x2, y2, vx2, vy2] = lines[i], den = vx1 * vy2 - vy1 * vx2;
+    if (Math.abs(den) < 1e-9) return null;
+    const s = ((x2 - x1) * vy2 - (y2 - y1) * vx2) / den;
+    out.push([x1 + vx1 * s, y1 + vy1 * s]);
+  }
+  for (let i = 0; i < n; i++) {
+    const a = P[i], b = P[(i + 1) % n], c = out[i], e = out[(i + 1) % n];
+    if ((b[0] - a[0]) * (e[0] - c[0]) + (b[1] - a[1]) * (e[1] - c[1]) <= 0) return null;
+  }
+  return out;
+}
+function teleSpace(pen, q, c, o) {
+  // The space a run attacked, or a space left open (o.exposed), over the video (the notes above). q: its corners, drawn
+  // px; o: {u, t, a, G (groundOf: the frame's homography as drawn), frameArea, grow (0..1: the key frame's drawing so
+  // far), exposed}. Returns the outline as drawn (px), or null when there is no area to draw.
+  const px = cleanPts(q);
+  if (px.length < 3) return null;
+  let M = null;
+  if (o.G) {
+    // the corners on the pitch, every one on the camera's side of the horizon: the area is shaped in metres
+    const g = px.map(p => o.G.ground(p[0], p[1])), w0 = g[0] ? o.G.project(g[0][0], g[0][1]) : null;
+    if (w0 && g.every(p => { const w = p && o.G.project(p[0], p[1]); return !!w && w[2] * w0[2] > 0; })) M = g;
+  }
+  let P = spaceCorners(M || px, M ? .05 : .5), s = 0;
+  for (let i = 0; i < P.length; i++) s += P[i][0] * P[(i + 1) % P.length][1] - P[(i + 1) % P.length][0] * P[i][1];
+  if (P.length < 3 || !(Math.abs(s) > 1e-9)) return null;
+  const sgn = Math.sign(s), cx = P.reduce((a, p) => a + p[0], 0) / P.length, cy = P.reduce((a, p) => a + p[1], 0) / P.length;
+  const f = SPACE.grow + (1 - SPACE.grow) * (isNum(o.grow) ? clamp01(o.grow) : 1);
+  if (f < 1) P = P.map(p => [cx + (p[0] - cx) * f, cy + (p[1] - cy) * f]);
+  let side = Infinity;
+  for (let i = 0; i < P.length; i++) side = Math.min(side, Math.hypot(P[(i + 1) % P.length][0] - P[i][0], P[(i + 1) % P.length][1] - P[i][1]));
+  const R = Math.min(SPACE.radius * side, M ? SPACE.radiusM : SPACE.radiusPx * o.u);
+  const draw = pts => M ? pts.map(p => { const r = o.G.project(p[0], p[1]); return r ? [r[0], r[1]] : [NaN, NaN]; }) : pts;
+  const edge = draw(spaceRound(P, R));
+  if (M && !edge.every(p => isNum(p[0]) && isNum(p[1]))) return teleSpace(pen, q, c, Object.assign({}, o, {G: null}));
+  const share = o.frameArea ? polyArea(edge) / o.frameArea : 0, light = share > .06 ? .5 : share > .03 ? .75 : 1;
+  const k = (o.exposed ? SPACE.exposed : 1) * light * o.a, rim = SPACE.rim * k, inner = SPACE.inner * k;
+  if (spaceConvex(P)) {
+    // the inner glow: the area inset in steps, each band between two steps a little fainter than the one outside it
+    let rho = Infinity, outer = edge;
+    for (let i = 0; i < P.length; i++) {
+      const a = P[i], b = P[(i + 1) % P.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      rho = Math.min(rho, Math.abs((b[0] - a[0]) * (cy - a[1]) - (b[1] - a[1]) * (cx - a[0])) / l);
+    }
+    const D = Math.min(SPACE.band * rho, M ? SPACE.bandM : SPACE.bandPx * o.u);
+    for (let j = 1; j <= SPACE.bands; j++) {
+      const d = D * j / SPACE.bands, ins = spaceInset(P, d, sgn);
+      if (!ins) break;
+      const hole = draw(spaceRound(ins, Math.max(R - d, R * .25)));
+      pen.poly(outer, {close: true, fill: c, fillOpacity: inner + (rim - inner) * Math.pow(1 - (j - .5) / SPACE.bands, SPACE.gamma), hole});
+      outer = hole;
+    }
+    pen.poly(outer, {close: true, fill: c, fillOpacity: inner});
+  } else pen.poly(edge, {close: true, fill: c, fillOpacity: (rim + inner) / 2});
+  const w = SPACE.width * o.u * o.t;
+  pen.poly(edge, {close: true, stroke: '#000000', strokeOpacity: TELE.edgeAlpha * .7 * o.a, width: w + TELE.edge * o.u * o.t});
+  pen.poly(edge, {close: true, stroke: c, strokeOpacity: .9 * o.a, width: w, glow: SPACE.glow * o.u, glowColour: rgba(c, .45 * o.a)});
+  return edge;
 }
 
 // ---------- labels: small pills beside the player (or the area) they name, away from everything else ----------
@@ -1638,7 +1780,7 @@ function paint(pen, spec, o) {
       if (q.length < 3) return;
       if (t === 'zone') { teleArea(pen, q, tone(e.style), 'observed', areaOpts()); return; }
       const c = e.semantic === 'space' ? sem().good : e.semantic === 'exposed' ? sem().caution : pal.review;
-      teleArea(pen, q, c, e.semantic === 'exposed' ? 'exposed' : 'observed', areaOpts());
+      teleSpace(pen, q, c, Object.assign(areaOpts(), {G: T.G, grow: grown, exposed: e.semantic === 'exposed'}));
     } else if (t === 'suggestedZone' && Array.isArray(e.polygon)) {
       if (!st.areas) return;
       const q = e.polygon.map(pt).filter(Boolean);
@@ -5176,6 +5318,7 @@ class CoachingView {
     if (r) s.append(this.kmCounts(r));
     s.append(this.kmBuildRow());
     this.kmUpdateBuild();
+    if (this.isMatch()) s.append(this.kmReportRow());
     return s;
   }
   kmTeams(team) {
@@ -5297,6 +5440,155 @@ class CoachingView {
     } else if (st === 'building' && read) { e.bar.max = p.of; e.bar.value = Math.min(p.done, p.of); }
     else if (!e.bar.hidden) e.bar.removeAttribute('value');
     this.kmClock(e, st === 'building' || st === 'queued', p ? p.elapsed : null);
+  }
+
+  // ---------- the match report: a 3-4 page PDF of one team (soccer/matchreport; GET /api/coaching/match-report) ----------
+  // Made from the analysis without a click (auto=1: the server starts a missing or stale report, the key moments and
+  // the layers it reads first when they are missing) and made again when the analysis, the team's coaching setup or the
+  // confirmed score changes. The score the match state found is offered, never printed until the coach ticks it.
+  rpTeam() { return this.rpPick === 'A' || this.rpPick === 'B' ? this.rpPick : this.teamKey(); }
+  rpAnswer(team) { return (this.rpAnswers || (this.rpAnswers = new Map())).get(team || this.rpTeam()) || null; }
+  kmReportRow() {
+    if (this.rpFor !== this.teamKey()) { this.rpFor = this.teamKey(); this.rpPick = null; }
+    const row = el('div', 'km-report'), head = el('div', 'km-report-head');
+    row.dataset.km = 'match-report';
+    head.append(el('b', null, 'Match report (PDF)'),
+                el('span', 'km-report-lede', 'Three or four pages for the coach: the summary, attacking, defending, transitions and what to work on next, with annotated pictures from the match.'));
+    const team = el('select', 'km-report-team');
+    team.setAttribute('aria-label', 'Team the match report is for');
+    for (const t of ['A', 'B']) { const o = el('option', null, this.kmTeamLabel(t)); o.value = t; team.append(o); }
+    team.value = this.rpTeam();
+    team.onchange = () => { this.rpPick = team.value === 'B' ? 'B' : 'A'; this.rpUpdate(); this.rpRequest(); };
+    const score = el('span', 'km-report-score'), a = el('input'), b = el('input'), print = el('input'), lab = el('label', 'km-report-print');
+    for (const [box, t] of [[a, 'A'], [b, 'B']]) {
+      box.type = 'number'; box.min = '0'; box.max = '99'; box.step = '1'; box.inputMode = 'numeric';
+      box.setAttribute('aria-label', `Goals of ${this.kmTeamLabel(t)}`); box.oninput = () => this.rpScoreEdited(false);
+    }
+    print.type = 'checkbox'; print.onchange = () => this.rpScoreEdited(true);
+    lab.append(print, document.createTextNode(' Print it on the report'));
+    score.append(el('span', null, 'Final score'), a, el('span', null, '\u2013'), b, lab);
+    const go = button('Download match report', 'primary', () => this.rpClick()), status = el('span', 'km-status'), bar = el('progress');
+    go.dataset.km = 'match-report-go'; status.dataset.km = 'match-report-status'; status.setAttribute('role', 'status');
+    bar.max = 1; bar.value = 0; bar.hidden = true; bar.setAttribute('aria-label', 'Match report progress');
+    const controls = el('div', 'km-report-controls');
+    controls.append(team, score, go);
+    row.append(head, controls, status, bar);
+    this.rpEl = {row, team, a, b, print, go, status, bar, scoreKey: null, editing: false};
+    this.rpUpdate();
+    this.rpRequest();
+    return row;
+  }
+  rpParams(team, more) { return new URLSearchParams(Object.assign({run: this.runName() || '', team}, more || {})).toString(); }
+  rpTake(team, a) {
+    // a 404 is a server without the route (or a run that is not a match): the row hides
+    (this.rpAnswers || (this.rpAnswers = new Map())).set(team, a && typeof a === 'object' ? a : {state: 'error', error: 'The server sent no answer.'});
+  }
+  async rpRequest() {
+    if (this.rpTimer) { clearTimeout(this.rpTimer); this.rpTimer = null; }
+    const team = this.rpTeam(), seq = this.rpSeq = (this.rpSeq || 0) + 1;
+    let a = null;
+    try { a = await this.api('/api/coaching/match-report?' + this.rpParams(team, {auto: '1'})); }
+    catch (error) { a = error && error.status === 404 ? {state: 'gone'} : {state: 'error', error: `The match report could not be checked (${failText(error)}).`}; }
+    if (seq !== this.rpSeq) return;
+    this.rpTake(team, a);
+    this.rpUpdate();
+    this.rpSchedule();
+  }
+  rpSchedule() {
+    const e = this.rpEl, a = this.rpAnswer();
+    if (this.rpTimer || !e || e.row.isConnected === false || !this.momentsOn() || !a) return;
+    if (a.state === 'building' || ((a.state === 'missing' || a.state === 'stale') && a.busy)) this.rpTimer = setTimeout(() => { this.rpTimer = null; if (this.active) this.rpRequest(); }, 2500);
+  }
+  async rpPost(body) {
+    const team = this.rpTeam(), seq = this.rpSeq = (this.rpSeq || 0) + 1;
+    if (this.rpTimer) { clearTimeout(this.rpTimer); this.rpTimer = null; }
+    this.rpPosting = true; this.rpUpdate();
+    let a = null;
+    try { a = await this.post('/api/coaching/match-report/build', Object.assign({run: this.runName(), team}, body || {})); }
+    catch (error) { a = Object.assign({}, this.rpAnswer(team) || {}, {state: 'error', error: `The match report could not be made: ${failText(error)}`}); }
+    this.rpPosting = false;
+    if (this.rpEl) this.rpEl.editing = false;
+    if (seq !== this.rpSeq) return;
+    this.rpTake(team, a);
+    this.rpUpdate();
+    this.rpSchedule();
+  }
+  async rpClick() {
+    const e = this.rpEl, team = this.rpTeam(), a = this.rpAnswer(team);
+    if (!e || this.rpPosting) return;
+    if (!a || a.state !== 'ready') { this.rpPost(); return; }
+    e.go.disabled = true;
+    try { await saveFile('/api/coaching/match-report/file?' + this.rpParams(team)); }
+    catch (error) { this.rpTake(team, Object.assign({}, a, {state: 'error', error: `The match report could not be downloaded: ${failText(error)}`})); }
+    this.rpUpdate();
+  }
+  rpScoreEdited(ticked) {
+    // The score is posted only when it is ticked (and both numbers are whole, 0-99); unticking forgets it. Typing waits
+    // for a pause before the report is made again.
+    const e = this.rpEl;
+    if (!e) return;
+    e.editing = true;
+    if (this.rpScoreTimer) { clearTimeout(this.rpScoreTimer); this.rpScoreTimer = null; }
+    const n = (box) => { const v = String(box.value).trim(); return /^\d{1,2}$/.test(v) ? Number(v) : null; };
+    const send = () => {
+      const a = this.rpAnswer(), held = a && a.score ? a.score.confirmed : null;
+      if (e.print.checked) {
+        const A = n(e.a), B = n(e.b);
+        if (A === null || B === null) { e.status.textContent = 'Type both teams\u2019 goals (whole numbers) to print the score.'; e.editing = false; return; }
+        if (held && held.A === A && held.B === B) { e.editing = false; return; }
+        this.rpPost({score: {A, B}});
+      } else if (held) this.rpPost({score: null});
+      else e.editing = false;
+    };
+    if (ticked) send(); else if (e.print.checked) this.rpScoreTimer = setTimeout(() => { this.rpScoreTimer = null; send(); }, 900);
+    else e.editing = false;
+  }
+  rpProgressText(p) {
+    if (!p || typeof p !== 'object') return 'Making the match report\u2026';
+    const steps = Array.isArray(p.steps) ? p.steps : [], at = Number.isInteger(p.step) ? p.step : 0;
+    const where = steps.length && at > 0 ? ` (step ${at} of ${steps.length})` : '';
+    const time = Number.isFinite(p.elapsed) ? ` \u00b7 ${elapsedText(p.elapsed)}` : '';
+    return `${capFirst(typeof p.stage === 'string' && p.stage ? p.stage : 'making the report')}${typeof p.detail === 'string' && p.detail ? `: ${p.detail}` : ''}${where}${time}\u2026`;
+  }
+  rpUpdate() {
+    const e = this.rpEl;
+    if (!e) return;
+    const team = this.rpTeam(), a = this.rpAnswer(team);
+    if (e.team.value !== team) e.team.value = team;
+    const st = this.rpPosting ? 'building' : a ? String(a.state || 'missing') : 'loading';
+    e.row.dataset.state = st;
+    e.row.hidden = st === 'gone';
+    const sc = a && a.score && typeof a.score === 'object' ? a.score : null, conf = sc && sc.confirmed, det = sc && sc.detected;
+    const key = JSON.stringify([conf || null, det || null]);
+    if (sc && key !== e.scoreKey && !e.editing) {
+      e.scoreKey = key;
+      const src = conf || det, num = (v) => (Number.isInteger(v) ? String(v) : '');
+      e.a.value = src ? num(src.A) : ''; e.b.value = src ? num(src.B) : '';
+      e.print.checked = !!conf;
+    }
+    e.print.title = det && Number.isInteger(det.A) && Number.isInteger(det.B)
+      ? `The analysis found ${det.A}\u2013${det.B}. Tick only when the score above is the real result (correct it first if not): the report prints no score otherwise.`
+      : 'Tick only when the score is the real result: the report prints no score otherwise.';
+    const rep = a && a.report && typeof a.report === 'object' ? a.report : null, name = this.kmTeamLabel(team);
+    let label = 'Make match report', off = false, text = '', error = false;
+    if (st === 'loading') { off = true; text = 'Checking the match report\u2026'; }
+    else if (st === 'building') { label = 'Making\u2026'; off = true; text = this.rpPosting && !(a && a.state === 'building') ? 'Starting\u2026' : this.rpProgressText(a && a.progress); }
+    else if (st === 'ready') {
+      label = 'Download match report';
+      text = `Ready for ${name}${rep && Number.isInteger(rep.pages) ? `: ${rep.pages} pages` : ''}${rep && rep.created ? `, made ${rep.created}` : ''}. It is made again by itself when the analysis, the coaching setup or the score changes.`;
+    } else if (st === 'stale') { label = 'Make it again'; off = !!(a && a.busy); text = a && a.busy ? 'The analysis changed since this report was made: it is made again as soon as the other report being made has finished.' : 'The analysis changed since this report was made.'; }
+    else if (st === 'error') { error = true; label = 'Try again'; text = (a && a.error) || 'The match report could not be made.'; }
+    else if (st !== 'gone') { off = !!(a && a.busy); text = a && a.busy ? 'Waiting for another match report to finish (one is made at a time).' : `Not made yet for ${name}.`; }
+    if (e.go.textContent !== label) e.go.textContent = label;
+    e.go.disabled = off;
+    e.go.title = st === 'ready' ? 'Download the PDF match report of this team' : 'Make the PDF match report of this team from the analysis (no new tracking)';
+    if (!e.editing || st !== 'ready') { if (e.status.textContent !== text) e.status.textContent = text; }
+    e.status.className = 'km-status' + (error ? ' error' : '');
+    const p = st === 'building' && a && a.progress && typeof a.progress === 'object' ? a.progress : null;
+    const steps = p && Array.isArray(p.steps) ? p.steps.length : 0;
+    e.bar.hidden = st !== 'building';
+    if (p && steps && Number.isInteger(p.step) && p.step > 0) { e.bar.max = steps; e.bar.value = p.step - 1; }
+    else if (!e.bar.hidden) e.bar.removeAttribute('value');
   }
 
   // ---------- goals: how each goal came about (soccer/moments/goals.py), right after the summary ----------
@@ -7262,7 +7554,7 @@ class CoachingView {
 }
 
 global.Coaching = {create: (options) => new CoachingView(options), drawBoard, drawVideo, drawFollow, followOf, smoothPeople, svgDiagram, svgOverlay, labelMap, plainLabels, readableLabel, clock,
-                   annotationStyle, setAnnotationStyle, onAnnotationStyle, STYLE_DEFAULTS, TELE, groundOf, ringGeometry, ringRuns, placeLabels, personMask, footOf, telePath, teleUnit,
+                   annotationStyle, setAnnotationStyle, onAnnotationStyle, STYLE_DEFAULTS, TELE, groundOf, ringGeometry, ringRuns, placeLabels, personMask, footOf, telePath, teleSpace, teleUnit,
                    annotationPalette, ciede2000, labOf, contrastRatio, TIER_ELEMENTS, ELEMENT_BUDGET, CATALOGUE, formatDefault, typicalLevel, relativeSlots, cleanBlock,
                    cleanSpans, placeSpan, spanRecord, MEASURE_UI, GoalReplay, goalPlan, semanticPalette, GR_CATEGORIES, GR_SECONDS_KEY};
 })(window);

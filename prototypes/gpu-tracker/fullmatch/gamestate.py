@@ -11,6 +11,8 @@ States (intervals, source-video seconds, each with a confidence and the evidence
     OUT_OF_PLAY          the ball out of play or play stopped, confirmed by the restart that follows
     RESTART_PREPARATION  the last part of a stoppage before a recognised set piece (players taking positions)
     HALFTIME             the halftime the coach set (or the plan's break)
+    HYDRATION_BREAK      a hydration break set at the match's setup or by the coach (fullmatch/halftime.py); nothing in
+                         one is an event (players walking to and from the benches end and start tracks there)
     NON_MATCH_FOOTAGE    the picture is not the match: no pitch, no players for NON_MATCH_MIN_S or more inside a stoppage
                          (close-ups, replays, the crowd)
     UNKNOWN              no positions during play (a registration hole) or no evidence either way
@@ -46,8 +48,8 @@ How (the rules, each checked on CAN-ISL video frames, scratch matchintel):
   by the halfway line on a touchline and one of the same team first seen there, in one stoppage (each player once);
   the incoming player is a different person whatever the coach decides.
 Analytics masks (masks()): ACTIVE_OPEN_PLAY, SET_PIECE_PREPARATION, SET_PIECE_EXECUTION (the EXEC_S after a corner, free
-kick or penalty is taken), OTHER_STOPPAGE, HALFTIME, NON_MATCH_FOOTAGE, UNKNOWN; eligible() says which ones each kind of
-analysis uses. Nothing is deleted: the masks only decide what an analysis counts.
+kick or penalty is taken), OTHER_STOPPAGE, HALFTIME, HYDRATION_BREAK, NON_MATCH_FOOTAGE, UNKNOWN; eligible() says which
+ones each kind of analysis uses (none counts a hydration break or the halftime). Nothing is deleted: the masks only decide what an analysis counts.
 
 The coach's corrections (assembly/intel/events.json) are applied on top (apply_corrections): confirm, retype, move,
 remove an event, add a missing one (a goal, a substitution), set the state of an interval.
@@ -63,13 +65,25 @@ import numpy as np
 
 from soccer.moments import goals as goal_rules
 
-VERSION = 7   # 6: a kick-off is also taken when play resumes slowly after its layout (kick_offs); 7: the goal time is
-              # the ball's first arrival at the line in its last stay at that goal (_goal_time)
-STATES =('IN_PLAY', 'POSSIBLE_STOPPAGE', 'OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'NON_MATCH_FOOTAGE', 'UNKNOWN')
+VERSION = 11  # 6: a kick-off is also taken when play resumes slowly after its layout (kick_offs); 7: the goal time is
+              # the ball's first arrival at the line in its last stay at that goal (_goal_time); 8: the team players
+              # without an identity count in the team checks (fullmatch/crowd.py), the centre-spot tolerance grows with
+              # the camera zoomed out, a penalty needs the law-14 layout and a ball in the net is no placed ball
+              # (classify_restart), the goal time's walk back stops only at real play elsewhere (_came_back) and never
+              # crosses a penalty's kick; the goal found from a long stop restarted at the centre (_goal_by_restart);
+              # no period kick-off invented where the recording joined in progress ('recording'); a kick-off timed by
+              # the ball leaving the centre spot when it is seen; the walking rule on the speed's 5 s median
+              # 9: 8's rules, frozen Dec 11 (a state cache written by the code in between is not reused)
+              # 10: the goal time is the arrival of the last visit to that goal mouth that shows the ball in the net
+              # (_net_visit): never a save, a miss or the keeper's ball before it with slow play in between
+              # 11: of two or more such visits, the last one the ball was seen reaching (a 'ball' in the net after the
+              # goal that jumps there from nowhere is not the goal)
+STATES =('IN_PLAY', 'POSSIBLE_STOPPAGE', 'OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'HYDRATION_BREAK',
+         'NON_MATCH_FOOTAGE', 'UNKNOWN')
 EVENTS = ('GOAL', 'CORNER_KICK', 'GOAL_KICK', 'THROW_IN', 'FREE_KICK', 'PENALTY_KICK', 'KICK_OFF', 'SUBSTITUTION',
           'FOUL_OR_WHISTLE_STOPPAGE', 'OTHER_STOPPAGE', 'UNKNOWN_RESTART')
 MASKS = ('ACTIVE_OPEN_PLAY', 'SET_PIECE_PREPARATION', 'SET_PIECE_EXECUTION', 'OTHER_STOPPAGE', 'HALFTIME',
-         'NON_MATCH_FOOTAGE', 'UNKNOWN')
+         'HYDRATION_BREAK', 'NON_MATCH_FOOTAGE', 'UNKNOWN')
 SET_PIECES = ('CORNER_KICK', 'FREE_KICK', 'PENALTY_KICK')
 RESTARTS = ('KICK_OFF', 'CORNER_KICK', 'GOAL_KICK', 'THROW_IN', 'FREE_KICK', 'PENALTY_KICK', 'UNKNOWN_RESTART')
 
@@ -81,6 +95,8 @@ WALK_MIN_S = 10.0
 MIN_PLAYERS = 6            # visible outfield players for a speed or a layout to count
 NON_MATCH_MIN_S = 3.0
 SPOT_M = 1.5
+SPOT_ZOOM_MAX = 2.5        # the spot tolerance grows with the camera zoomed out (Features.spot_tol), at most this many times
+CROWD_IN_M = 1.0           # a team player without an identity counts in the team checks only this close to the pitch
 OWN_HALF_SHARE = .8
 KICK_SIDE_MIN = 3
 KICK_STILL_MS = 1.6
@@ -91,6 +107,11 @@ LINEUP_S = 8.0
 LINEUP_M = 10.0
 PERIOD_START_S = 120.0     # a kick-off this close to a period's start is that period's
 PERIOD_PLAY_S = 20.0       # ... unless this much play came before it
+PERIOD_LAYOUT_S = 10.0     # a period's kick-off not seen is added only when, in this long after the period's start, the
+PERIOD_LAYOUT_SHARE = .8   # teams stood in opposite halves (this share of each, KICK_SIDE_MIN each) on some sample: else
+                           # the recording joined the period in progress (Bosnia v Qatar starts ~2.5 min in) and the
+                           # match minute there is not known (the coach can set it: fullmatch/halftime 'clock')
+END_PLAY_S = 10.0          # the recording ends during play: the median player speed over its last this long is play
 CORNER_M = 4.0
 BOX_CROWD = 6
 TOUCH_M = 1.5
@@ -104,14 +125,39 @@ GOAL_WIDE_M = 1.5             # m beyond a post
 MOUTH_GAP_S = .3              # samples of the ball in a goal mouth this close together are one spell (it sits in the net)
 AWAY_M = 8.0                  # the ball seen this far or farther in front of a goal line for AWAY_S or longer: play went
 AWAY_S = 1.0                  # on elsewhere, so an earlier stay of the ball in that goal mouth was another attack
+RETURN_GAP_S = .5             # the ball coming back into a goal mouth (_came_back): sightings this close together,
+RETURN_STEP_M = .3            # each this much nearer that goal line than the one before,
+RETURN_STEPS = 3              # this many steps or more of them (a false ball made two once), from AWAY_M out
 LINE_NEAR_M = 1.5             # the spell's first sample this close to the goal line, or past it: when the ball went in
+NET_SEEN_M = .3               # the ball seen this far or farther behind a goal line, no more than POST_SLACK_M outside
+POST_SLACK_M = .5             # a post: in the net (the calibration puts a ball in a net's corner up to .45 m outside one)
+NET_APPROACH_S = 2.0          # a visit the ball was seen reaching: a sighting this soon before it, within a ball's reach
+NET_REACH_MS = 35.0           # ... (no faster than this to the visit's first sighting, plus a couple of metres)
 STRIKE_MS = 12.0              # the ball this fast or faster towards that goal line, from STRIKE_WITHIN_M of it or closer,
 STRIKE_WITHIN_M = 35.0        # in the STRIKE_LOOK_S before its last sight in the goal mouth: the strike that went in (the
 STRIKE_LOOK_S = 6.0           # ball often lost at the shot, then seen in the net seconds later)
 RESTART_GAP_S = 5.0           # a restart of play this long or more before a goal's stop: the goal came after it
 PEN_AFTER_S = 4.0             # the ball in the goal mouth this soon after a penalty's kick is that penalty's goal
+PEN_KICK_S = 3.0              # a restart typed a penalty needs the law-14 layout to break no more than this before it
+IN_NET_M = .5                 # a still ball this far behind a goal line between the posts (and no farther than
+NET_DEPTH_M = 3.0             # this: beyond the net it is a spare ball or a mislocated one) is in the net
+PENALTY_MARK_M = 11.0
 PEN_BEFORE_S = 15.0           # a penalty's own kick can be the restart that sets the floor: its layout is looked for from
                               # this long before the floor, its kick no more than a second before it
+LONG_STOP_S = 45.0            # a goal with no recognised kick-off (_goal_by_restart): a stop this long or longer,
+QUIET_SMOOTH_S = 5.0          # (the players' median speed over this long under PLAY_MS: _quiet_spells)
+QUIET_BURST_S = 8.0           # a burst of play shorter than this after it and another centre layout within KICK_MERGE_S:
+                              # a false start, the kick-off is the later one
+GOAL_CUE_BEFORE_S = 20.0      # the ball in a goal mouth from this long before its start (the last time before the
+                              # restart with no play after it) LONG_STOP_S or more before the restart,
+CENTRE_LOOK_S = 15.0          # and play restarted from the centre: in this long before the restart a still ball on the
+CENTRE_BALL_M = 2.0           # centre spot (this close) with a player at it, or
+CENTRE_HALVES = .8            # each team this much in its own half with a player at the centre spot for
+CENTRE_HALVES_S = 3.0         # this long (a kick-off layout without its stillness and line-up checks)
+ZOOM_OUT = .7                 # the camera's scale under this share of the match's usual one: zoomed out (a replay or a
+                              # wide shot of the celebration): a goal's evidence, never a goal on its own
+BALL_KICK_MS = 2.0            # a kick-off's kick: the ball seen still on the centre spot, then moving away this fast ...
+BALL_KICK_S = 2.0             # ... within this long of its last still sighting (kick_offs: the time of the kick itself)
 PLAY_MS = 2.0               # median player speed of play (CAN-ISL: 2.2-2.4 in play, 1.2 in dead spells)
 PLAY_ON_S = 12.0
 GOAL_LOOKBACK_S = 240.0
@@ -128,12 +174,13 @@ class Features:
     """Per sample of a MatchData: visible outfield players per team, their median speed, own-half shares, the nearest
     player to the centre spot and who it is, the ball (placed, its speed)."""
 
-    def __init__(self, data, team_of, keeper_of, excluded):
+    def __init__(self, data, team_of, keeper_of, excluded, crowd=None):
         n = data.samples
         L, W = data.length, data.width
         self.data, self.L, self.W = data, L, W
         self.t = data.t
         self.nA, self.nB = np.zeros(n, int), np.zeros(n, int)
+        self.idA, self.idB = np.zeros(n, int), np.zeros(n, int)          # of them with an identity
         self.act = np.full(n, np.nan)
         self.ownA, self.ownB = np.full(n, np.nan), np.full(n, np.nan)
         self.spot = np.full(n, np.nan)
@@ -143,20 +190,40 @@ class Features:
         self.rightA, self.rightB = np.full(n, np.nan), np.full(n, np.nan)
         dirs = {t: _directions(data, t) for t in ('A', 'B')}
         pid_team = np.array([team_of.get(p['id']) or '' for p in data.people], dtype=object)
-        pid_keeper = np.array([bool(keeper_of.get(p['id'])) for p in data.people])
-        pid_out = np.array([p['id'] in excluded for p in data.people])
+        # dtype bool: with nobody identified the lists are empty, and an empty array is float (no '~' on it)
+        pid_keeper = np.array([bool(keeper_of.get(p['id'])) for p in data.people], dtype=bool)
+        pid_out = np.array([p['id'] in excluded for p in data.people], dtype=bool)
         speed = np.hypot(data.vx, data.vy)
+        if crowd is not None:
+            # the team players without an identity (fullmatch/crowd.py), outfield and on the pitch (CROWD_IN_M: a ball boy
+            # or a substitute warming up by the touchline is not one of them)
+            c_team = np.array(['', 'A', 'B'], dtype=object)[np.clip(crowd.team, 0, 2)]
+            c_ok = ~crowd.keeper & (crowd.team > 0) & (crowd.x >= -CROWD_IN_M) & (crowd.x <= L+CROWD_IN_M) & \
+                (crowd.y >= -CROWD_IN_M) & (crowd.y <= W+CROWD_IN_M)
+            c_speed = np.hypot(crowd.vx, crowd.vy)
         for s in range(n):
             r = data.rows(s)
-            if r.stop == r.start:
-                continue
             p = data.pid[r]
             ok = ~pid_keeper[p] & ~pid_out[p]
             tm = pid_team[p]
             x, y = data.x[r], data.y[r]
+            sp_all = speed[r]
             a, b = ok & (tm == 'A'), ok & (tm == 'B')
+            self.idA[s], self.idB[s] = int(a.sum()), int(b.sum())
+            if crowd is not None:
+                cr = crowd.rows(s)
+                if cr.stop > cr.start:
+                    keep = c_ok[cr]
+                    tm = np.concatenate([tm, c_team[cr][keep]])
+                    x = np.concatenate([x, crowd.x[cr][keep]])
+                    y = np.concatenate([y, crowd.y[cr][keep]])
+                    sp_all = np.concatenate([sp_all, c_speed[cr][keep]])
+                    a = np.concatenate([a, c_team[cr][keep] == 'A'])
+                    b = np.concatenate([b, c_team[cr][keep] == 'B'])
+            if not len(x):
+                continue
             self.nA[s], self.nB[s] = int(a.sum()), int(b.sum())
-            sp = speed[r][(a | b) & np.isfinite(speed[r])]
+            sp = sp_all[(a | b) & np.isfinite(sp_all)]
             if len(sp) >= MIN_PLAYERS:
                 self.act[s] = float(np.median(sp))
             for code, sel, own, half, left, right in (('A', a, self.ownA, self.halfA, self.leftA, self.rightA),
@@ -176,6 +243,14 @@ class Features:
                 k = int(np.argmin(dist))
                 self.spot[s] = float(dist[k])
                 self.spot_team[s] = tm[both][k]
+        # how far from the centre spot still counts as on it: SPOT_M at the match's usual camera scale, more when the
+        # camera is zoomed out (a player's place is less certain in pixels-per-metre terms), at most SPOT_ZOOM_MAX times
+        self.pxm = _pixels_per_metre(data)
+        usual = _median(self.pxm)
+        self.spot_tol = np.full(n, SPOT_M)
+        if usual:
+            ok = np.isfinite(self.pxm) & (self.pxm > 0)
+            self.spot_tol[ok] = SPOT_M*np.clip(usual/self.pxm[ok], 1.0, SPOT_ZOOM_MAX)
         self.ball = data.ball.astype(float)
         self.ball_ok = np.all(np.isfinite(self.ball), axis=1) & (data.ballState == 1)
         bs = np.full(n, np.nan)
@@ -188,6 +263,28 @@ class Features:
 
     def window(self, t0, t1):
         return np.flatnonzero((self.t >= t0) & (self.t <= t1))
+
+
+def _pixels_per_metre(data):
+    """Per sample the camera's scale at the centre spot (image pixels per pitch metre, the mean over a metre along and
+    across the pitch, through the frame's homography); NaN without one."""
+    n = data.samples
+    out = np.full(n, np.nan)
+    H = np.asarray(getattr(data, 'H', np.full((n, 9), np.nan)), float)
+    if H.shape != (n, 9):
+        return out
+    ok = np.all(np.isfinite(H), axis=1)
+    if not ok.any():
+        return out
+    Hm = H[ok].reshape(-1, 3, 3)
+    cx, cy = data.length/2, data.width/2
+    pts = np.array([[cx, cy, 1.0], [cx+1, cy, 1.0], [cx, cy+1, 1.0]])
+    v = np.einsum('nij,kj->nki', Hm, pts)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        xy = v[..., :2]/v[..., 2:3]
+        d = (np.hypot(*(xy[:, 1]-xy[:, 0]).T)+np.hypot(*(xy[:, 2]-xy[:, 0]).T))/2
+    out[ok] = np.where(np.isfinite(d) & (d > 0), d, np.nan)
+    return out
 
 
 def _directions(data, team):
@@ -232,7 +329,9 @@ def kick_offs(F):
     LINEUP_S with both teams lined up within LINEUP_M of the halfway line (the taker not placed); then a burst of play
     within KICK_BURST_S (a sample at KICK_STILL_MS+1.0, or play resuming: the median speed over RESTART_S RESTART_RISE
     above the layout's and at least KICK_STILL_MS), or play already on when the picture is placed again after a gap that
-    began right after the layout (the kick-off taken off screen). side: 'A left' or 'A right', the half team A held."""
+    began right after the layout (the kick-off taken off screen). The kick's time: the ball leaving the centre spot when
+    it is seen still there first (_ball_leaves_spot: the players' burst follows the kick by 1-5 s), else the burst.
+    side: 'A left' or 'A right', the half team A held."""
     a_left = _side_ok(F.nA, np.nan_to_num(F.leftA)) & _side_ok(F.nB, np.nan_to_num(F.rightB))
     a_right = _side_ok(F.nA, np.nan_to_num(F.rightA)) & _side_ok(F.nB, np.nan_to_num(F.leftB))
     some = (F.nA >= KICK_SIDE_MIN) | (F.nB >= KICK_SIDE_MIN)
@@ -240,11 +339,14 @@ def kick_offs(F):
     base = (a_left | a_right) & some & (F.nA+F.nB >= MIN_PLAYERS) & still
     lined = (F.nA >= 1) & (F.nB >= 1) & np.where(F.nA >= 1, F.halfA <= LINEUP_M, True) & \
         np.where(F.nB >= 1, F.halfB <= LINEUP_M, True)
+    tol = getattr(F, 'spot_tol', None)
+    if tol is None:
+        tol = np.full(len(F.t), SPOT_M)
     out = []
     for a, b in _runs(base, F.t, KICK_HOLD_S):
         w = F.window(a, b)
-        on_spot = [i for i in F.window(a-3.0, b) if F.spot[i] <= SPOT_M]
-        held = sum(1 for i in w if F.spot[i] <= SPOT_M) >= 5          # the taker on the spot a second or more
+        on_spot = [i for i in F.window(a-3.0, b) if F.spot[i] <= tol[i]]
+        held = sum(1 for i in w if F.spot[i] <= tol[i]) >= 5          # the taker on the spot a second or more
         if on_spot:
             how = 'someone on the centre spot'
         elif b-a >= LINEUP_S and np.mean(lined[w]) >= .8:
@@ -280,6 +382,10 @@ def kick_offs(F):
                     how += '; the kick taken off screen'
         if kick is None:
             continue
+        left = _ball_leaves_spot(F, a-3.0, kick+1.0)
+        if left is not None and left < kick:
+            kick = left                   # the kick itself (the players' burst follows it by a few seconds)
+            how += '; the ball seen leaving the centre spot'
         side = 'A left' if np.sum(a_left[w]) >= np.sum(a_right[w]) else 'A right'
         team = Counter(F.spot_team[on_spot].tolist()).most_common(1)[0][0] if on_spot else None
         if team and not held:
@@ -289,6 +395,27 @@ def kick_offs(F):
             continue
         out.append((a, kick, team or None, how, side))
     return out
+
+
+def _ball_leaves_spot(F, a, b):
+    """When the ball, seen still on the centre spot (CENTRE_BALL_M, under STILL_MS, two sightings or more) in [a, b],
+    was first seen moving away from it (BALL_KICK_MS, within BALL_KICK_S of its last still sighting), or None.
+    BAR-RMA 42:17: the ball leaves the spot at 42:17.5, the players' burst came 5 s later."""
+    if getattr(F, 'ball_ok', None) is None:
+        return None
+    cx, cy = F.L/2, F.W/2
+    still = [i for i in F.window(a, b) if F.ball_ok[i] and math.hypot(F.ball[i][0]-cx, F.ball[i][1]-cy) <= CENTRE_BALL_M
+             and np.isfinite(F.ball_speed[i]) and F.ball_speed[i] < STILL_MS]
+    if len(still) < 2:
+        return None
+    last = still[-1]
+    d0 = math.hypot(F.ball[last][0]-cx, F.ball[last][1]-cy)
+    for i in F.window(F.t[last]+1e-6, F.t[last]+BALL_KICK_S):
+        if not F.ball_ok[i]:
+            continue
+        if np.isfinite(F.ball_speed[i]) and F.ball_speed[i] >= BALL_KICK_MS and math.hypot(F.ball[i][0]-cx, F.ball[i][1]-cy) > d0:
+            return float(F.t[i])
+    return None
 
 
 # ---------------------------------------------------------------- restarts
@@ -304,18 +431,36 @@ def classify_restart(F, t, team, defending=None):
     still = [i for i in F.window(t-RESTART_S, t) if F.ball_ok[i] and np.isfinite(F.ball_speed[i]) and F.ball_speed[i] < STILL_MS]
     still_s = len(still)/5.0
     slack = PLACE_SLACK_M
-    if ball is not None and still_s >= PLACED_S:
+    placed = ball is not None and still_s >= PLACED_S
+    if placed:
         # a restart is a placed ball kicked (or thrown): a ball moving at the restart says nothing about its kind
         bx, by = float(ball[0]), float(ball[1])
         ev.append(f'the ball placed at ({bx:.0f}, {by:.0f}) m, still {still_s:.1f} s')
-        for px in (11.0, L-11.0):
-            if math.hypot(bx-px, by-W/2) <= 1.5 and still_s >= STILL_S:
-                return 'PENALTY_KICK', 'medium', ev+['on a penalty mark']
+        mark = next((gx for px, gx in ((PENALTY_MARK_M, 0.0), (L-PENALTY_MARK_M, float(L)))
+                     if math.hypot(bx-px, by-W/2) <= 1.5), None)
+        if mark is not None and still_s >= STILL_S:
+            # a penalty is the players' law-14 layout, not a still 'ball' on the mark: the painted mark is tracked as a
+            # still ball (Bosnia v Qatar: both 'penalties' were corner set-ups with 8-16 players in the box)
+            spell = goal_rules.penalty_layout(F.data, t-PEN_BEFORE_S, t+1.0, mark)
+            if spell and spell[1] >= t-PEN_KICK_S:
+                return 'PENALTY_KICK', 'medium', ev+['on a penalty mark',
+                                                     f'the players set out for a penalty {spell[1]-spell[0]:.1f} s (law 14)']
+            ev[-1] = (f'a still ball on a penalty mark ({bx:.0f}, {by:.0f}) m without the players set out for a penalty: '
+                      'the painted mark, not a placed ball')
+            placed = False
+        elif IN_NET_M < max(-bx, bx-L) <= NET_DEPTH_M and abs(by-W/2) <= 3.66+GOAL_WIDE_M:
+            ev[-1] = f'a still ball behind the goal line between the posts ({bx:.0f}, {by:.0f}) m: in the net, not a placed ball'
+            placed = False
+    if placed:
         for cx in (0.0, L):
             for cy in (0.0, W):
                 if abs(bx-cx) <= CORNER_M and abs(by-cy) <= CORNER_M:
                     return 'CORNER_KICK', 'medium', ev+['at a corner arc']
-        if (bx <= 5.5+slack or bx >= L-5.5-slack) and abs(by-W/2) <= 9.16+slack:
+        behind = max(-bx, bx-L)                     # m behind a goal line (negative: on the pitch)
+        if (bx <= 5.5+slack or bx >= L-5.5-slack) and abs(by-W/2) <= 9.16+slack and behind > IN_NET_M:
+            ev.append(f'{behind:.0f} m behind the goal line: a spare ball or a false one, not a goal kick (law 16: the '
+                      'ball in the goal area)')
+        elif (bx <= 5.5+slack or bx >= L-5.5-slack) and abs(by-W/2) <= 9.16+slack:
             gx = 0.0 if bx < L/2 else L
             inbox = _in_box(F, t, gx)
             if inbox <= GOAL_KICK_BOX:
@@ -325,7 +470,7 @@ def classify_restart(F, t, team, defending=None):
             return 'THROW_IN', 'medium', ev+['on a touchline']
         elif still_s >= STILL_S and 5.5+slack < bx < L-5.5-slack:
             return 'FREE_KICK', 'medium', ev+['in the field']
-    elif ball is not None:
+    elif ball is not None and still_s < PLACED_S:
         ev.append(f'the ball moving at ({float(ball[0]):.0f}, {float(ball[1]):.0f}) m: not a placed ball')
     data = F.data
     for i in F.window(t-RESTART_S, t+.5):
@@ -354,9 +499,11 @@ def _in_box(F, t, goal_x):
 
 
 # ---------------------------------------------------------------- the engine
-def analyse(data, possession, halftime_settings, index, people=None, places=None, video=None, footage_cache=None):
+def analyse(data, possession, halftime_settings, index, people=None, places=None, video=None, footage_cache=None,
+            crowd=None):
     """The automatic state timeline, events and masks (see the module doc). data: MatchData with the halftime applied
-    (halftime.apply_to_data); people: persons.resolve()'s result (teams, keepers, exclusions, places) or None."""
+    (halftime.apply_to_data); people: persons.resolve()'s result (teams, keepers, exclusions, places) or None; crowd: the
+    team players without an identity (fullmatch/crowd.py) or None."""
     from . import halftime as ht
     team_of, keeper_of, excluded = {}, {}, set()
     for p in data.people:
@@ -370,10 +517,11 @@ def analyse(data, possession, halftime_settings, index, people=None, places=None
             for f in p['fragments']:
                 if p.get('keeper'):
                     keeper_of[f] = True
-    F = Features(data, team_of, keeper_of, excluded)
+    F = Features(data, team_of, keeper_of, excluded, crowd=crowd)
     t_all = F.t
     rng = ht.match_range(index)
     half = ht.interval(halftime_settings)
+    drinks = ht.hydration(halftime_settings)
     periods = ht.periods(index, halftime_settings)
     starts = [float(p['start']) for p in periods]
     events = []
@@ -464,11 +612,70 @@ def analyse(data, possession, halftime_settings, index, people=None, places=None
             elif kind == 'UNKNOWN_RESTART' and b-st['t0'] >= 60.0:
                 add_event('OTHER_STOPPAGE', st['t0'], st['t0'], b, confidence='low',
                           evidence=[f'a stoppage of {b-st["t0"]:.0f} s with no recognised restart'])
+    # 3b. goals whose kick-off layout was not recognised: long quiet spells (the players under play speed) that a ball
+    # in a goal mouth began and a restart from the centre ended (_goal_by_restart)
+    breaks = ([tuple(half)] if half is not None and half[1] > half[0] else [])+[tuple(d) for d in drinks]
+    quiet = _quiet_spells(F)
+    for q, (a, b) in enumerate(quiet):
+        if b-a < LONG_STOP_S:
+            continue
+        if any(a < y and b > x for x, y in breaks):
+            continue
+        s0 = max((x for x in starts if x <= b), default=None)
+        if s0 is not None and b-s0 <= PERIOD_START_S:
+            w = F.window(s0, a)
+            played = sum(y-x for x, y in _runs(np.where(np.isfinite(F.act[w]), F.act[w] >= PLAY_MS, False), F.t[w], 2.0))
+            if played < PERIOD_PLAY_S:
+                continue              # the period's own kick-off (law 8), not a goal's
+        if any(e['type'] in ('GOAL', 'KICK_OFF') and a-GOAL_CUE_BEFORE_S <= e['t'] <= b+KICK_BURST_S for e in events):
+            continue
+        if b >= float(t_all[-1])-RESTART_S or any(abs(b-float(p['end'])) <= RESTART_S for p in periods):
+            continue                  # the spell ends with the recording or the period, not with play resuming
+        goal = _goal_by_restart(F, {'t0': a, 't1': b}, periods)
+        if not goal:
+            continue
+        # a false start: a burst of play under QUIET_BURST_S, then another centre layout within KICK_MERGE_S
+        for a2, b2 in quiet[q+1:]:
+            if a2-b >= QUIET_BURST_S or b2-goal['kick'] > KICK_MERGE_S:
+                break
+            centre = _centre_restart(F, b2)
+            if centre:
+                b = b2
+                goal['evidence'][2] = f'play restarted from the centre at {b:.0f} s (after a false start): {centre}'
+        g = add_event('GOAL', goal['t'], goal['t'], b, team=goal['team'], confidence=goal['confidence'],
+                      evidence=goal['evidence'], timeUncertain=False, concededBy=goal['kickTeam'], scorer=None,
+                      assist=None, route='restart')
+        e = add_event('KICK_OFF', b, a, b, team=goal['kickTeam'], confidence='low', periodStart=False,
+                      evidence=['the restart after a goal (law 10): play restarted from the centre', goal['evidence'][2]])
+        stoppages.append({'t0': goal['t'], 't1': b, 'reasons': ['goal'], 'team': goal['kickTeam'], 'actBefore': None,
+                          'actAfter': None, 'restartSeen': True, 'goal': g, 'restart': e})
+    stoppages.sort(key=lambda s: s['t0'])
+    # from a goal to its kick-off the match is stopped (law 10): the dead spells and 'restarts' in between are the
+    # celebration, a ball carried back and false sightings (Bosnia v Qatar 31:12, 31:29: two 'free kicks' after the own
+    # goal)
+    inside = []
+    for st in stoppages:
+        if not st.get('goal'):
+            continue
+        g0, g1 = st['goal']['t'], st['t1']
+        for o in stoppages:
+            if o is not st and not o.get('goal') and o['t0'] >= g0-.01 and o['t1'] <= g1+.01:
+                inside.append(o)
+    gone = set()
+    for o in inside:
+        gone.update(id(x) for x in events if x is o.get('restart') or (x['type'] in ('FOUL_OR_WHISTLE_STOPPAGE', 'OTHER_STOPPAGE')
+                                                                         and abs(x['t']-o['t0']) < .01 and abs(x['t1']-o['t1']) < .01))
+    events[:] = [x for x in events if id(x) not in gone]
+    stoppages = [o for o in stoppages if not any(o is x for x in inside)]
     # a period starts with a kick-off (law 8): where none was recognised there, at the first play after the start
     kos = sorted((e for e in events if e['type'] == 'KICK_OFF'), key=lambda e: e['t'])
     first_team = next((e['team'] for e in kos if e.get('periodStart') and e['team']), None)
+    joined = []
     for k, s0 in enumerate(starts):
         if any(e.get('periodStart') and abs(e['t']-s0) <= PERIOD_START_S for e in kos):
+            continue
+        if not _halves_layout(F, s0, s0+PERIOD_LAYOUT_S):
+            joined.append(k)          # joined in progress: no kick-off is invented, the minute there is not known
             continue
         play = [i for i in F.window(s0, s0+PERIOD_START_S) if np.isfinite(F.act[i]) and F.act[i] >= 2.0]
         t = float(F.t[play[0]]) if play else s0
@@ -513,6 +720,16 @@ def analyse(data, possession, halftime_settings, index, people=None, places=None
                                 f'a team {team} player first seen there at {ti:.0f} s', 'during a stoppage'],
                       slot=slot_of.get(fo), outSlot=slot_of.get(fo), inSlot=slot_of.get(fi),
                       outPerson=person_of.get(fo), inPerson=person_of.get(fi), outFragment=fo, inFragment=fi)
+    # hydration breaks (fullmatch/halftime.py): nothing in one is an event of the match (players walking to and from the
+    # benches end and start tracks there; a layout there is no kick-off): those events are left out, a goal with its
+    # kick-off; the long stoppage around a break is the break, not an OTHER_STOPPAGE
+    if drinks:
+        def in_break(e):
+            times = (e['t'], e['t1']) if e['type'] == 'GOAL' else (e['t'],)
+            if any(a < x < b for x in times for a, b in drinks):
+                return True
+            return e['type'] == 'OTHER_STOPPAGE' and any(e['t0'] < b and e['t1'] > a for a, b in drinks)
+        events[:] = [e for e in events if not in_break(e)]
     # the halftime's directions against the kick-offs' sides (each team stands in the half it defends)
     check = {'kickOffs': 0, 'agree': 0, 'disagree': 0, 'details': []}
     for e in events:
@@ -531,9 +748,11 @@ def analyse(data, possession, halftime_settings, index, people=None, places=None
                          'halftime setting says: check which way team A attacks in the first half')
     # 5. the state timeline
     footage = pitch_check(video, _runs(F.blind, F.t, NON_MATCH_MIN_S), cache=footage_cache) if video else None
-    timeline = _timeline(F, stoppages, rng, half, footage)
+    timeline = _timeline(F, stoppages, rng, half, footage, drinks)
     events.sort(key=lambda e: e['t'])
-    return {'version': VERSION, 'timeline': timeline, 'events': events, 'directionCheck': check,
+    tail = [F.act[i] for i in F.window(float(F.t[-1])-END_PLAY_S, float(F.t[-1])+1.0) if np.isfinite(F.act[i])] if len(F.t) else []
+    recording = {'joinedInProgress': joined, 'endsInPlay': bool(tail and float(np.median(tail)) >= PLAY_MS)}
+    return {'version': VERSION, 'timeline': timeline, 'events': events, 'directionCheck': check, 'recording': recording,
             'stoppages': [{'t0': round(s['t0'], 2), 't1': round(s['t1'], 2), 'reasons': s['reasons'],
                            'restartSeen': s['restartSeen'], 'restart': (s.get('restart') or {}).get('type')}
                           for s in stoppages],
@@ -607,15 +826,48 @@ def _position(data, frag_id, at):
     return float(data.x[r]), float(data.y[r])
 
 
-def _goal_time(F, mouth, k, gx):
+def _halves_layout(F, a, b):
+    """Whether on some sample in [a, b] the two teams stood in opposite halves (PERIOD_LAYOUT_SHARE of each, at least
+    KICK_SIDE_MIN players each): a kick-off's layout, whichever way the teams attack."""
+    for i in F.window(a, b):
+        if F.nA[i] < KICK_SIDE_MIN or F.nB[i] < KICK_SIDE_MIN:
+            continue
+        if ((F.leftA[i] >= PERIOD_LAYOUT_SHARE and F.rightB[i] >= PERIOD_LAYOUT_SHARE)
+                or (F.rightA[i] >= PERIOD_LAYOUT_SHARE and F.leftB[i] >= PERIOD_LAYOUT_SHARE)):
+            return True
+    return False
+
+
+def _came_back(F, i, t_lo, front):
+    """Whether the ball at sample i (its first sight in a goal mouth after a spell away) came there along one track
+    from AWAY_M or farther in front of that goal line, no earlier than t_lo: back from i over consecutive sightings no
+    more than RETURN_GAP_S apart, each RETURN_STEP_M or more farther from that goal line than the next one (the ball
+    coming at the goal), RETURN_STEPS or more of them. A false 'ball' jumps between fixed places (a painted mark, the
+    net, a spare ball): one jump can look like a shot, so one step is not enough (Bosnia v Qatar 25:47, 1:39:25)."""
+    keep, steps = i, 0
+    for q in reversed(F.window(t_lo, float(F.t[i])-.01)):
+        if not F.ball_ok[q]:
+            continue
+        if float(F.t[keep]-F.t[q]) > RETURN_GAP_S or front(q) < front(keep)+RETURN_STEP_M:
+            return False
+        keep, steps = q, steps+1
+        if front(q) > AWAY_M and steps >= RETURN_STEPS:
+            return True
+    return False
+
+
+def _goal_time(F, mouth, k, gx, t_floor=None):
     """When the goal went in. mouth[k] is the last sight of the ball in that goal mouth (often still in the net, or
     among false sightings, seconds later). Back from it over that end's sightings in the mouth while play did not go on
     elsewhere in between (the ball seen AWAY_M or farther in front of that goal line for AWAY_S or longer): the ball's
     stay at that goal. The goal is the ball's FIRST arrival at the line in that stay (within LINE_NEAR_M of it or past
     it; later arrivals are the ball moving in the net and noise), or the line crossing worked out from a fast move
     towards that goal just before it (STRIKE_MS), whichever is earlier; the stay's first sight when the ball was never
-    seen at the line. (Version 6 walked back only over sightings MOUTH_GAP_S apart and looked for the strike before the
-    LAST sight: a ball seen in the net on and off for seconds put 4 of 7 goals 5-9 s late.)"""
+    seen at the line. The walk never goes back past t_floor (a penalty's kick: a restart of play). Where a visit of the
+    stay to the mouth showed the ball in the net (_net_visit), the goal is the last such visit's arrival: an earlier visit
+    that only came to the line was a save, a miss or the keeper's ball. (Version 6 walked back only over sightings
+    MOUTH_GAP_S apart and looked for the strike before the LAST sight: a ball seen in the net on and off for seconds put 4
+    of 7 goals 5-9 s late.)"""
     sign = 1.0 if gx > 0 else -1.0                 # x grows towards the right goal
 
     def front(i):
@@ -627,11 +879,28 @@ def _goal_time(F, mouth, k, gx):
         prev = mouth[j-1]
         if (float(F.ball[prev][0]) < F.L/2) != (gx < F.L/2):
             break                                   # the other goal mouth
+        if t_floor is not None and float(F.t[prev]) < t_floor:
+            break                                   # before the penalty's kick
         between = [i for i in F.window(F.t[prev], F.t[mouth[j]]) if F.ball_ok[i]]
-        if between and _runs(np.array([front(i) > AWAY_M for i in between]), F.t[between], AWAY_S):
-            break                                   # play went on elsewhere: an earlier stay was another attack
+        away = _runs(np.array([front(i) > AWAY_M for i in between]), F.t[between], AWAY_S) if between else []
+        # play went on elsewhere: an earlier stay was another attack. The ball seen away counts while the players played
+        # (median speed PLAY_MS or more over it), or when the ball came back from there into this goal mouth along one
+        # track (_came_back). After a goal the tracker also follows spare balls, a painted mark or a ball carried back to
+        # the centre while the players walk, and the 'ball' seen in the net later jumps there from nowhere (Bosnia v
+        # Qatar 30:50-31:37: a 'ball' 25-30 m out with the players under 1.6 m/s put the own goal 52 s late); a corner
+        # before a goal is slow too, but its ball is carried back into the goal mouth (Bosnia v Qatar 1:38:50-1:38:58).
+        if away and (any((_median(F.act[F.window(a, b)]) or 0.0) >= PLAY_MS for a, b in away)
+                     or _came_back(F, mouth[j], float(F.t[prev]), front)):
+            break
         j -= 1
     t_first = float(F.t[mouth[j]])
+    # a goal is the ball in the net: the walk joins visits across slow play, and in a pro match a slow build-up or a
+    # corner's set-up is as slow as the players after a goal (PSG v Bayern 22:48 and 31:58, 1.2-1.7 m/s: a back pass to
+    # the keeper at the line and a saved shot that won the corner the goal came from were taken for the goals of 24:06
+    # and 32:36)
+    net = _net_visit(F, mouth[j:k+1], front)
+    if net is not None:
+        t_first = net
     entry = next((i for i in F.window(t_first-.01, t_last+.01) if F.ball_ok[i] and front(i) <= LINE_NEAR_M), None)
     t_in = float(F.t[entry]) if entry is not None else t_first
     t_cross = t_in
@@ -645,6 +914,148 @@ def _goal_time(F, mouth, k, gx):
         if v >= STRIKE_MS and sign*(gx-xa) <= STRIKE_WITHIN_M:
             t_cross = float(F.t[b])+max(0.0, sign*(gx-xb))/v
     return min(t_in, t_cross)
+
+
+def _net_visit(F, stay, front):
+    """The first sight of the last visit of the ball to a goal mouth that shows it in the net (NET_SEEN_M or more behind
+    the goal line, no more than POST_SLACK_M outside a post), or None. stay: the mouth sightings of one goal's stay
+    (sample indices, in time order), split into visits where the ball was seen AWAY_M or farther in front of that goal
+    line (front(i)) for AWAY_S or longer. Of two or more such visits, the last one the ball was seen reaching (a sighting
+    NET_APPROACH_S or less before it, within a ball's reach): before a goal the ball can be projected into a net (a shot
+    over the bar), while a 'ball' in the net after a goal, once the ball was taken away, jumps there from nowhere (a spare
+    ball, the net's own marks); the first one when none was seen reached."""
+    if not len(stay):
+        return None
+    visits = [[stay[0]]]
+    for a, b in zip(stay, stay[1:]):
+        between = [i for i in F.window(F.t[a], F.t[b]) if F.ball_ok[i]]
+        away = _runs(np.array([front(i) > AWAY_M for i in between]), F.t[between], AWAY_S) if between else []
+        if away:
+            visits.append([b])
+        else:
+            visits[-1].append(b)
+    nets = [v for v in visits
+            if any(front(i) <= -NET_SEEN_M and abs(float(F.ball[i][1])-F.W/2) <= 3.66+POST_SLACK_M for i in v)]
+    if len(nets) < 2:
+        return float(F.t[nets[0][0]]) if nets else None
+
+    def reached(v):
+        t0 = float(F.t[v[0]])
+        before = [i for i in F.window(t0-NET_APPROACH_S, t0) if F.ball_ok[i] and F.t[i] < t0]
+        if not before:
+            return False
+        i = before[-1]
+        gap = t0-float(F.t[i])
+        return math.hypot(float(F.ball[v[0]][0]-F.ball[i][0]), float(F.ball[v[0]][1]-F.ball[i][1])) <= NET_REACH_MS*gap+2.0
+    seen = [v for v in nets if reached(v)]
+    return float(F.t[(seen[-1] if seen else nets[0])[0]])
+
+
+def _walking(F):
+    """Per sample: the players walking (the median of their median speed over QUIET_SMOOTH_S under WALK_MS; a sample
+    whose window has no speed is not walking)."""
+    n = len(F.t)
+    half = int(round(QUIET_SMOOTH_S*2.5))         # samples each side (5 Hz)
+    if n < 2*half+1:
+        return np.where(np.isfinite(F.act), F.act < WALK_MS, False)
+    pad = np.pad(F.act.astype(float), half, mode='edge')
+    win = np.lib.stride_tricks.sliding_window_view(pad, 2*half+1)
+    ok = np.isfinite(win).any(axis=1)
+    smooth = np.full(n, np.nan)
+    if ok.any():
+        smooth[ok] = np.nanmedian(win[ok], axis=1)
+    return np.where(np.isfinite(smooth), smooth < WALK_MS, False)
+
+
+def _quiet_spells(F):
+    """[(t0, t1)] of the spells in which the players were under play speed: the median speed over
+    QUIET_SMOOTH_S under PLAY_MS (no speed: too few players in the picture, a close-up or a replay, counts as quiet); every
+    such spell, the caller keeps the long ones."""
+    n = len(F.t)
+    half = int(round(QUIET_SMOOTH_S*2.5))         # samples each side (5 Hz)
+    if n < 2*half+1:
+        return []
+    act = np.where(np.isfinite(F.act), F.act, 0.0)
+    pad = np.pad(act, half, mode='edge')
+    smooth = np.median(np.lib.stride_tricks.sliding_window_view(pad, 2*half+1), axis=1)
+    return _runs(smooth < PLAY_MS, F.t, 0.0)
+
+
+def _centre_restart(F, b):
+    """How play restarted from the centre at b (a still ball on the centre spot with a player at it in the CENTRE_LOOK_S
+    before it, or each team in its own half with a player at the spot), or None."""
+    L, W = F.L, F.W
+    w = F.window(b-CENTRE_LOOK_S, b+1.0)
+    cx, cy = L/2, W/2
+    on_spot = [i for i in w if F.ball_ok[i] and math.hypot(F.ball[i][0]-cx, F.ball[i][1]-cy) <= CENTRE_BALL_M
+               and np.isfinite(F.ball_speed[i]) and F.ball_speed[i] < STILL_MS
+               and np.isfinite(F.spot[i]) and F.spot[i] <= 2*F.spot_tol[i]]
+    halves = _runs(np.where(np.isfinite(F.ownA[w]) & np.isfinite(F.ownB[w]),
+                            (F.ownA[w] >= CENTRE_HALVES) & (F.ownB[w] >= CENTRE_HALVES)
+                            & (F.nA[w] >= KICK_SIDE_MIN) & (F.nB[w] >= KICK_SIDE_MIN)
+                            & np.where(np.isfinite(F.spot[w]), F.spot[w] <= 2*F.spot_tol[w], False), False),
+                   F.t[w], CENTRE_HALVES_S)
+    if len(on_spot)/5.0 >= STILL_S:
+        return 'a still ball on the centre spot with a player at it'
+    if halves:
+        return (f'each team in its own half ({CENTRE_HALVES:.0%} or more of its players) with a player at the centre spot '
+                f'for {halves[-1][1]-halves[-1][0]:.1f} s')
+    return None
+
+
+def _goal_by_restart(F, st, periods):
+    """A goal whose kick-off layout was not recognised (the players hidden, mislabelled or off the picture): a long stop
+    (LONG_STOP_S from the goal to the restart) after the ball was in a goal mouth (the last time before the restart with
+    no play after it; own goals too: no shooter is needed), ending with play restarting from the centre (a still ball on
+    the centre spot with a player at it, or each team in its own half with a player at the spot). All three, else None.
+    Who scored comes from the goal's end (the team attacking it in that period). A zoomed-out camera over the stop is told, and never counts on its own.
+    Returns {'t', 'team', 'kickTeam', 'confidence', 'evidence', 'end'}."""
+    a, b = float(st['t0']), float(st['t1'])
+    if b-a < LONG_STOP_S:
+        return None
+    L, W = F.L, F.W
+    # 1. the ball in a goal mouth from just before the quiet began, the last time before the restart with no play after
+    # it (as _goal_before), taken back to when it went in; the stop from it to the restart LONG_STOP_S or longer
+    mouth = [i for i in F.window(a-GOAL_CUE_BEFORE_S-GOAL_LOOKBACK_S, b)
+             if F.ball_ok[i] and (F.ball[i][0] <= GOAL_MOUTH_M or F.ball[i][0] >= L-GOAL_MOUTH_M)
+             and abs(F.ball[i][1]-W/2) <= 3.66+GOAL_WIDE_M]
+    found = None
+    for k in range(len(mouth)-1, -1, -1):
+        i = mouth[k]
+        if F.t[i] < a-GOAL_CUE_BEFORE_S:
+            break
+        later = F.window(F.t[i], b)
+        if _runs(np.where(np.isfinite(F.act[later]), F.act[later] >= PLAY_MS, False), F.t[later], PLAY_ON_S):
+            break
+        end = 'left' if float(F.ball[i][0]) < L/2 else 'right'
+        found = (_goal_time(F, mouth[:k+1], k, 0.0 if end == 'left' else float(L)), end,
+                 f'the ball in the {end} goal mouth at {float(F.t[i]):.0f} s')
+        break
+    if found is None:
+        return None
+    t_goal, end, why = found
+    if b-t_goal < LONG_STOP_S or t_goal < a-GOAL_CUE_BEFORE_S:
+        return None
+    # 2. play restarted from the centre
+    centre = _centre_restart(F, b)
+    if centre is None:
+        return None
+    ev = [f'a stop of {b-t_goal:.0f} s with no kick-off layout recognised', why+', no play after it',
+          f'play restarted from the centre at {b:.0f} s: {centre}']
+    if t_goal < a-.5:
+        ev.append(f'it went in at about {t_goal:.0f} s (when the ball reached the goal line)')
+    usual = _median(F.pxm)
+    zoom = _median(F.pxm[F.window(a, b)])
+    if usual and zoom and zoom < ZOOM_OUT*usual:
+        ev.append(f'the camera zoomed out over the stop ({zoom/usual:.0%} of its usual scale)')
+    p = next((q for q in periods if float(q['start']) <= t_goal <= float(q['end'])), None)
+    attacker = None
+    if p and p.get('attacksRight') in ('A', 'B'):
+        attacker = p['attacksRight'] if end == 'right' else ('B' if p['attacksRight'] == 'A' else 'A')
+    if attacker:
+        ev.append(f"that goal is team {attacker}'s target (an own goal counts for the team attacking it)")
+    return {'t': t_goal, 'kick': b, 'team': attacker, 'kickTeam': None if attacker is None else ('B' if attacker == 'A' else 'A'),
+            'confidence': 'medium' if attacker else 'low', 'evidence': ev, 'end': end}
 
 
 def _goal_before(F, st, kick, kteam, periods, lay0, weak=False, side=None, floor=None):
@@ -662,6 +1073,11 @@ def _goal_before(F, st, kick, kteam, periods, lay0, weak=False, side=None, floor
     idx = F.window(lo, lay0)
     mouth = [i for i in idx if F.ball_ok[i] and (F.ball[i][0] <= GOAL_MOUTH_M or F.ball[i][0] >= L-GOAL_MOUTH_M)
              and abs(F.ball[i][1]-W/2) <= 3.66+GOAL_WIDE_M]
+    pen = None
+    for gx, which in ((0.0, 'left'), (float(L), 'right')):
+        spell = goal_rules.penalty_layout(F.data, lo-PEN_BEFORE_S, lay0, gx)
+        if spell and spell[1] >= lo-1.0 and (pen is None or spell[1] > pen[1]):
+            pen = (spell[0], spell[1], which)
     found = None                      # (when it went in, the last sight of it in the mouth, which end)
     for k in range(len(mouth)-1, -1, -1):
         i = mouth[k]
@@ -670,13 +1086,11 @@ def _goal_before(F, st, kick, kteam, periods, lay0, weak=False, side=None, floor
         if busy:
             break                     # play went on after it: neither this nor an earlier one is the goal
         end = 'left' if float(F.ball[i][0]) < L/2 else 'right'
-        found = (_goal_time(F, mouth, k, 0.0 if end == 'left' else float(L)), float(F.t[i]), end)
+        gx = 0.0 if end == 'left' else float(L)
+        # the ball's stay in the mouth is not taken back past a penalty's kick at that goal (the set-up is slow)
+        floor_t = pen[1]-1.0 if pen and pen[2] == end and pen[1] <= float(F.t[i]) else None
+        found = (_goal_time(F, mouth, k, gx, floor_t), float(F.t[i]), end)
         break
-    pen = None
-    for gx, which in ((0.0, 'left'), (float(L), 'right')):
-        spell = goal_rules.penalty_layout(F.data, lo-PEN_BEFORE_S, lay0, gx)
-        if spell and spell[1] >= lo-1.0 and (pen is None or spell[1] > pen[1]):
-            pen = (spell[0], spell[1], which)
     if pen and (found is None or found[0] <= pen[1]+PEN_AFTER_S):
         t, end = pen[1], pen[2]
         ev.append(f'a penalty at the {end} goal at about {t:.0f} s: the players set out for it {pen[1]-pen[0]:.1f} s (law 14)')
@@ -728,15 +1142,16 @@ def _goal_before(F, st, kick, kteam, periods, lay0, weak=False, side=None, floor
     return {'t': t_goal, 'team': scorer, 'confidence': 'medium' if scorer else 'low', 'evidence': ev, 'timeUncertain': True}
 
 
-def _timeline(F, stoppages, rng, half, footage=None):
-    """Intervals of states over the match range."""
+def _timeline(F, stoppages, rng, half, footage=None, drinks=()):
+    """Intervals of states over the match range (drinks: the hydration breaks, [(t0, t1)])."""
     t = F.t
     n = len(t)
     state = np.array(['IN_PLAY']*n, dtype=object)
     conf = np.array(['medium']*n, dtype=object)
     why = np.array(['']*n, dtype=object)
-    # players walking with no dead spell: possible stoppages
-    walking = np.where(np.isfinite(F.act), F.act < WALK_MS, False)
+    # players walking with no dead spell: possible stoppages (the speed's median over QUIET_SMOOTH_S, so one noisy
+    # sample does not break a walk; no speed is no walk)
+    walking = _walking(F)
     for a, b in _runs(walking, t, WALK_MIN_S):
         sel = (t >= a) & (t <= b)
         state[sel] = 'POSSIBLE_STOPPAGE'
@@ -778,21 +1193,37 @@ def _timeline(F, stoppages, rng, half, footage=None):
         state[sel] = 'HALFTIME'
         conf[sel] = 'high'
         why[sel] = 'the halftime you set'
+    for a, b in drinks:
+        sel = (t > a) & (t < b)
+        state[sel] = 'HYDRATION_BREAK'
+        conf[sel] = 'high'
+        why[sel] = 'a hydration break'
     out = []
     for i in range(n):
         if out and out[-1]['state'] == state[i] and out[-1]['why'] == why[i] and t[i]-out[-1]['t1'] <= 1.0:
             out[-1]['t1'] = float(t[i])
             continue
         out.append({'t0': float(t[i]), 't1': float(t[i]), 'state': state[i], 'confidence': conf[i], 'why': why[i]})
-    # close the gaps between samples (owned frames are continuous within a period) and the halftime break
+    # close the gaps between samples (owned frames are continuous within a period) and the halftime break; a gap with an
+    # edge of the halftime or of a hydration break in it is closed at that edge, so that no state reaches across it (at
+    # 59.94 fps the run inside a break otherwise reached the first sample after it and left a 0.07 s piece of the break)
+    edges = sorted({float(x) for pair in drinks for x in pair} |
+                   ({float(half[0]), float(half[1])} if half is not None and half[1] > half[0] else set()))
     for a, b in zip(out, out[1:]):
         if b['t0']-a['t1'] <= 1.0:
-            a['t1'] = b['t0']
+            cut = next((e for e in edges if a['t1'] <= e <= b['t0']), None)
+            a['t1'] = b['t0'] if cut is None else cut
+            b['t0'] = b['t0'] if cut is None else cut
     if half is not None and half[1] > half[0]:
         out = _override(out, half[0], half[1], 'HALFTIME')
         for r in out:
             if r['state'] == 'HALFTIME':
                 r['confidence'], r['why'] = 'high', 'the halftime'
+    for a, b in drinks:
+        out = _override(out, a, b, 'HYDRATION_BREAK')
+    for r in out:
+        if r['state'] == 'HYDRATION_BREAK':
+            r['confidence'], r['why'] = 'high', 'a hydration break'
     for r in out:
         r['t0'], r['t1'] = round(r['t0'], 2), round(r['t1'], 2)
         r['review'] = r['confidence'] == 'low' and r['state'] != 'IN_PLAY'
@@ -809,14 +1240,15 @@ def _stats(timeline, events):
             'share': {'IN_PLAY': round(by['IN_PLAY']/max(total, 1e-9), 3), 'STOPPAGE': round(stop/max(total, 1e-9), 3),
                       'POSSIBLE_STOPPAGE': round(by['POSSIBLE_STOPPAGE']/max(total, 1e-9), 3),
                       'UNKNOWN': round((by['UNKNOWN']+by['NON_MATCH_FOOTAGE'])/max(total, 1e-9), 3),
-                      'HALFTIME': round(by['HALFTIME']/max(total, 1e-9), 3)},
+                      'HALFTIME': round(by['HALFTIME']/max(total, 1e-9), 3)} |
+                     ({'HYDRATION_BREAK': round(by['HYDRATION_BREAK']/max(total, 1e-9), 3)} if by['HYDRATION_BREAK'] > 0 else {}),
             'events': dict(Counter(e['type'] for e in events))}
 
 
 # ---------------------------------------------------------------- masks
 STATE_MASK = {'IN_PLAY': 'ACTIVE_OPEN_PLAY', 'RESTART_PREPARATION': 'SET_PIECE_PREPARATION', 'OUT_OF_PLAY': 'OTHER_STOPPAGE',
-              'POSSIBLE_STOPPAGE': 'UNKNOWN', 'HALFTIME': 'HALFTIME', 'NON_MATCH_FOOTAGE': 'NON_MATCH_FOOTAGE',
-              'UNKNOWN': 'UNKNOWN'}
+              'POSSIBLE_STOPPAGE': 'UNKNOWN', 'HALFTIME': 'HALFTIME', 'HYDRATION_BREAK': 'HYDRATION_BREAK',
+              'NON_MATCH_FOOTAGE': 'NON_MATCH_FOOTAGE', 'UNKNOWN': 'UNKNOWN'}
 ELIGIBLE = {
     # what each kind of analysis counts (the rest is kept, not counted)
     'open_play': ('ACTIVE_OPEN_PLAY',),                                    # team shape, formations, line height, coaching
@@ -986,7 +1418,8 @@ def _override(timeline, a, b, state):
 def fingerprint(folder, data, halftime_settings, people_fp):
     from . import halftime as ht
     asm = Path(folder)/'assembly'
-    h = hashlib.sha256(f'gamestate-{VERSION}'.encode())
+    from . import crowd as cr
+    h = hashlib.sha256(f'gamestate-{VERSION}|crowd-{cr.VERSION}'.encode())
     h.update((data.meta.get('fingerprint') or '').encode())
     h.update(ht.fingerprint(halftime_settings).encode())
     h.update((people_fp or '').encode())
@@ -1009,8 +1442,13 @@ def cached(folder, data, possession, halftime_settings, index, people, people_fp
         except (OSError, ValueError):
             pass
     from . import halftime as ht
+    try:
+        from . import crowd as cr
+        crowd = cr.cached(folder, data)
+    except (OSError, ValueError, KeyError):
+        crowd = None          # the team checks then count the players with an identity only (as before version 8)
     out = analyse(data, possession, halftime_settings, index, people=people, places=places, video=video,
-                  footage_cache=folder/'assembly'/'intel'/'footage.json')
+                  footage_cache=folder/'assembly'/'intel'/'footage.json', crowd=crowd)
     out['fingerprint'] = fp
     out['keys'] = [ht.fingerprint(halftime_settings), people_fp]
     path.parent.mkdir(parents=True, exist_ok=True)

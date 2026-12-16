@@ -1,7 +1,8 @@
 """The broadcast look of the annotations (coaching.js, Dec 2): rings on the pitch through the frame's homography, the
 partial ring without a key, the grass key that cuts the people out of the ground layer, the foot contact, ribbons and
-their dashes, the labels' placement, the smoothing of the people followed, the coach's style, the pill budget. coaching.js
-runs in node (skipped without node) on synthetic geometry and pictures; no server, no video."""
+their dashes, the labels' placement, the smoothing of the people followed, the coach's style, the pill budget, and the
+space a run attacked drawn as an area on the pitch (Dec 15). coaching.js runs in node (skipped without node) on synthetic
+geometry and pictures; no server, no video."""
 import json
 import os
 import shutil
@@ -156,6 +157,44 @@ for (const job of input.jobs) {
     const texts = log.filter(c => c[0] === 'fillText').map(c => c[1]);
     out.pills = {texts, raw: texts.some(t => /^[AB]-0\d$/.test(t))};
   }
+  if (job === 'space') {
+    // the space a run attacked, over the video: a 12 x 10 m area in front of the camera (pitch metres 46..58 x 14..24)
+    const c = '#5ef2c8', M = [[46, 14], [58, 14], [58, 24], [46, 24]], q = M.map(p => px(p[0], p[1])), frameArea = 1920 * 1080;
+    const draw = (pts, o) => {
+      const log = [], pen = {poly: (p, s) => log.push({pts: p, s})};
+      const edge = C.teleSpace(pen, pts, c, Object.assign({u: 1, t: 1, a: 1, frameArea}, o));
+      const fills = log.filter(e => e.s.fill === c);
+      return {log, edge, bands: fills.filter(e => e.s.hole), inner: fills.filter(e => !e.s.hole), strokes: log.filter(e => e.s.stroke)};
+    };
+    const metres = pts => pts.map(p => G.ground(p[0], p[1]));
+    const bbox = pts => [Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1])), Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))].map(round);
+    const cut = (pts, corners) => corners.map(k => round(Math.min(...pts.map(p => Math.hypot(p[0] - k[0], p[1] - k[1])))));
+    const area = pts => { let s = 0; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; s += a[0] * b[1] - b[0] * a[1]; } return Math.abs(s) / 2; };
+    const a = draw(q, {G, grow: 1}), g = metres(a.edge), last = a.inner[0];
+    const nested = a.bands.length > 0 && !!last && a.bands[0].pts === a.edge && a.bands.every((b, i) => b.s.hole === (i + 1 < a.bands.length ? a.bands[i + 1].pts : last.pts));
+    const e = draw(q, {G, grow: 1, exposed: true}), big = draw(q, {G, grow: 1, frameArea: area(a.edge) / .1}), z = draw(q, {G, grow: 0});
+    const pq = [[400, 700], [700, 700], [700, 900], [400, 900]], p = draw(pq, {});
+    const hq = [[400, 100], [700, 100], [700, 900], [400, 900]], h = draw(hq, {G});   // its top above the horizon (row 277)
+    const lq = [[400, 400], [800, 400], [800, 500], [550, 500], [550, 700], [400, 700]], l = draw(lq, {frameArea: 0});
+    const sq = [0, 2, 4, 1, 3].map(k => [600 + 150 * Math.cos(2 * Math.PI * k / 5 - Math.PI / 2), 500 + 150 * Math.sin(2 * Math.PI * k / 5 - Math.PI / 2)]);
+    const st = draw(sq, {frameArea: 0});   // a five-pointed star: every corner turns the same way, but it goes round twice
+    const none = [draw([[1, 1], [200, 200]], {}), draw([[100, 100], [200, 200], [300, 300]], {}), draw([[NaN, 1], [2, 2], [300, 4]], {})];
+    const video = els => { const log = []; C.drawVideo(recorder(log), {width: 1920, height: 1080, tier: 'world', elements: els}, 1920, 1080, {A: '#b98cff', B: '#f6b564'}, new Map(), {H}); return log; };
+    const evenodd = log => log.filter(k => k[0] === 'fill' && k[1] === 'evenodd').length;
+    const vs = video([{type: 'channel', semantic: 'space', polygon: q}]), vz = video([{type: 'zone', polygon: q}]);
+    out.space = {inside: g.every(m => m[0] > 45.98 && m[0] < 58.02 && m[1] > 13.98 && m[1] < 24.02), box: bbox(g), cutM: cut(g, M), cutPx: cut(a.edge, q),
+                 bands: a.bands.length, alphas: a.bands.map(b => b.s.fillOpacity), inner: a.inner.map(b => b.s.fillOpacity), nested,
+                 innerBox: last ? bbox(metres(last.pts)) : null,
+                 strokes: a.strokes.map(k => ({stroke: k.s.stroke, alpha: round(k.s.strokeOpacity), width: round(k.s.width), dash: !!k.s.dash, glow: round(k.s.glow || 0), edge: k.pts === a.edge})),
+                 exposed: round(e.bands[0].s.fillOpacity / a.bands[0].s.fillOpacity), exposedEdge: round(e.strokes[1].s.strokeOpacity),
+                 large: round(big.bands[0].s.fillOpacity / a.bands[0].s.fillOpacity), grown0: bbox(metres(z.edge)),
+                 pxBox: bbox(p.edge), pxCut: cut(p.edge, pq), pxBands: p.bands.length,
+                 horizonBox: h.edge ? bbox(h.edge) : null, horizonCut: h.edge ? cut(h.edge, hq) : null,
+                 lShape: {fills: l.inner.length, holes: l.bands.length, alpha: l.inner[0] ? round(l.inner[0].s.fillOpacity) : null, strokes: l.strokes.length, edgePts: l.edge ? l.edge.length : 0},
+                 star: {fills: st.inner.length, holes: st.bands.length, alpha: st.inner[0] ? round(st.inner[0].s.fillOpacity) : null},
+                 none: none.map(d => [d.edge, d.log.length]),
+                 video: {evenodd: evenodd(vs), zoneEvenodd: evenodd(vz), zoneFills: vz.filter(k => k[0] === 'fill').length}};
+  }
 }
 process.stdout.write(JSON.stringify(out));
 """
@@ -174,7 +213,7 @@ class Telestration(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.out = run('ring', 'mask', 'feet', 'labels', 'smooth', 'style', 'path', 'pills')
+        cls.out = run('ring', 'mask', 'feet', 'labels', 'smooth', 'style', 'path', 'pills', 'space')
 
     def test_a_ring_lies_on_the_pitch(self):
         r = self.out['ring']
@@ -252,6 +291,76 @@ class Telestration(unittest.TestCase):
         self.assertEqual(names[2], 'Player 4', 'then the involved player nearest to the reviewed one')
         self.assertNotIn('Player 5', names, 'the others are left unnamed')
         self.assertFalse(p['raw'], 'never a raw label')
+
+    # the space a run attacked (a 'channel' over the video), Dec 15: an area on the pitch, no longer a blocky octagon
+
+    def test_the_space_lies_on_the_pitch_with_its_corners_rounded_in_metres(self):
+        s = self.out['space']
+        self.assertTrue(s['inside'], 'the outline, taken back to the pitch, stays inside the area')
+        for got, want in zip(s['box'], [46, 14, 58, 24]):
+            self.assertAlmostEqual(got, want, delta=.03, msg='and still reaches its four sides: only the corners are rounded')
+        for cut in s['cutM']:
+            self.assertAlmostEqual(cut, 3 * (2 ** .5 - 1), delta=.02, msg='every corner the same 3 m circle on the pitch (30% of its 10 m side)')
+        self.assertGreater(min(s['cutPx'][:2]), max(s['cutPx'][2:]), 'so in the picture the near corners are rounder than the far ones')
+
+    def test_the_space_is_filled_most_along_its_edge(self):
+        s = self.out['space']
+        self.assertGreaterEqual(s['bands'], 8, 'an inner glow in many thin bands: no visible steps')
+        self.assertTrue(s['nested'], 'each band lies between two outlines (cut even-odd): the bands tile the area, never overlap')
+        fades = s['alphas']
+        self.assertTrue(all(x > y for x, y in zip(fades, fades[1:])), 'fainter band by band towards the middle')
+        self.assertLessEqual(fades[0], .3, 'transparent even at the edge')
+        self.assertEqual(len(s['inner']), 1)
+        self.assertLessEqual(s['inner'][0], .08, 'the middle nearly clear: the players standing in it stay readable')
+        self.assertLess(s['inner'][0], fades[-1])
+        for got, want in zip(s['innerBox'], [47.9, 15.9, 56.1, 22.1]):
+            self.assertAlmostEqual(got, want, delta=.05, msg='the glow 1.9 m deep on the pitch (38% of the 5 m from its middle to its nearest side)')
+
+    def test_the_space_has_a_thin_bright_solid_edge(self):
+        strokes = self.out['space']['strokes']
+        self.assertEqual([k['stroke'] for k in strokes], ['#000000', '#5ef2c8'], 'a soft dark line under the bright one, like the rings')
+        dark, bright = strokes
+        self.assertGreater(dark['width'], bright['width'])
+        self.assertGreaterEqual(bright['alpha'], .85)
+        self.assertGreater(bright['glow'], 0, 'with a glow like the focus ring')
+        self.assertFalse(dark['dash'] or bright['dash'], 'solid: the space was seen (a dashed edge is the mark of a suggestion)')
+        self.assertTrue(dark['edge'] and bright['edge'], 'along the outline returned')
+
+    def test_a_space_left_open_is_filled_more_and_a_large_one_less(self):
+        s = self.out['space']
+        self.assertAlmostEqual(s['exposed'], 1.25, delta=.01, msg='the amber space left open: filled a quarter more')
+        self.assertAlmostEqual(s['exposedEdge'], .9, delta=.01, msg='with the same bright edge')
+        self.assertAlmostEqual(s['large'], .5, delta=.01, msg='an area over 6% of the picture: filled half as much')
+
+    def test_the_space_grows_in_with_the_key_frame(self):
+        for got, want in zip(self.out['space']['grown0'], [46.6, 14.5, 57.4, 23.5]):
+            self.assertAlmostEqual(got, want, delta=.03, msg='at the start of the animation: 90% of its size, about its middle')
+
+    def test_without_a_usable_homography_the_corners_are_rounded_in_pixels(self):
+        s = self.out['space']
+        self.assertIsNotNone(s['pxBox'])
+        self.assertIsNotNone(s['horizonBox'], 'an area reaching above the horizon is still drawn')
+        for got, want in zip(s['pxBox'] + s['horizonBox'], [400, 700, 700, 900, 400, 100, 700, 900]):
+            self.assertAlmostEqual(got, want, delta=.01, msg='no homography (the report pictures), or an area above the horizon: kept in pixels')
+        for cut in s['pxCut'] + s['horizonCut']:
+            self.assertAlmostEqual(cut, 60 * (2 ** .5 - 1), delta=.2, msg='60 px circles')
+        self.assertGreaterEqual(s['pxBands'], 8, 'with the same inner glow')
+
+    def test_a_space_that_is_not_convex_keeps_round_corners_and_is_filled_evenly(self):
+        shape = self.out['space']['lShape']
+        self.assertEqual((shape['fills'], shape['holes'], shape['strokes']), (1, 0, 2))
+        self.assertAlmostEqual(shape['alpha'], .15, delta=.005)
+        self.assertGreater(shape['edgePts'], 6 * 3, 'its six corners rounded')
+        self.assertEqual(self.out['space']['star'], {'fills': 1, 'holes': 0, 'alpha': .15}, 'nor one that crosses itself (a five-pointed star)')
+
+    def test_nothing_is_drawn_without_an_area(self):
+        self.assertEqual(self.out['space']['none'], [[None, 0]] * 3, 'two points, a straight line, a corner that is not a number')
+
+    def test_over_the_video_the_channel_is_this_space_and_a_zone_is_unchanged(self):
+        v = self.out['space']['video']
+        self.assertGreaterEqual(v['evenodd'], 8, 'the channel over the video: the space, its bands cut even-odd')
+        self.assertEqual(v['zoneEvenodd'], 0, 'a team-shape zone keeps its soft area')
+        self.assertGreaterEqual(v['zoneFills'], 1)
 
 
 if __name__ == '__main__':

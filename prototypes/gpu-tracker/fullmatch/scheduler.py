@@ -574,9 +574,21 @@ class MatchScheduler:
                         seen_pairs.add(key)
                         pairs.append(p)
             from soccer import field
+
+            def confirm(tentative):
+                # A camera consensus too weak for the anchors alone is kept when the paint places the camera
+                # (calibration._paint_confirms); a failure here only refuses it, as before.
+                try:
+                    return calibration.match_camera(tentative, rows, self.manifest.data['source']['path'], int(video['width']),
+                                                    int(video['height']), field.PitchSize.from_json(d.get('size')))
+                except Exception as error:   # noqa: BLE001 - an aid like the discovery itself
+                    self._log(f'match camera (weak consensus) failed: {type(error).__name__}: {error}\n{traceback.format_exc()}')
+                    return None
+
             index = calibration.discover(rows, pairs, self.manifest.segments(), self.fps, int(video['width']), int(video['height']),
-                                         size=field.PitchSize.from_json(d.get('size')), manual=self.manifest.data['settings'].get('calibrations') or [])
-            if not index.get('refused'):
+                                         size=field.PitchSize.from_json(d.get('size')), manual=self.manifest.data['settings'].get('calibrations') or [],
+                                         confirm=confirm)
+            if not index.get('refused') and not index.get('matchCamera'):
                 # Where the camera stands, refined on the kept anchors' paint: every segment fits each evidence tick to
                 # its own paint from it (soccer/camera_fit.py). A failure here only leaves the segments without it.
                 try:
@@ -593,6 +605,8 @@ class MatchScheduler:
                 summary['matchCamera'] = index['matchCamera']
             if index.get('tier'):   # the low-observability tier (calibration.py); absent otherwise, as before
                 summary['tier'] = index['tier']
+            if index.get('confirmedBy'):   # a weak camera consensus the paint confirmed; absent otherwise
+                summary['confirmedBy'] = index['confirmedBy']
         except Exception as error:   # noqa: BLE001 - discovery is an aid: the match goes on without it
             self._log(f'calibration discovery failed: {type(error).__name__}: {error}\n{traceback.format_exc()}')
             self.errors.append({'at': mf.now(), 'kind': 'discovery', 'error': f'calibration discovery failed: {error}'})

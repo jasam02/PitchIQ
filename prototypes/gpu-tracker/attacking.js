@@ -11,9 +11,14 @@
    'building' shows the progress and is asked again every POLL_MS while the category is shown, 'error' (or a failed
    request) says why in one line with Try again.
 
-   The analysis (soccer/attacking.py analyse()): pitch {length, width}; halves [{name, t0, t1}]; shots [{t, team, tier,
-   depth, lateral, dist, inBox, outcome, setPiece, shooter, evidence, window}]; corners [{t, team, side, outcome,
-   evidence, window}]; entries [{t, team, zone, channel, kept}]; coverage {tracked, liveSeconds}; notes [text]. A shot's
+   The analysis (soccer/attacking.py analyse(); its shots, corners, passes and offsides from the event layer,
+   soccer/events, since version 2): pitch {length, width}; halves [{name, t0, t1}]; shots [{t, team, tier, depth,
+   lateral, dist, inBox, outcome, setPiece, shooter, evidence, window, xg, service}]; corners [{t, team, side, outcome,
+   evidence, window, awarded, delay, quick, consecutive, short}]; keyPasses [{t, team, roles ('key_pass' / 'assist' /
+   'important'), players {passer, receiver}, passType, shotT, shotOutcome, xg, window}]; importantPasses {A, B: [{t,
+   rank, score, why, ...}]}; offsides [{t, team, status ('confirmed' / 'possible'), margin, players {offside},
+   window}]; xgModel {label, name, source, note}; entries [{t, team, zone, channel, kept}]; coverage {tracked,
+   liveSeconds}; notes [text]. An analysis made before version 2 shows what it has (no xG, passes or offsides). A shot's
    tier: 'goal' (the match state's goal), 'likely' (what happened next confirms it) or 'possible' (to be checked). The
    coach's checks come with the answer (checks {key: 'shot' | 'not'}, key = shotKey()) and are posted one at a time
    (POST /api/attacking/check {match, key, verdict}): a goal always counts, a likely shot unless marked 'not', a
@@ -23,7 +28,11 @@
    B attacking left, in both halves; it shows the counted shots.
 
    Counts are of what was SEEN: a shot, corner or entry the camera or the tracker missed is not counted, so the numbers
-   are lower bounds; the share of in-play time the ball was tracked is shown beside them. */
+   are lower bounds; the share of in-play time the ball was tracked is shown beside them. Every counted shot has one
+   outcome (goal, saved, off target, blocked or not seen), so they add up to the shots; shot accuracy is on target of
+   all shots, with on target of the shots not blocked beside it. xG is "PitchIQ estimated xG" (soccer/xg.py), never a
+   provider's; a key pass or an assist counts with its shot (when the shot is counted). Offsides are estimates, never a
+   referee's or VAR's call: 'confirmed' when play stopped and the other team restarted near the place. */
 (function (global) {
 'use strict';
 
@@ -35,6 +44,9 @@ const ON_TARGET = new Set(['goal', 'saved']);
 const CORNER_OUTCOME = {goal: 'Goal', shot: 'Shot', keeper: 'Keeper claimed', cleared: 'Cleared', kept: 'Kept the ball', short: 'Played short',
                         unclear: 'Not seen'};
 const SET_PIECE = {free_kick: 'free kick', penalty: 'penalty', corner: 'from a corner'};
+const PASS_TYPE = {cross: 'cross', cutback: 'cut-back', through_ball: 'through ball', pass: 'pass'};
+const SHOT_AFTER = {goal: 'goal', saved: 'shot saved', off_target: 'shot off target', blocked: 'shot blocked', unclear: 'shot'};
+const XG_LABEL = 'PitchIQ estimated xG';
 const CHANNELS = [['left', 'Left'], ['centre', 'Centre'], ['right', 'Right']];
 const PITCH = {line: 'rgba(241,245,242,.42)', grass: '#16201b', mark: '#f1f5f2'};
 const HIT_PX = 9;                                       // CSS px around a shot's marker that clicks it
@@ -51,6 +63,23 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
 // mm:ss of source time (the minutes run past 59, as on the transport)
 function clock(t) { t = Math.max(0, Math.round(finite(t) ? t : 0)); return `${pad2(Math.floor(t / 60))}:${pad2(t % 60)}`; }
 function percentOf(part, whole) { return whole > 0 ? `${Math.round(100 * part / whole)}%` : '–'; }
+function xgText(v) { return finite(v) ? v.toFixed(2) : '–'; }
+// what a shot's xG was worked out from (soccer/xg.py: the richest tier of what was known before the shot; xgContext
+// cross / rebound / corner: 1 yes, 0 no, null not seen)
+function xgBasis(s) {
+  if (!s || !finite(s.xg)) return '';
+  if (s.how === 'penalty') return 'a penalty';
+  const c = s.xgContext && typeof s.xgContext === 'object' ? s.xgContext : null;
+  if (s.xgModel !== 'trained' || !c) return 'from where it was struck';
+  const fk = s.how === 'free_kick', extra = [];
+  if (fk) extra.push('as a direct free kick');
+  else if (c.cross === 1) extra.push('after a cross');
+  if (c.rebound === 1) extra.push('as a rebound');
+  if (c.corner === 1) extra.push('after a corner');
+  const unseen = !fk && c.cross !== 0 && c.cross !== 1;
+  return `from where it was struck${extra.length ? `, ${extra.join(', ')}` : ''}${unseen ? '; the pass before it was not seen' : ''}`;
+}
+function labelOf(person) { return person && typeof person.label === 'string' && person.label ? person.label : null; }
 
 function el(tag, cls, text) {
   const e = global.document.createElement(tag);
@@ -100,6 +129,7 @@ function tally(analysis, range, checks) {
   // possible shots still to check; corners and their outcomes; entries per zone with their channels and how many were kept
   const out = {};
   const a = analysis || {};
+  const countedShot = new Set((a.shots || []).filter((s) => s && inRange(s, range) && counted(s, checks)).map((s) => shotKey(s)));
   for (const team of ['A', 'B']) {
     const mine = (a.shots || []).filter((s) => s && s.team === team && inRange(s, range));
     const shots = mine.filter((s) => counted(s, checks));
@@ -112,20 +142,49 @@ function tally(analysis, range, checks) {
     };
     const cornerOut = {};
     for (const c of corners) cornerOut[c.outcome] = (cornerOut[c.outcome] || 0) + 1;
+    const on = shots.filter((s) => ON_TARGET.has(s.outcome)).length, off = shots.filter((s) => s.outcome === 'off_target').length;
+    const blocked = shots.filter((s) => s.outcome === 'blocked').length, xgs = shots.map((s) => s.xg).filter(finite);
+    // a key pass or an assist counts with its shot: in the range and counted
+    const passes = (a.keyPasses || []).filter((p) => p && p.team === team && finite(p.shotT) && countedShot.has(`${Number(p.shotT).toFixed(2)}|${team}`));
+    const role = (r) => passes.filter((p) => Array.isArray(p.roles) && p.roles.includes(r)).length;
+    const offs = (a.offsides || []).filter((o) => o && o.team === team && inRange(o, range));
     out[team] = {toCheck: mine.filter((s) => s.tier === 'possible' && !(checks && checks[shotKey(s)])).length,
                  shots: shots.length, goals: shots.filter((s) => s.outcome === 'goal').length,
-                 onTarget: shots.filter((s) => ON_TARGET.has(s.outcome)).length, inBox: shots.filter((s) => s.inBox).length,
+                 onTarget: on, offTarget: off, blocked, unclear: shots.length - on - off - blocked,
+                 xg: xgs.length ? xgs.reduce((x, y) => x + y, 0) : null, xgShots: xgs.length,
+                 accuracy: shots.length ? on / shots.length : null, accuracyExBlocked: shots.length - blocked > 0 ? on / (shots.length - blocked) : null,
+                 keyPasses: role('key_pass'), assists: role('assist'),
+                 inBox: shots.filter((s) => s.inBox).length,
                  setPieces: shots.filter((s) => s.setPiece).length, corners: corners.length, cornerOutcomes: cornerOut,
+                 cornersShort: corners.filter((c) => c.short).length, cornersQuick: corners.filter((c) => c.quick).length,
+                 cornersConsecutive: corners.filter((c) => c.consecutive).length,
+                 offsides: offs.filter((o) => o.status === 'confirmed').length, offsidesPossible: offs.filter((o) => o.status === 'possible').length,
                  third: zone('third'), box: zone('box')};
   }
   return out;
 }
+
+// a shot marker's size factor from its xG (1 without one): .8 at nothing, about 1.3 at .1, 2.2 at a penalty
+function xgScale(xg) { return finite(xg) ? Math.min(2.2, .8 + 1.6 * Math.sqrt(Math.max(0, Math.min(1, xg)))) : 1; }
 
 function shotPlace(shot, pitch) {
   // the shot's place on the map: Team A attacking right, Team B attacking left (metres)
   const L = pitch.length, W = pitch.width;
   if (!finite(shot.depth) || !finite(shot.lateral)) return null;
   return shot.team === 'B' ? {x: L - shot.depth, y: W / 2 + shot.lateral} : {x: shot.depth, y: W / 2 - shot.lateral};
+}
+
+function cornerText(c) {
+  // 'Cleared · from the left · taken quickly, 9 s after the ball went out'
+  const parts = [CORNER_OUTCOME[c.outcome] || 'Corner'];
+  if (c.side) parts.push(`from the ${c.side}`);
+  const kinds = [];
+  if (c.short) kinds.push('played short');
+  if (c.quick) kinds.push('taken quickly');
+  if (c.consecutive) kinds.push('straight after another');
+  if (finite(c.delay)) kinds.push(`${Math.round(c.delay)} s after the ball went out`);
+  if (kinds.length) parts.push(kinds.join(', '));
+  return parts.join(' · ');
 }
 
 function clipWindow(item) {
@@ -147,6 +206,45 @@ function shotText(shot) {
     parts.push('strike not seen');
   }
   if (shot.setPiece && SET_PIECE[shot.setPiece]) parts.push(SET_PIECE[shot.setPiece]);
+  if (finite(shot.xg)) parts.push(`${shot.xg.toFixed(2)} xG`);
+  return parts.join(' · ');
+}
+
+function serviceText(shot) {
+  // ' · assisted by a cross' / ' · from a through ball' (the pass that set the shot up), '' without one
+  const v = shot && shot.service;
+  if (!v || (v.kind !== 'assist' && v.kind !== 'key_pass')) return '';
+  const type = PASS_TYPE[v.passType] || 'pass';
+  return v.kind === 'assist' ? ` · assisted by a ${type}` : ` · from a ${type}`;
+}
+
+function passText(p) {
+  // 'Assist · through ball · B-07 to B-06 · goal' / 'Key pass · cross · B-02 to a player · shot saved, 0.08 xG'
+  const roles = Array.isArray(p.roles) ? p.roles : [];
+  const parts = [roles.includes('assist') ? 'Assist' : roles.includes('key_pass') ? 'Key pass' : 'Pass'];
+  if (PASS_TYPE[p.passType]) parts.push(PASS_TYPE[p.passType]);
+  const pl = p.players || {}, a = labelOf(pl.passer), b = labelOf(pl.receiver);
+  if (a || b) parts.push(`${a || 'a player'} to ${b || 'a player'}`);
+  if (finite(p.shotT)) parts.push(`${SHOT_AFTER[p.shotOutcome] || 'shot'}${finite(p.xg) ? `, ${p.xg.toFixed(2)} xG` : ''}`);
+  else if (typeof p.ledTo === 'string' && p.ledTo) parts.push(p.ledTo);
+  return parts.join(' · ');
+}
+
+function importantText(p) {
+  // '#1 · through ball · A-10 to A-08 — Led to a goal; took 6 opponents out of the game.'
+  const pl = p.players || {}, a = labelOf(pl.passer), b = labelOf(pl.receiver);
+  const parts = [`#${p.rank || '–'}`, PASS_TYPE[p.passType] || 'pass'];
+  if (a || b) parts.push(`${a || 'a player'} to ${b || 'a player'}`);
+  return parts.join(' · ') + (typeof p.why === 'string' && p.why ? ` — ${p.why}` : '');
+}
+
+function offsideText(o) {
+  // 'Offside · A-09 · 2.3 m beyond the line' / 'Possible offside · ...'
+  const parts = [o.status === 'confirmed' ? 'Offside' : 'Possible offside'];
+  const who = labelOf(o.players && o.players.offside);
+  if (who) parts.push(who);
+  if (o.close) parts.push('within a metre of the second-last defender (too close to measure)');
+  else if (finite(o.margin)) parts.push(`${o.margin.toFixed(1)} m beyond the second-last defender`);
   return parts.join(' · ');
 }
 
@@ -156,7 +254,7 @@ class AttackingView {
     this.api = options.api; this.post = options.post || options.api;
     this.matchOf = options.match || (() => null);
     this.board = options.board || null; this.watchTo = options.watch || null; this.showTo = options.show || null;
-    this.watchButtons = {shot: new Map(), corner: new Map()};
+    this.watchButtons = {shot: new Map(), corner: new Map(), pass: new Map(), important: new Map(), offside: new Map()};
     this.dpr = () => Math.min(3, global.devicePixelRatio || 1);
     this.active = false; this.result = null; this.gen = 0; this.seq = 0; this.timer = null; this.loading = false; this.posting = false;
     this.state = 'off'; this.stateInfo = {}; this.analysis = null; this.teams = null; this.filter = 'full'; this.stale = true;
@@ -222,11 +320,30 @@ class AttackingView {
     E.entryCard.append(el('h3', null, 'Entries into the final third and the box'), E.entryBody, E.entryNote);
     E.row = el('div', 'ps-row');
     E.row.append(E.cornerCard, E.entryCard);
+    // the passes that made chances (key passes, assists) and the most important passes
+    E.passCard = el('section', 'ps-card at-passes');
+    E.passBody = el('div', 'at-teams');
+    E.passNote = el('p', 'ps-left');
+    E.passCard.append(el('h3', null, 'Key passes and assists'), E.passBody, E.passNote);
+    E.impCard = el('section', 'ps-card at-important');
+    E.impBody = el('div', 'at-teams');
+    E.impNote = el('p', 'ps-left');
+    E.impCard.append(el('h3', null, 'Most important passes'), E.impBody, E.impNote);
+    // offsides (estimates)
+    E.offCard = el('section', 'ps-card at-offsides');
+    E.offBody = el('div', 'at-teams');
+    E.offNote = el('p', 'ps-left');
+    E.offCard.append(el('h3', null, 'Offsides'), E.offBody, E.offNote);
+    // the short lines side by side; the important passes (with their reasons) across the page
+    E.row2 = el('div', 'ps-row');
+    E.row2.append(E.passCard, E.offCard);
+    E.row3 = el('div', 'ps-row one');
+    E.row3.append(E.impCard);
     // how it is counted
     E.how = el('details', 'ps-how');
     E.howBody = el('div', 'ps-how-body');
     E.how.append(el('summary', null, 'How this is counted'), E.howBody);
-    E.body.append(E.sumCard, E.mapCard, E.row, E.how);
+    E.body.append(E.sumCard, E.mapCard, E.row, E.row2, E.row3, E.how);
     if (this.root) this.root.replaceChildren(E.state, E.body);
   }
 
@@ -356,6 +473,9 @@ class AttackingView {
     this.renderShots(bounds);
     this.renderCorners(counts, bounds);
     this.renderEntries(counts);
+    this.renderPasses(bounds);
+    this.renderImportant(bounds);
+    this.renderOffsides(counts, bounds);
     this.renderHow();
   }
   fillBuild(b) {
@@ -432,12 +552,27 @@ class AttackingView {
       for (const t of ['A', 'B']) tr.append(el('td', null, f(counts[t])));
       body.append(tr);
     };
+    const any = (k) => counts.A[k] + counts.B[k] > 0, has = (k) => finite(counts.A[k]) || finite(counts.B[k]);
     row('Goals', (c) => String(c.goals));
     row('Shots', (c) => String(c.shots), 'Goals, shots confirmed by what happened next, and possible shots you marked as shots');
     row('Possible shots to check', (c) => String(c.toCheck), 'Strikes towards goal that may have been shots: watch each one and mark it in the list below');
-    row('On target', (c) => (c.shots ? `${c.onTarget} (${percentOf(c.onTarget, c.shots)})` : '0'), 'Goals and shots the keeper saved');
+    row('On target', (c) => String(c.onTarget), 'Goals and shots the keeper saved');
+    row('Off target', (c) => String(c.offTarget), 'Wide or over: the ball went past the goal line beside or above the goal');
+    row('Blocked', (c) => String(c.blocked), 'An outfield player stopped the shot before it reached the goal');
+    if (any('unclear')) row('Outcome not seen', (c) => String(c.unclear), 'Counted shots whose end the camera or the tracker did not show');
+    row('Shot accuracy', (c) => (c.shots ? `${percentOf(c.onTarget, c.shots)}${finite(c.accuracyExBlocked) && c.blocked ? ` (${Math.round(100 * c.accuracyExBlocked)}% not counting blocked)` : ''}` : '–'),
+        'Shots on target (goals included) of all shots; in brackets, of the shots that were not blocked');
+    if (has('xg')) row(XG_LABEL, (c) => xgText(c.xg), this.xgTitle());
+    if (Array.isArray(this.analysis.keyPasses)) {
+      row('Key passes', (c) => String(c.keyPasses), 'The last pass before a shot that did not score (Opta\'s definition), for the counted shots');
+      row('Assists', (c) => String(c.assists), 'The last pass before a goal; none for a penalty, a direct free kick, a rebound, or after the other team had the ball');
+    }
     row('From inside the box', (c) => String(c.inBox));
     row('Corners', (c) => String(c.corners));
+    if (Array.isArray(this.analysis.offsides)) {
+      row('Offsides', (c) => `${c.offsides}${c.offsidesPossible ? ` (+${c.offsidesPossible} possible)` : ''}`,
+          'Estimated from the tracked positions at the pass, not the referee\'s or VAR\'s call: counted when play stopped and the other team restarted near the place; possible otherwise');
+    }
     row('Final-third entries', (c) => String(c.third.total), 'The ball carried or passed into the final third by the team, as seen');
     row('Penalty-area entries', (c) => String(c.box.total));
     E.sumTable.replaceChildren(head, body);
@@ -449,6 +584,13 @@ class AttackingView {
     E.sumNote.textContent = left ? `${seen} ${plural(left, 'possible shot')} still to check: mark each one Shot or Not a shot in the list below and the counts follow.` : seen;
   }
 
+  xgTitle() {
+    const m = this.analysis.xgModel || {};
+    const what = m.model === 'fallback'
+      ? `From a published model of the place of the shot only (${m.name || 'a public model'}), used until PitchIQ trains its own: a rough guide.`
+      : 'PitchIQ\'s model of the chance a shot like this one is scored.';
+    return `${XG_LABEL}: the sum over the counted shots. ${what} Not an Opta or StatsBomb value.`;
+  }
   shotsIn(bounds) {
     return (this.analysis.shots || []).filter((s) => s && (s.team === 'A' || s.team === 'B') && inRange(s, bounds)).slice().sort((x, y) => x.t - y.t);
   }
@@ -469,6 +611,7 @@ class AttackingView {
     // the key: the outcomes by marker shape
     const key = [['goal', 'Goal'], ['saved', 'Saved'], ['off_target', 'Off target'], ['blocked', 'Blocked'], ['unclear', 'Outcome not seen']];
     E.mapKey.replaceChildren(...key.map(([k, label]) => { const s = el('span'), m = el('i', `at-mark at-${k.replace('_', '-')}`); s.append(m, textNode(label)); return s; }));
+    if (mapped.some((s) => finite(s.xg))) E.mapKey.append(el('span', 'ps-key-note', `Size: ${XG_LABEL}`));
     E.map.setAttribute('aria-label', `Shot map: ${teams.A} attacking right, ${teams.B} attacking left; ${plural(mapped.length, 'counted shot')} in the range`);
     const unplaced = mapped.filter((s) => !shotPlace(s, this.analysis.pitch)).length;
     E.mapNote.textContent = `The map shows the counted shots${unplaced ? ` (${unplaced} not on it: the strike was not seen)` : ''}. Possible shots join it when you mark them as shots.`;
@@ -482,7 +625,7 @@ class AttackingView {
       const who = s.shooter && typeof s.shooter.label === 'string' && s.shooter.label ? ` · ${s.shooter.label}` : '';
       const tag = el('span', 'at-status', st.text);
       if (typeof s.evidence === 'string' && s.evidence) tag.title = s.evidence;
-      what.append(el('b', null, teams[s.team]), textNode(` · ${shotText(s)}${who}`), tag);
+      what.append(el('b', null, teams[s.team]), textNode(` · ${shotText(s)}${serviceText(s)}${who}`), tag);
       const acts = el('span', 'at-acts'), watch = el('button', null, 'Watch');
       watch.type = 'button'; watch.dataset.at = 'watch-shot';
       watch.disabled = !this.watchTo || !clipWindow(s);
@@ -557,20 +700,21 @@ class AttackingView {
     for (const [k, s] of (this.mapped || []).entries()) {
       const p = shotPlace(s, a.pitch);
       if (!p) continue;
-      const x = X(Math.max(0, Math.min(L, p.x))), y = Y(Math.max(0, Math.min(W, p.y))), c = col[s.team] || '#ffffff';
+      const x = X(Math.max(0, Math.min(L, p.x))), y = Y(Math.max(0, Math.min(W, p.y))), c = col[s.team] || '#ffffff', f = xgScale(s.xg);
       this.marks.push({x, y, k});
       ctx.globalAlpha = 1; ctx.lineWidth = 2; ctx.strokeStyle = c; ctx.fillStyle = c;
       if (s.outcome === 'goal') {
-        ctx.beginPath(); ctx.arc(x, y, 7, 0, 2 * Math.PI); ctx.fill();
-        ctx.strokeStyle = PITCH.mark; ctx.beginPath(); ctx.arc(x, y, 9.5, 0, 2 * Math.PI); ctx.stroke();
+        ctx.beginPath(); ctx.arc(x, y, 6 * f, 0, 2 * Math.PI); ctx.fill();
+        ctx.strokeStyle = PITCH.mark; ctx.beginPath(); ctx.arc(x, y, 6 * f + 2.5, 0, 2 * Math.PI); ctx.stroke();
       } else if (s.outcome === 'saved') {
-        ctx.beginPath(); ctx.arc(x, y, 5.5, 0, 2 * Math.PI); ctx.fill();
+        ctx.beginPath(); ctx.arc(x, y, 5 * f, 0, 2 * Math.PI); ctx.fill();
       } else if (s.outcome === 'off_target') {
-        ctx.beginPath(); ctx.arc(x, y, 5, 0, 2 * Math.PI); ctx.stroke();
+        ctx.beginPath(); ctx.arc(x, y, 4.5 * f, 0, 2 * Math.PI); ctx.stroke();
       } else if (s.outcome === 'blocked') {
-        ctx.beginPath(); ctx.moveTo(x - 4.5, y - 4.5); ctx.lineTo(x + 4.5, y + 4.5); ctx.moveTo(x + 4.5, y - 4.5); ctx.lineTo(x - 4.5, y + 4.5); ctx.stroke();
+        const h = 4 * f;
+        ctx.beginPath(); ctx.moveTo(x - h, y - h); ctx.lineTo(x + h, y + h); ctx.moveTo(x + h, y - h); ctx.lineTo(x - h, y + h); ctx.stroke();
       } else {
-        ctx.globalAlpha = .6; ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 2 * Math.PI); ctx.fill(); ctx.globalAlpha = 1;
+        ctx.globalAlpha = .6; ctx.beginPath(); ctx.arc(x, y, 3.5 * f, 0, 2 * Math.PI); ctx.fill(); ctx.globalAlpha = 1;
       }
     }
     ctx.globalAlpha = 1;
@@ -594,11 +738,14 @@ class AttackingView {
       if (!mine.length) { box.append(el('p', 'ps-left', 'None seen in this range.')); return box; }
       const outs = Object.entries(c.cornerOutcomes).sort((x, y) => y[1] - x[1]).map(([k, n]) => `${CORNER_OUTCOME[k] || k} ${n}`);
       box.append(el('p', 'at-line', outs.join(' · ')));
+      const kinds = [[c.cornersShort, 'played short'], [c.cornersQuick, 'taken quickly'], [c.cornersConsecutive, 'straight after another']]
+        .filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`);
+      if (kinds.length) box.append(el('p', 'at-line', capital(kinds.join(' · '))));
       const list = el('div', 'ps-spell-list');
       mine.forEach((x, k) => {
         const b = el('button', null, clock(x.t));
         b.type = 'button'; b.dataset.at = 'watch-corner';
-        b.title = `${CORNER_OUTCOME[x.outcome] || 'Corner'}${x.side ? ` · from the ${x.side}` : ''}: watch it`;
+        b.title = `${cornerText(x)}: watch it`;
         b.disabled = !this.watchTo || !clipWindow(x);
         b.addEventListener('click', () => this.watch('corner', mine, k));
         this.watchButtons.corner.set(shotKey(x), b);
@@ -608,6 +755,79 @@ class AttackingView {
       return box;
     });
     E.cornerBody.replaceChildren(...boxes);
+  }
+
+  passList(box, teams, col, mine, kind, text, empty) {
+    // one row per item, Watch opens its clip (the list it was opened from steps with Previous / Next)
+    if (!mine.length) { box.append(el('p', 'ps-left', empty)); return; }
+    const list = el('div', 'at-list');
+    mine.forEach((x, k) => {
+      const row = el('div', 'at-item'), when = el('span', 'at-when', clock(x.t)), what = el('span', 'at-what', text(x));
+      row.dataset.kind = kind;
+      const acts = el('span', 'at-acts'), watch = el('button', null, 'Watch');
+      watch.type = 'button'; watch.dataset.at = `watch-${kind}`;
+      watch.disabled = !this.watchTo || !clipWindow(x);
+      watch.setAttribute('aria-label', `Watch the ${kind === 'offside' ? 'offside' : 'pass'} at ${clock(x.t)}`);
+      watch.addEventListener('click', () => this.watch(kind, mine, k));
+      this.watchButtons[kind].set(shotKey(x), watch);
+      acts.append(watch);
+      if (typeof x.why === 'string' && x.why) what.title = x.why;
+      row.append(when, what, acts);
+      row.style.gridTemplateColumns = 'auto minmax(0,1fr) auto';
+      list.append(row);
+    });
+    box.append(list);
+  }
+  teamBox(t, teams, col, title) {
+    const box = el('div', 'at-team'), name = el('div', 'ps-zone-name'), sw = el('i');
+    sw.style.background = col[t];
+    name.append(sw, textNode(title));
+    box.dataset.team = t;
+    box.append(name);
+    return box;
+  }
+  renderPasses(bounds) {
+    this.watchButtons.pass = new Map();
+    const E = this.el, a = this.analysis, teams = this.teamLabels(), col = this.colours();
+    E.passCard.hidden = !Array.isArray(a.keyPasses);
+    if (E.passCard.hidden) return;
+    const shots = new Map((a.shots || []).filter((s) => s && counted(s, this.checks)).map((s) => [shotKey(s), s]));
+    const all = a.keyPasses.filter((p) => p && finite(p.shotT) && shots.has(`${Number(p.shotT).toFixed(2)}|${p.team}`)
+                                       && inRange({t: p.shotT}, bounds)).sort((x, y) => x.t - y.t);
+    E.passBody.replaceChildren(...['A', 'B'].map((t) => {
+      const mine = all.filter((p) => p.team === t), assists = mine.filter((p) => (p.roles || []).includes('assist')).length;
+      const box = this.teamBox(t, teams, col, `${teams[t]} · ${plural(mine.length - assists, 'key pass', 'key passes')}, ${plural(assists, 'assist')}`);
+      this.passList(box, teams, col, mine, 'pass', passText, 'None seen in this range.');
+      return box;
+    }));
+    E.passNote.textContent = 'The last pass before each counted shot: an assist when it scored, a key pass when not. A pass whose flight or receiver the tracking did not see is not listed, so the counts are lower bounds; the players are named as the tracking labels them.';
+  }
+  renderImportant(bounds) {
+    this.watchButtons.important = new Map();
+    const E = this.el, a = this.analysis, teams = this.teamLabels(), col = this.colours(), imp = a.importantPasses;
+    E.impCard.hidden = !imp || typeof imp !== 'object';
+    if (E.impCard.hidden) return;
+    const listed = (t) => (Array.isArray(imp[t]) ? imp[t] : []).filter((p) => p && inRange(p, bounds)).sort((x, y) => (x.rank || 99) - (y.rank || 99));
+    E.impBody.replaceChildren(...['A', 'B'].map((t) => {
+      const mine = listed(t), box = this.teamBox(t, teams, col, teams[t]);
+      this.passList(box, teams, col, mine, 'important', importantText, 'None stood out in this range.');
+      return box;
+    }));
+    E.impNote.textContent = 'Each team\'s completed passes in its attacking half, ranked by what they did: the chance they led to (its xG), opponents taken out of the game, getting in behind the last line or into the box, the receiver\'s space and the metres gained. A ranking of the passes seen, not a probability.';
+  }
+  renderOffsides(counts, bounds) {
+    this.watchButtons.offside = new Map();
+    const E = this.el, a = this.analysis, teams = this.teamLabels(), col = this.colours();
+    E.offCard.hidden = !Array.isArray(a.offsides);
+    if (E.offCard.hidden) return;
+    const all = a.offsides.filter((o) => o && (o.team === 'A' || o.team === 'B') && inRange(o, bounds)).sort((x, y) => x.t - y.t);
+    E.offBody.replaceChildren(...['A', 'B'].map((t) => {
+      const c = counts[t], mine = all.filter((o) => o.team === t);
+      const box = this.teamBox(t, teams, col, `${teams[t]} · ${plural(c.offsides, 'offside')}${c.offsidesPossible ? `, ${c.offsidesPossible} possible` : ''}`);
+      this.passList(box, teams, col, mine, 'offside', offsideText, 'None seen in this range.');
+      return box;
+    }));
+    E.offNote.textContent = 'Estimated from the tracked positions when the ball was played forward: an attacker beyond the second-last defender who then played the ball. Counted as offside only when play stopped and the other team restarted near the place; otherwise listed as possible when clearly beyond. Within a metre of the line the camera cannot tell (too close to measure): those count only on that restart. Never a referee\'s or VAR\'s decision.';
   }
 
   renderEntries(counts) {
@@ -649,7 +869,16 @@ class AttackingView {
 
   renderHow() {
     const a = this.analysis, body = this.el.howBody, notes = Array.isArray(a.notes) ? a.notes.filter((n) => typeof n === 'string' && n) : [];
-    const items = [
+    const items = Array.isArray(a.keyPasses) ? [
+      'A shot is an attacker’s strike towards goal, found from the ball’s path and the players around it (a strike the camera missed is traced back from where the ball reappeared). It counts when the match state has a goal, or when what happened next confirms an attempt: the keeper reached the ball, it went on to the goal line, a goal kick or a corner followed at that end, or a defender stopped it straight after the strike. A pass to a team-mate, a keeper’s kick, the tracker jumping between objects and the same attempt shown again in a replay are left out; a rebound is a new shot.',
+      'Strikes that may have been shots but were not confirmed are listed as possible shots: watch each one and mark it Shot or Not a shot; it counts once marked a shot.',
+      'Every counted shot has one outcome: a goal; saved (the keeper stopped it); off target (wide or over: past the goal line, or a goal kick followed); blocked (an outfield player stopped it); or not seen. So the shots add up: on target + off target + blocked + not seen. Shot accuracy is on target of all shots, and in brackets of the shots not blocked.',
+      `${XG_LABEL} is the chance a shot like this one is scored, from what was known when it was struck. ${(a.xgModel && a.xgModel.note) || ''} It is PitchIQ’s estimate, not an Opta or StatsBomb value.`,
+      'A key pass is the last pass before a shot that did not score; an assist the last pass before a goal (none for a penalty, a direct free kick, a rebound, or after the other team had the ball). The most important passes are ranked by the chance they led to, the opponents they took out of the game, getting in behind the last line, the receiver’s space and the metres gained.',
+      'A corner is counted from the ball placed at a corner flag and kicked, a crowd in that penalty area, and the match state’s corner kick (two of them, or the ball placed for a second and a half). Its kick is the last one from the flag: touches that walk the ball to the arc or set it up are not corners. Quick: taken within 12 s of the ball going out, when that moment is known (the shot that went out, or the match state’s stoppage, which can be some seconds late); short: passed to a team-mate instead of delivered into the box; straight after another: the same team’s corner at that end in the 90 s before.',
+      'Offsides are estimates (see the Offsides card), never a referee’s or VAR’s decision.',
+      'An entry is the ball moving into the final third or the penalty area with the team in possession, counted once per move; its channel is where it crossed into the zone.',
+    ] : [
       'A shot is a strike towards goal, found from the ball’s path and the players around it. It counts when the match state has a goal, or when what happened next confirms it: the ball reached the goal area at speed and the keeper (or a player standing in the goal area) then had it, with an attacker on the ball when it was struck.',
       'Other strikes that may have been shots are listed as possible shots: on single-camera footage most strikes towards goal are something else (a cross, a back-pass, a clearance, the keeper’s kick). Watch each one and mark it Shot or Not a shot; it counts once marked a shot. Checked by eye on two test matches: the counted shots were real, and about 3 in 10 possible shots were.',
       'Saved means the keeper (or a player standing in the goal area) ended up with the ball; off target that the ball went past the goal line beside the goal or a goal kick followed; blocked that a defender stopped it before the goal area.',
@@ -667,17 +896,26 @@ class AttackingView {
     if (!item || !w || !this.watchTo) return false;
     this.watching = {kind, list, k};
     const teams = this.teamLabels(), n = list.length, st = kind === 'shot' ? shotStatus(item, this.checks) : null;
-    const what = !st ? 'Corner' : st.key === 'goal' ? 'Goal' : st.key === 'check' ? 'Possible shot' : st.key === 'not' ? 'Not a shot (your check)' : 'Shot';
+    const roles = Array.isArray(item.roles) ? item.roles : [];
+    const passWhat = roles.includes('assist') ? 'Assist' : roles.includes('key_pass') ? 'Key pass' : 'Important pass';
+    const isPass = kind === 'pass' || kind === 'important';   // a key pass or assist, or one of the most important passes
+    const what = isPass ? passWhat : kind === 'offside' ? (item.status === 'confirmed' ? 'Offside' : 'Possible offside')
+      : !st ? 'Corner' : st.key === 'goal' ? 'Goal' : st.key === 'check' ? 'Possible shot' : st.key === 'not' ? 'Not a shot (your check)' : 'Shot';
     const title = `${what} · ${teams[item.team] || ''}`;
-    const note = st && st.key === 'check' ? 'Was it a shot? Mark it Shot or Not a shot in the Attacking list.' : '';
-    const finding = kind === 'shot' ? shotText(item) : `${CORNER_OUTCOME[item.outcome] || 'Corner'}${item.side ? ` · from the ${item.side}` : ''}`;
+    const note = st && st.key === 'check' ? 'Was it a shot? Mark it Shot or Not a shot in the Attacking list.'
+      : kind === 'offside' ? 'An estimate from the tracked positions, not the referee\'s or VAR\'s call.' : '';
+    const finding = kind === 'shot' ? `${shotText(item)}${serviceText(item)}` : isPass ? passText(item) : kind === 'offside' ? offsideText(item) : cornerText(item);
     const details = [];
     if (kind === 'shot' && item.shooter && item.shooter.label) details.push(['Shot by', String(item.shooter.label)]);
     if (kind === 'shot' && typeof item.evidence === 'string' && item.evidence) details.push(['Seen', item.evidence]);
+    if (kind === 'shot' && finite(item.xg)) details.push([XG_LABEL, `${xgText(item.xg)} (${xgBasis(item)})`]);
     if (kind === 'corner' && typeof item.evidence === 'string' && item.evidence) details.push(['Seen', item.evidence]);
-    return this.watchTo({moment: `${kind}-${finite(item.t) ? item.t.toFixed(2) : k}`, start: 'leadup', seek: w.key, time: w.key, view: 'tracking', focus: [],
+    if (isPass && typeof item.why === 'string' && item.why) details.push(['Why it ranks', item.why]);
+    if (kind === 'offside' && item.confirm && finite(item.confirm.t)) details.push(['Restart', `the other team restarted at ${clock(item.confirm.t)}`]);
+    const badge = {shot: 'Shot', corner: 'Corner', pass: 'Pass', important: 'Pass', offside: 'Offside'}[kind] || 'Moment';
+    return this.watchTo({moment: `${isPass ? 'pass' : kind}-${finite(item.t) ? item.t.toFixed(2) : k}`, start: 'leadup', seek: w.key, time: w.key, view: 'tracking', focus: [],
                          window: w, nav: (d) => this.step(d),
-                         chip: {title, finding, badge: kind === 'shot' ? 'Shot' : 'Corner', kind: 'positive', when: clock(item.t), team: teams[item.team] || '',
+                         chip: {title, finding, badge, kind: 'positive', when: clock(item.t), team: teams[item.team] || '',
                                 counter: n > 1 ? `${k + 1} of ${n}` : '', prev: k > 0, next: k < n - 1, note, details},
                          back: this.showTo ? {label: 'Attacking', title: 'Back to the Attacking list', go: () => this.reveal(kind, item)} : null});
   }
@@ -687,7 +925,8 @@ class AttackingView {
     // the view just shown is laid out (and the stage fitted) after this one, which moved the list by a screen
     if (this.showTo) this.showTo();
     const b = item ? (this.watchButtons[kind] || new Map()).get(shotKey(item)) || null : null;
-    const target = b || (kind === 'shot' ? this.el.shotList : this.el.cornerCard);
+    const target = b || (kind === 'shot' ? this.el.shotList : kind === 'pass' ? this.el.passCard : kind === 'important' ? this.el.impCard
+      : kind === 'offside' ? this.el.offCard : this.el.cornerCard);
     if (b && typeof b.focus === 'function') b.focus({preventScroll: true});
     const frame = typeof global.requestAnimationFrame === 'function' ? (f) => global.requestAnimationFrame(f) : (f) => f();
     if (target && typeof target.scrollIntoView === 'function') {
@@ -704,5 +943,6 @@ class AttackingView {
   }
 }
 
-global.AttackingStats = {create: (options) => new AttackingView(options), tally, shotPlace, clipWindow, shotText, clock, shotKey, counted, shotStatus, readChecks};
+global.AttackingStats = {create: (options) => new AttackingView(options), tally, shotPlace, clipWindow, shotText, clock, shotKey, counted, shotStatus, readChecks,
+                         passText, importantText, offsideText, cornerText, serviceText, xgScale, xgBasis, XG_LABEL};
 })(typeof window !== 'undefined' ? window : globalThis);

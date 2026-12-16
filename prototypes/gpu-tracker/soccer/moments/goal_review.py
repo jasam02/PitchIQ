@@ -284,7 +284,7 @@ class Review:
         for r in rows:
             st = r.get('state')
             why = str(r.get('why') or '')
-            unrelated = st in ('HALFTIME', 'NON_MATCH_FOOTAGE') or (st == 'OUT_OF_PLAY' and 'goal' in why)
+            unrelated = st in ('HALFTIME', 'HYDRATION_BREAK', 'NON_MATCH_FOOTAGE') or (st == 'OUT_OF_PLAY' and 'goal' in why)
             if unrelated and r['t1'] < end and (seq_t0 is None or r['t1'] <= seq_t0+.5) and r['t1'] > start:
                 start = float(r['t1'])
                 trimmed = {'at': round(start, 2), 'state': st, 'why': why or st.lower()}
@@ -306,9 +306,11 @@ class Review:
             a, b = max(float(r['t0']), start), min(float(r['t1']), end)
             if b <= a:
                 continue
-            if st in ('OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'NON_MATCH_FOOTAGE'):
+            if st in ('OUT_OF_PLAY', 'RESTART_PREPARATION', 'HALFTIME', 'HYDRATION_BREAK', 'NON_MATCH_FOOTAGE') or r.get('quiet'):
+                # a quiet spell of a possible stoppage (goals.quiet_timeline: players standing) is a dead ball too
                 self.stoppages.append({'t0': round(a, 2), 't1': round(b, 2), 'kind': 'stoppage', 'state': st,
-                                       'confidence': r.get('confidence'), 'why': r.get('why') or ''})
+                                       'confidence': r.get('confidence'), 'why': r.get('why') or ''}
+                                      | ({'quiet': True} if r.get('quiet') else {}))
                 dead[(d.t >= a-1e-6) & (d.t <= b+1e-6)] = True
             elif st in ('POSSIBLE_STOPPAGE', 'UNKNOWN'):
                 self.stoppages.append({'t0': round(a, 2), 't1': round(b, 2), 'kind': 'possible', 'state': st,
@@ -330,11 +332,13 @@ class Review:
             mid = (a+b)/2
             stop = next((s for s in self.stoppages if s['t0'] <= mid <= s['t1']), None)
             if stop and stop['kind'] == 'stoppage':
-                kind, label = 'stoppage', 'Ball out of play (the match state)'
+                kind, label = 'stoppage', ('Ball out of play (players standing; the match state was unsure)' if stop.get('quiet')
+                                           else 'Ball out of play (the match state)')
             elif self.seq and mid >= self.seq['t0']:
                 kind, label = 'sequence', 'The attack that led to the goal' if self.g.kind != 'penalty' else 'The attack that won the penalty'
             else:
-                kind, label = 'context', 'Before the attack'
+                kind, label = 'context', ('Before the attack' if not (self.seq and self.seq.get('setPiece'))
+                                          else f"Before the {self.seq['setPiece']} was taken")
             if stop and stop['kind'] == 'possible':
                 label += ' (the match state was unsure whether the ball was in play)'
             if out and out[-1]['kind'] == kind and out[-1]['label'] == label and abs(out[-1]['t1']-a) < .05:
@@ -374,8 +378,8 @@ class Review:
                 return
             if g.kind != 'penalty':
                 geo = gq.Geo(self.d, float(g.t), self.team)
-                sp = gq.spells(F, gq.holders(F))
-                st = gq.goal_timing(F, sp, geo, self.team, float(g.t)-30.0, float(g.t)+2.0)
+                sp = gq.redirect_spells(F, gq.spells(F, gq.holders(F)), geo, self.team, float(g.t)-30.0, float(g.t)+2.0)
+                st = gq.goal_timing(F, sp, geo, self.team, float(g.t)-30.0, float(g.t)+2.0, t_goal=float(g.t))
                 if st is not None:
                     moved = abs(st-self.window['end']) > .3
                     self.strike_v3 = st
@@ -388,8 +392,35 @@ class Review:
                               attack=self.st.attack, clock=self.clock, band=self.band, ref=self._v3_ref)
             seq.build()
             self.v3 = seq
+            self._set_piece_start(seq)
         except Exception as error:   # noqa: BLE001 - the action layer stands in; the notes say why
             self.v3, self.v3_error = None, f'{type(error).__name__}: {error}'
+
+    def _set_piece_start(self, seq):
+        """When the goal came from the scoring team's set piece (the sequence's restart is its creation), its attack began
+        at the kick: what came before it is the set-up (the match state can miss the stop before a set piece: PSG v
+        Bayern 32:34, a corner taken after 36 s of players walking into the box was read as play, and the replay called
+        the walk 'the attack that led to the goal')."""
+        r = seq.restart
+        how = (r.get('facts') or {}).get('how') if r is not None else None
+        if r is None or r is not seq.creation or r.get('team') != self.team or how not in ('set_piece', 'throw_in'):
+            return
+        t_kick = float(r['t1'])
+        if not (self.window['t0'] < t_kick < self.window['end']):
+            return
+        if self.seq is not None and t_kick <= self.seq['t0']+.5:
+            if self.seq.get('kind') == 'restart' and abs(t_kick-self.seq['t0']) <= .5 and (self.g.restart or {}).get('how') == 'frames':
+                # the breakdown already starts at this restart (goals.py took it from these frames): named so
+                self.seq['kind'] = 'set_piece'
+                self.seq['setPiece'] = 'throw-in' if how == 'throw_in' else 'corner' if r['facts'].get('corner') else 'set piece'
+                self._parts()
+            return
+        if how != 'set_piece':
+            return
+        self.seq = {'t0': round(t_kick, 2), 't1': round(float(self.window['end']), 2), 'kind': 'set_piece',
+                    'inWindow': True, 'startsBefore': False,
+                    'setPiece': 'corner' if r['facts'].get('corner') else 'set piece'}
+        self._parts()
 
     def _v3_name(self, key):
         """A person of the sequence in words (voice.py): "Team A's left back" when the positions give a confident role,
@@ -1483,7 +1514,8 @@ class Review:
             m = moments[chosen.index(g)]
             return {'title': m['title'], 'classification': m['classification'], 'side': m['side'], 't': m['t'], 'clock': m['clock'],
                     'moment': m['id']}
-        fin = next((n for n in seq.nodes if n['kind'] == 'finish'), None)
+        fin = next((n for n in seq.nodes if n['kind'] == 'finish' and n['pausable']), None) or \
+            next((n for n in seq.nodes if n['kind'] in ('finish', 'cross_goal')), None)
         factors = {'primary': word(by_phase.get('creation')), 'secondary': word(by_phase.get('decisive')),
                    'final': {'title': fin['title'] if fin else 'The finish', 'classification': fin['category'] if fin else None,
                              'side': 'scoring', 't': round(seq.t_strike, 2), 'clock': self.clock(seq.t_strike),
@@ -1499,7 +1531,7 @@ class Review:
                    'sections': sections}
         w = self.window
         replay = {'start': w['t0'], 'end': w['t1'], 'autoPause': True, 'leadS': 2.0,
-                  'segments': [{'t0': w['t0'], 't1': w['t1'], 'label': self._attack_label()}]
+                  'segments': [{'t0': w['t0'], 't1': w['t1'], 'label': self._attack_label(seq)}]
                   + ([{'t0': w['kick']['t0'], 't1': w['kick']['t1'], 'label': 'The penalty kick'}] if w.get('kick') else []),
                   'pauses': [{'id': m['id'], 't': m['t'], 'seek': m['seek'], 'frame': m['frame']} for m in moments],
                   'goal': round(self.ball_in(), 2)}
@@ -1516,26 +1548,51 @@ class Review:
         if seq.creation is None and self.g.kind != 'penalty':
             notes.append('The change of possession that started the attack is not in the reviewed window (or not visible).')
         r = seq.restart
+        made = None
         if r is not None and r is seq.creation:
             marked = any(s['t0'] <= r['t1'] and s['t1'] >= r['t0'] for s in self.stoppages)
-            notes.insert(0, f"The goal came from a dead ball read on the frames: the ball lay still for {r['facts']['stillS']:.0f} s "
-                            f"before it was played at {self.clock(r['t'])}"
-                            + ('.' if marked else '; the match state had not marked this stoppage.'))
+            if r.get('team') == self.team and r['facts'].get('how') in ('set_piece', 'throw_in'):
+                # the scoring team's own restart started the attack (goals.Goal._from_restart takes it when the match
+                # state missed it)
+                made = {'how': r['facts']['how'], 't': round(float(r['t']), 2), 'team': r['team'],
+                        'corner': bool(r['facts'].get('corner')), 'marked': bool(marked)}
+            if r['facts'].get('how') == 'throw_in':
+                # a throw-in read on the frames (goal_sequence.throw_ins): the ball carried in the thrower's hands
+                notes.insert(0, f"The goal came from a throw-in read on the frames: the ball was in the thrower's hands for "
+                                f"{r['facts']['carriedS']:.1f} s before the throw at {self.clock(r['t'])}"
+                                + ('.' if marked else '; the match state had not marked this stoppage.'))
+            else:
+                notes.insert(0, f"The goal came from a dead ball read on the frames: the ball lay still for {r['facts']['stillS']:.0f} s "
+                                f"before it was played at {self.clock(r['t'])}"
+                                + ('.' if marked else '; the match state had not marked this stoppage.'))
+        c, won = seq.creation, None
+        if (c is not None and c is not r and c.get('team') == self.team and c['kind'] in ('interception', 'challenge', 'loose', 'won')
+                and not (c.get('facts') or {}).get('missed')):
+            # the scoring team's ball win seen on the frames started the attack (goals.Goal._from_win takes it when the
+            # card did not see how the ball was won)
+            pid = lambda i: self._pid(i) if isinstance(i, (int, np.integer)) else None   # noqa: E731
+            won = {'how': c['kind'], 't': round(float(c['t']), 2), 'team': c['team'], 'by': pid(c.get('actor')),
+                   'from': pid(c.get('opponent'))}
         return {'version': VERSION, 'engine': f"goal_sequence {gq.VERSION}", 'state': 'ready', 'goalId': f"goal-{self.g.t:.1f}",
                 'sourceGoalTimestamp': round(self.g.t, 2), 'ballInEstimate': round(self.ball_in(), 2), 'kind': self.g.kind,
                 'scoringTeam': self.team, 'concedingTeam': self.opp, 'reviewStart': w['t0'], 'reviewEnd': w['t1'], 'window': w,
                 'windowSeconds': self.window_s, 'coachingLevel': {'band': self.band, 'level': self.level}, 'parts': self.parts,
-                'stoppages': self.stoppages, 'sequence': self.seq, 'keyMoments': moments, 'technicalFindings': technical,
+                'stoppages': self.stoppages, 'sequence': self.seq, 'restartCreation': made, 'wonCreation': won, 'keyMoments': moments, 'technicalFindings': technical,
                 'tacticalFindings': tactical, 'positiveFindings': positive, 'improvementFindings': improvement, 'factors': factors,
                 'summary': summary, 'replayConfiguration': replay, 'reviewStatus': 'system', 'actions': self._v3_actions(),
                 'audit': gq.audit(seq), 'candidates': len(seq.nodes), 'sequenceGraph': graph, 'notes': notes,
                 'writingCheck': self._writing(moments, sections)}
 
-    def _attack_label(self):
-        """The replay's segment: 'The counter-attack' for a goal from one (counter.py), 'The play that won the penalty'."""
+    def _attack_label(self, seq=None):
+        """The replay's segment: 'The counter-attack' for a goal from one (counter.py), unless the frames show the play began
+        with the scoring team's own restart (goal_sequence.Sequence.counter: PSG v Bayern 76:57, a throw-in the match state
+        read as a ball lost), 'The play that won the penalty'."""
         if self.g.kind == 'penalty':
             return 'The play that won the penalty'
-        return {'counter_attack': 'The counter-attack', 'high_turnover': 'The ball won back and the attack'}.get(self.g.kind, 'The attack')
+        kind = self.g.kind
+        if seq is not None and kind in ('counter_attack', 'high_turnover') and seq.counter() is None:
+            kind = None
+        return {'counter_attack': 'The counter-attack', 'high_turnover': 'The ball won back and the attack'}.get(kind, 'The attack')
 
     def _writing(self, moments, sections):
         """voice.audit over what the coach reads (the popups and the sections): sentences carrying a raw label, a measurement, a
@@ -1634,6 +1691,8 @@ class Review:
         if self.seq:
             if self.seq.get('kind') == 'restart':
                 start = f"Play restarted (the match state: {self.clock(self.seq['t0'])})"
+            elif self.seq.get('kind') == 'set_piece':
+                start = f"{tw} took a {self.seq.get('setPiece') or 'set piece'} at {self.clock(self.seq['t0'])}"
             else:
                 start = f"{tw} {'won the ball' if self.seq.get('kind') == 'turnover' else 'had the ball'} at {self.clock(self.seq['t0'])}"
         end = ('scored the penalty' if self.g.kind == 'penalty' else 'scored') + f" at {self.clock(self.g.t_in)}"

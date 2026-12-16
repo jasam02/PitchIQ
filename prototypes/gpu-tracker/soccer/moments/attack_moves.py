@@ -108,6 +108,9 @@ DREW_USED_M = 6.0
 DREW_USED_S = 3.0
 # ---------------------------------------------------------------- passes, combinations, defending
 AHEAD_M = 2.0
+THROUGH_AHEAD_M = 4.0       # a forward pass past a defender played this far ahead of the moving receiver: a through ball
+THROUGH_MARK_BAND_M = .5    # ... unless a defender this little or more goal-side of the receiver stood within MARK_M of him
+                            # at the reception without the receiver running past him (momentum): a pass into a marked run
 FEET_M = 2.0
 BEHIND_RUNNER_M = 1.5
 MOVING_MS = 2.5
@@ -317,6 +320,18 @@ class Shape:
                 continue
             d = math.hypot(p['x']-pt[0], p['y']-pt[1])
             if best is None or d < best[0]:
+                best = (d, p['key'])
+        return best
+
+    def goal_side(self, pt, within):
+        """(distance, key) of the nearest defender goal-side of pt (no more than THROUGH_MARK_BAND_M less deep) and
+        within `within` metres of it, or None."""
+        geo, team = self.seq.geo, self.seq.team
+        d_pt = geo.depth(team, pt[0])
+        best = None
+        for p in self.defs:
+            d = math.hypot(p['x']-pt[0], p['y']-pt[1])
+            if d <= within and self.depth[p['key']] >= d_pt-THROUGH_MARK_BAND_M and (best is None or d < best[0]):
                 best = (d, p['key'])
         return best
 
@@ -675,7 +690,21 @@ def pass_facts(seq, e):
     out['defenderMsAtReception'] = None if d_fwd is None else round(d_fwd, 1)
     out['momentum'] = bool(fwd is not None and fwd >= MOMENTUM_MS and near is not None and
                            (near[0] >= MARK_M or (d_fwd is not None and d_fwd <= fwd-MOMENTUM_GAP_MS)))
+    # into the space ahead of a team-mate who ran on to it: played THROUGH_AHEAD_M or more ahead of the moving receiver
+    # (or, his place at the release not known, received in full stride towards goal), forward, past a defender at least;
+    # a pass to where the receiver already was is a line-breaking pass however many it went past (Bosnia 30:37, a ball
+    # down the line the winger sprinted on to, against 25:33, the same kind of pass to a team-mate's feet)
+    into_space = (delivery == 'path' and (out.get('aheadM') or 0) >= THROUGH_AHEAD_M) or \
+        (delivery is None and fwd is not None and fwd >= MOMENTUM_MS)
+    # ... and through: the receiver not still marked by a defender goal-side of him at the reception, unless he ran on to
+    # it past that defender's speed (Bosnia 38:55: a pass into the winger's diagonal run whose marker followed him
+    # goal-side, 2 m away at the reception: a pass into the run, not a through ball)
+    marker = s_rec.goal_side(r_rec, MARK_M)
+    out['goalSideMarkerM'] = None if marker is None else round(marker[0], 1)
+    into_space = into_space and (marker is None or out['momentum'])
     if delivery == 'path' and out['beyondLine']:
+        kind = 'through'
+    elif into_space and bypass and out['forwardM'] >= gq.PROGRESSIVE_M:
         kind = 'through'
     elif len(bypass) >= 2 and line_keys & set(bypass):
         kind = 'line_break'
@@ -822,7 +851,7 @@ def _quality(c):
     """good: received in stride with an advantage measured at the reception (behind the line, SEPARATION_M clear, into
     the path, or the momentum towards goal); the eventual goal is never part of it."""
     p, t, sp = c['pass'], c['timing'], c['space']
-    adv = p['beyondLine'] or (p['separationM'] is not None and p['separationM'] >= SEPARATION_M) or p['delivery'] == 'path'
+    adv = p['beyondLine'] or (_space(p)) or p['delivery'] == 'path'
     good = t['verdict'] == 'in_stride' and (adv or p['momentum'])
     return {'good': bool(good), 'advantage': bool(adv), 'momentum': bool(p['momentum']),
             'spaceClaim': bool(sp is not None and sp.get('inView') is not False)}
@@ -1040,6 +1069,15 @@ def _sentence(parts):
     return _cap(s)+'.'
 
 
+def _space(p):
+    """The receiver had space at the reception: nobody within SEPARATION_M of the ball there, nor a defender goal-side
+    of the receiver within it (Bosnia 38:55: the ball 3.9 m from the nearest defender, the receiver's marker 2.4 m from him,
+    goal-side: no space)."""
+    if p['separationM'] is None or p['separationM'] < SEPARATION_M:
+        return False
+    return p.get('goalSideMarkerM') is None or p['goalSideMarkerM'] >= SEPARATION_M
+
+
 def _where(seq, c):
     """Where the receiver got the ball, in words ('' when nothing can be said)."""
     p, sp = c['pass'], c['space']
@@ -1047,7 +1085,7 @@ def _where(seq, c):
         return 'behind the defence' if p.get('beyondInView') is not False else 'beyond the defenders in view'
     if sp is not None and sp['kind'] == 'between' and sp.get('inView') is not False:
         return 'in the gap between two defenders'
-    if p['separationM'] is not None and p['separationM'] >= SEPARATION_M:
+    if _space(p):
         return 'with space around them'
     return ''
 
@@ -1060,7 +1098,7 @@ def combination_title(c):
     if p['kind'] == 'through' and 'between' in k:
         return 'Run between defenders and a through ball'
     if p['kind'] == 'through':
-        return 'Run in behind and a through ball'
+        return 'Run in behind and a through ball' if p['beyondLine'] else 'Run and a through ball'
     if 'overlap' in k:
         return 'Overlapping run and pass'
     if 'underlap' in k:
@@ -1089,10 +1127,18 @@ def combination_texts(seq, c):
                + (f" {m(rk, 'runner', start=True)} took it {where}." if where else ''))
     else:
         verb = {'through': 'played the ball into the space ahead of them',
-                'line_break': 'played it through the defence to them',
+                'line_break': f"played it past {vc.count(len(p['bypassed']), 'defender')} "
+                              + ('into their path' if p['delivery'] == 'path' else 'to them'),
                 'between_lines': 'found them between the lines'}.get(p['kind'])
         if verb is None:
             verb = {'path': 'played it into their path', 'feet': 'passed it to their feet'}.get(p['delivery'], 'passed to them')
+        # a cut-back or a cross into the box is said as one (PSG v Bayern 77:13: pulled back from the right of the box to
+        # the runner arriving at the far side)
+        shape = seq._pass_shape(p['event']) if hasattr(seq, '_pass_shape') else None
+        if shape == 'cutback':
+            verb = 'pulled the ball back across the box ' + ('into their path' if p['delivery'] == 'path' else 'to them')
+        elif shape == 'cross':
+            verb = 'crossed it into the box ' + ('into their path' if p['delivery'] == 'path' else 'to them')
         when = {'in_stride': ' as the run went on' if band != 'development' else ' while they were running',
                 'run_early': ' after they had stopped', 'behind_runner': ', but behind the run',
                 'to_feet': ' once they had stopped'}.get(t['verdict'], '')
@@ -1130,7 +1176,7 @@ def combination_texts(seq, c):
                             'advanced': 'the ball broke the line before any cover could get across'}[band])
         else:
             reasons.append('it arrived behind the defence' if band != 'advanced' else 'the ball broke the back line')
-    elif p['separationM'] is not None and p['separationM'] >= SEPARATION_M and len(reasons) < 2:
+    elif _space(p) and len(reasons) < 2:
         reasons.append(f"{runner} had space to take it")
     for x in why_run(seq, r, band, m):
         if len(reasons) >= 2:
@@ -1230,15 +1276,20 @@ def line_pass_texts(seq, p):
     title = {'through': 'Through ball', 'line_break': 'Line-breaking pass', 'between_lines': 'Pass between the lines'}[p['kind']]
     partly = '' if p['releaseSeen'] else ' (the pass itself was partly out of sight)'
     n = len(p['bypassed'])
-    obs = f"{m(p['passer'], 'passer', start=True)} played the ball past {vc.count(n, 'defender')} to {m(p['receiver'])}{partly}."
+    if p['kind'] == 'through':
+        obs = (f"{m(p['passer'], 'passer', start=True)} played the ball past {vc.count(n, 'defender')} into the space ahead of "
+               f"{m(p['receiver'])}, who ran on to it{partly}.")
+    else:
+        obs = f"{m(p['passer'], 'passer', start=True)} played the ball past {vc.count(n, 'defender')} to {m(p['receiver'])}{partly}."
     reasons = []
     if p['laneOpen']:
         reasons.append('no defender could reach it on the way' if band != 'development' else 'nobody could get to it')
     if p['beyondLine'] and p.get('beyondInView') is not False:
         reasons.append('it was received behind the defence')
-    elif p['separationM'] is not None and p['separationM'] >= SEPARATION_M:
-        reasons.append('it was received with space to turn')
-    return {'title': title, 'observed': obs, 'why': _sentence(reasons), 'pointer': 'line_break'}
+    elif _space(p):
+        reasons.append('it was received with space to turn' if p['kind'] != 'through' else 'it was received with space to run into')
+    return {'title': title, 'observed': obs, 'why': _sentence(reasons),
+            'pointer': 'through_ball' if p['kind'] == 'through' else 'line_break'}
 
 
 def move_details(seq, r):

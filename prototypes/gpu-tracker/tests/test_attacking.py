@@ -47,8 +47,8 @@ L, W = ms.L, ms.W
 
 class Play:
     """A synthetic match: a moments_synth.Scene (both teams in a 4-4-2, A attacking right) and the ball at 25 fps; build()
-    gives the frame table T (the ball and the people within 6 m of it per frame) and the MatchData with the same ball at
-    5 Hz. A keeper's hands are on the ball where keeper_holds() put it."""
+    gives the frame table T (the ball and the people within 6 m of it per frame, everyone placed per frame, the raw
+    tracks named as the people) and the MatchData with the same ball at 5 Hz. A keeper's hands are on the ball where keeper_holds() put it."""
 
     def __init__(self, seconds=60.0):
         self.s = ms.Scene(seconds=seconds, attacks_right='A')
@@ -95,11 +95,18 @@ class Play:
                 s.ball[k] = (self.bx[j], self.by[j])
                 s.ball_state[k] = 1
         data = s.build()
-        starts, dp, team, hands, nx, ny = [0], [], [], [], [], []
+        starts, dp, team, hands, nx, ny, nraw = [0], [], [], [], [], [], []
+        rw_start, rw_x, rw_y, rw_team, rw_raw = [0], [], [], [], []
         for k in range(self.n):
-            if np.isfinite(self.bx[k]):
-                for pid, person in enumerate(s.people):
-                    x, y = self.where(pid, self.t[k])
+            for pid, person in enumerate(s.people):
+                x, y = self.where(pid, self.t[k])
+                if not (math.isfinite(x) and math.isfinite(y)):
+                    continue
+                rw_x.append(x)
+                rw_y.append(y)
+                rw_team.append(0 if person['team'] == 'A' else 1)
+                rw_raw.append(pid)
+                if np.isfinite(self.bx[k]):
                     d = math.hypot(x-self.bx[k], y-self.by[k])
                     if d <= 6.0:
                         dp.append(d)
@@ -107,7 +114,9 @@ class Play:
                         hands.append(bool(self.holder[k] == pid))
                         nx.append(x)
                         ny.append(y)
+                        nraw.append(pid)
             starts.append(len(dp))
+            rw_start.append(len(rw_x))
         speed = np.full(self.n, np.nan)
         ok = np.isfinite(self.bx)
         if ok.sum() >= 3:
@@ -116,7 +125,10 @@ class Play:
         T = {'t': self.t.copy(), 'bx': self.bx.copy(), 'by': self.by.copy(), 'bst': ok.astype(np.int8), 'bspeed': speed,
              'nr_start': np.array(starts, np.int64), 'nr_dp': np.array(dp, float), 'nr_team': np.array(team, np.int8),
              'nr_hands': np.array(hands, bool), 'nr_x': np.array(nx, float), 'nr_y': np.array(ny, float),
-             'length': L, 'width': W, 'fps': FPS}
+             'nr_raw': np.array(nraw, np.int64), 'nr_di': np.full(len(dp), np.inf),
+             'rw_start': np.array(rw_start, np.int64), 'rw_x': np.array(rw_x, float), 'rw_y': np.array(rw_y, float),
+             'rw_team': np.array(rw_team, np.int8), 'rw_raw': np.array(rw_raw, np.int64),
+             'raw_ids': [person['id'] for person in s.people], 'length': L, 'width': W, 'fps': FPS}
         return T, data
 
 
@@ -359,8 +371,19 @@ class Analyse(unittest.TestCase):
         self.assertEqual(out['version'], sa.VERSION)
         self.assertEqual(out['pitch'], {'length': L, 'width': W})
         self.assertEqual(out['halves'], [{'name': 'match', 't0': ms.T0, 't1': round(float(data.t[-1]), 2)}])
-        self.assertEqual(out['summary']['A'], {'goals': 0, 'shots': 1, 'onTarget': 1, 'possible': 0, 'corners': 0})
-        self.assertEqual(out['summary']['B'], {'goals': 0, 'shots': 0, 'onTarget': 0, 'possible': 0, 'corners': 0})
+        old_keys = ('goals', 'shots', 'onTarget', 'possible', 'corners')
+        self.assertEqual({k: out['summary']['A'][k] for k in old_keys}, {'goals': 0, 'shots': 1, 'onTarget': 1, 'possible': 0, 'corners': 0})
+        self.assertEqual({k: out['summary']['B'][k] for k in old_keys}, {'goals': 0, 'shots': 0, 'onTarget': 0, 'possible': 0, 'corners': 0})
+        for team in ('A', 'B'):
+            sm = out['summary'][team]
+            self.assertEqual(sm['shots'], sm['onTarget']+sm['offTarget']+sm['blocked']+sm['unclassified'])
+        self.assertEqual(out['summary']['A']['accuracy'], 1.0)
+        self.assertIsNone(out['summary']['B']['accuracy'])
+        shot = next(s for s in out['shots'] if s['tier'] == 'likely')
+        self.assertEqual((shot['team'], shot['outcome'], shot['inBox']), ('A', 'saved', False))   # struck 20 m out
+        self.assertTrue(0 < shot['xg'] < 1)
+        self.assertEqual(out['xgModel']['label'], 'PitchIQ estimated xG')
+        self.assertTrue(all(e['id'].startswith(e['type']+'-') for e in out['events']))
         self.assertEqual(set(out['entrySummary']), {'A', 'B'})
         self.assertTrue(0 < out['coverage']['tracked'] <= 1)
         self.assertIn('No corner was seen', ' '.join(out['notes']))

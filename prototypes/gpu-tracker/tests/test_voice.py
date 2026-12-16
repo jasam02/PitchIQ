@@ -71,6 +71,15 @@ class Names(unittest.TestCase):
         self.assertEqual(m(1, func='passer'), 'a Team A midfielder')
         self.assertEqual(m(1, func='passer'), 'the passer')
 
+    def test_two_players_with_the_same_role_words_are_told_apart(self):
+        # BAR-RMA 60:24: runner and passer both 'Team B's right centre-back' read as a pass to oneself
+        p = vc.Players(Data(), roles={4: {'role': 'LB', 'confidence': 'high'}, 2: {'role': 'LB', 'confidence': 'high'}})
+        m = vc.Mentions(p)
+        self.assertEqual(m(4, start=True), "Team B's left back")
+        self.assertEqual(m(2), 'a team-mate')
+        self.assertEqual(m(2), 'the team-mate')
+        self.assertEqual(m(4), 'the left back')
+
 
 class Words(unittest.TestCase):
     def test_measurements_in_words(self):

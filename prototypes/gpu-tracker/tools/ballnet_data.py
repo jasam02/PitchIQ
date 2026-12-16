@@ -172,7 +172,15 @@ def accept(props, grid_dir, rejected, labels_path, key, fps, width=1920, height=
     return kept, dropped, len(labels['frames'])
 
 
-def extract(labels, video, run, data_dir, offsets=(-4, -2, 0, 2, 4), negs=None, ignore=None, local=None):
+def extract(labels, video, run, data_dir, offsets=(-4, -2, 0, 2, 4), negs=None, ignore=None, local=None, step=None):
+    """... `step`: source frames per unit of offset (default soccer.ballnet.frame_step of the video's frame rate: 2 at
+    50/59.94 fps, as the runner reads them); the samples keep the nominal offsets as keys."""
+    if step is None:
+        from soccer import ballnet as bn
+        cap = cv2.VideoCapture(str(video))
+        step = bn.frame_step(cap.get(cv2.CAP_PROP_FPS))
+        cap.release()
+    step = int(step)
     key = labels['video']
     root = Path(data_dir)/key
     (root/'frames').mkdir(parents=True, exist_ok=True)
@@ -181,7 +189,7 @@ def extract(labels, video, run, data_dir, offsets=(-4, -2, 0, 2, 4), negs=None, 
     ign = {int(f): pts for f, pts in ((ignore or {}).get('frames') or {}).items()}   # other real balls: not the label, not a negative
     loc = {int(f): pts for f, pts in ((local or {}).get('frames') or {}).items()}    # a ball at a place [x, y, d]; nothing known about the rest
     frames = sorted(set(int(f) for f, v in labels['frames'].items() if v['state'] in ('visible', 'hidden')) | set(neg) | set(loc))
-    need = sorted({f+o for f in frames for o in offsets})
+    need = sorted({f+o*step for f in frames for o in offsets})
     have = {int(p.stem) for p in (root/'frames').glob('*.jpg')}
     todo = [f for f in need if f not in have]
     for k in range(0, len(todo), 200):
@@ -196,14 +204,14 @@ def extract(labels, video, run, data_dir, offsets=(-4, -2, 0, 2, 4), negs=None, 
         for o in offsets:
             if o == 0:
                 continue
-            M = motion.to_frame(f+o, f)
+            M = motion.to_frame(f+o*step, f)
             if M is None:
                 ok = False
                 break
             T[str(o)] = np.round(M, 8).tolist()
         if not ok:
             continue
-        s = {'frame': f, 'state': v['state'], 'files': {str(o): f'frames/{f+o}.jpg' for o in offsets}, 'T': T}
+        s = {'frame': f, 'state': v['state'], 'files': {str(o): f'frames/{f+o*step}.jpg' for o in offsets}, 'T': T}
         if v['state'] == 'visible':
             s.update(x=v['x'], y=v['y'], d=v.get('d', 8))
         if f in neg:
@@ -213,7 +221,7 @@ def extract(labels, video, run, data_dir, offsets=(-4, -2, 0, 2, 4), negs=None, 
         if f in loc:
             s['balls'] = loc[f]
         samples.append(s)
-    (root/'samples.json').write_text(json.dumps({'video': key, 'offsets': list(offsets), 'samples': samples}), encoding='utf-8')
+    (root/'samples.json').write_text(json.dumps({'video': key, 'offsets': list(offsets), 'step': step, 'samples': samples}), encoding='utf-8')
     return len(samples), len(todo)
 
 
